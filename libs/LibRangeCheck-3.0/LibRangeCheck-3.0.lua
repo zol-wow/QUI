@@ -40,7 +40,7 @@ License: MIT
 -- @class file
 -- @name LibRangeCheck-3.0
 local MAJOR_VERSION = "LibRangeCheck-3.0"
-local MINOR_VERSION = 39
+local MINOR_VERSION = 40
 
 ---@class lib
 local lib, oldminor = LibStub:NewLibrary(MAJOR_VERSION, MINOR_VERSION)
@@ -5042,4 +5042,8 @@ end
 
 --- END CallbackHandler stuff
 
+if lib.cacheResetTimer then
+  lib.cacheResetTimer:Cancel()
+  lib.cacheResetTimer = nil
+end
 lib:activate()
