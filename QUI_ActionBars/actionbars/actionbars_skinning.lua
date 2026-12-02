@@ -425,7 +425,6 @@ SkinButton = function(button, settings)
         if state.backdrop and state.backdrop:IsShown() then state.backdrop:Hide(); state._fhBg = true end
         if state.normal and state.normal:IsShown() then state.normal:Hide(); state._fhNorm = true end
         if state.gloss and state.gloss:IsShown() then state.gloss:Hide(); state._fhGloss = true end
-        state._fhCooldownEdge = nil
         FadeHideEffects(button, state)
     end
 
@@ -665,29 +664,10 @@ FadeHideEffects = function(button, state)
 
     local cooldown = button.cooldown or button.Cooldown
     if cooldown then
-        if not state._fhCooldownShowHooked and cooldown.HookScript then
-            state._fhCooldownShowHooked = true
-            cooldown:HookScript("OnShow", function(self)
-                local st = GetFrameState(button)
-                if st and st.fadeHidden then
-                    st._fhCooldownFrameShown = true
-                    self:Hide()
-                end
-            end)
+        if state._fhCooldownAlpha == nil then
+            state._fhCooldownAlpha = Helpers.SafeValue(cooldown:GetAlpha(), 1)
         end
-
-        if cooldown:IsShown() then
-            state._fhCooldownFrameShown = true
-            cooldown:Hide()
-        end
-        if state._fhCooldownSwipe == nil and cooldown.GetDrawSwipe then
-            state._fhCooldownSwipe = cooldown:GetDrawSwipe()
-        end
-        if state._fhCooldownEdge == nil and cooldown.GetDrawEdge then
-            state._fhCooldownEdge = cooldown:GetDrawEdge()
-        end
-        if cooldown.SetDrawSwipe then cooldown:SetDrawSwipe(false) end
-        if cooldown.SetDrawEdge then cooldown:SetDrawEdge(false) end
+        cooldown:SetAlpha(0)
     end
 
     SuppressButtonProcVisuals(button)
@@ -697,20 +677,10 @@ FadeShowEffects = function(button, state)
     if not button then return end
 
     local cooldown = button.cooldown or button.Cooldown
-    if cooldown then
-        if state._fhCooldownSwipe ~= nil and cooldown.SetDrawSwipe then
-            cooldown:SetDrawSwipe(state._fhCooldownSwipe)
-        end
-        if state._fhCooldownEdge ~= nil and cooldown.SetDrawEdge then
-            cooldown:SetDrawEdge(state._fhCooldownEdge)
-        end
-        if state._fhCooldownFrameShown and cooldown.Show then
-            cooldown:Show()
-        end
+    if cooldown and state._fhCooldownAlpha ~= nil then
+        cooldown:SetAlpha(state._fhCooldownAlpha)
     end
-    state._fhCooldownFrameShown = nil
-    state._fhCooldownSwipe = nil
-    state._fhCooldownEdge = nil
+    state._fhCooldownAlpha = nil
     SuppressButtonProcVisuals(button)
 end
 
