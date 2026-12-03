@@ -357,7 +357,8 @@ end
 -- index-scan logic and lives inside IndexLoad.populate instead.
 if cfg.event_payload_params then
     for eventName, params in pairs(cfg.event_payload_params) do
-        if type(params) == "table" and #params > 0 then
+        if type(params) == "table" and #params > 0
+            and (not params.whenDocumented or indexedEvents[eventName]) then
             registry:addSecretPayloadEvent(eventName, params)
             -- A configured event that vanished from the api-index is stale
             -- config (removed/renamed in a client bump) — warn, don't fail.

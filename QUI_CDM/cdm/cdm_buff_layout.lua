@@ -609,6 +609,7 @@ local function GetTrackedBarRuntimeEntries()
     if not (pool and pool.EnumerateActive) then return entries end
 
     for child in pool:EnumerateActive() do
+        if not Helpers.CanAccessFrame(child) then return nil end
         if child ~= selection and child.IsObjectType and child:IsObjectType("Frame")
             and child.Bar and child.Bar.IsObjectType and child.Bar:IsObjectType("StatusBar")
             and (child.cooldownID or child.layoutIndex) then
@@ -964,7 +965,9 @@ LayoutBuffBars = function()
     local CDMBars = ns.CDMBars
     if CDMBars then
         local runtimeEntries = GetTrackedBarRuntimeEntries()
-        CDMBars:Refresh(viewer, settings, resolvedBarWidth, "trackedBar", runtimeEntries)
+        if runtimeEntries then
+            CDMBars:Refresh(viewer, settings, resolvedBarWidth, "trackedBar", runtimeEntries)
+        end
     end
 
     isBarLayoutRunning = false

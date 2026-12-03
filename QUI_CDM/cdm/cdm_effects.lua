@@ -1068,45 +1068,67 @@ eventFrame:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE")
 eventFrame:RegisterEvent("SPELL_ACTIVATION_OVERLAY_SHOW")
 eventFrame:RegisterEvent("SPELL_ACTIVATION_OVERLAY_HIDE")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+eventFrame:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 eventFrame:RegisterEvent("SPELL_UPDATE_USABLE")
 eventFrame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 
-eventFrame:SetScript("OnEvent", function(_, event, spellID)
-    if not IsCDMRuntimeEnabled() then
-        StopAllTrackedGlows()
-        return
-    end
+do
+    local overlayRefreshPending = false
 
-    if event == "SPELL_UPDATE_USABLE" or event == "SPELL_UPDATE_COOLDOWN" then
-        ScanProcOnUsableGlows()
-        return
-    end
-    if (event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW"
-        or event == "SPELL_ACTIVATION_OVERLAY_SHOW") and spellID then
-        InvalidateOverrideCacheForProc()
-        MarkOverlaySource(spellID)
-        ScanGlowsForSpell(spellID)
-        return
-    elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE"
-        or event == "SPELL_ACTIVATION_OVERLAY_HIDE" then
-        InvalidateOverrideCacheForProc()
-        if spellID then
-            ClearOverlaySource(spellID)
-            ScanGlowsForSpell(spellID)
-        else
-            wipe(overlayedSpells)
-            wipe(overlayedSpellCounts)
-            wipe(overlayedSourceMap)
-            ScanAllGlows()
-        end
-        return
-    elseif event == "PLAYER_ENTERING_WORLD" then
+    local function ClearOverlaySources()
+        overlayRefreshPending = false
         wipe(overlayedSpells)
         wipe(overlayedSpellCounts)
         wipe(overlayedSourceMap)
     end
-    ScanAllGlows()
-end)
+
+    eventFrame:SetScript("OnEvent", function(_, event, spellID, restrictionState)
+        if not IsCDMRuntimeEnabled() then
+            StopAllTrackedGlows()
+            return
+        end
+
+        if event == "SPELL_UPDATE_USABLE" or event == "SPELL_UPDATE_COOLDOWN" then
+            ScanProcOnUsableGlows()
+            return
+        end
+        if _issecretvalue(spellID) then
+            overlayRefreshPending = true
+            return
+        end
+
+        if event == "ADDON_RESTRICTION_STATE_CHANGED" then
+            local states = Enum and Enum.AddOnRestrictionState
+            if not (overlayRefreshPending and states and restrictionState == states.Inactive) then return end
+            if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
+            ClearOverlaySources()
+            ScanAllGlows()
+            return
+        end
+
+        if (event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW"
+            or event == "SPELL_ACTIVATION_OVERLAY_SHOW") and spellID then
+            InvalidateOverrideCacheForProc()
+            MarkOverlaySource(spellID)
+            ScanGlowsForSpell(spellID)
+            return
+        elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE"
+            or event == "SPELL_ACTIVATION_OVERLAY_HIDE" then
+            InvalidateOverrideCacheForProc()
+            if spellID then
+                ClearOverlaySource(spellID)
+                ScanGlowsForSpell(spellID)
+            else
+                ClearOverlaySources()
+                ScanAllGlows()
+            end
+            return
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            ClearOverlaySources()
+        end
+        ScanAllGlows()
+    end)
+end
 
 local function SetupDebugInstrumentation()
     local mp = ns._memprobes or {}; ns._memprobes = mp
@@ -1302,7 +1324,7 @@ local function ForEachIconBySpellID(castSpellID, callback, context, cachedOnly)
             local frames = getFrames(viewerType)
             if frames then
                 for _, frame in ipairs(frames) do
-                    if frame and frame.IsShown and frame:IsShown()
+                    if Helpers.CanAccessFrame(frame) and frame.IsShown and frame:IsShown()
                         and EntryMatchesCast(getEntry(frame), castSpellID) then
                         local target
                         if cachedOnly then
@@ -1415,7 +1437,7 @@ local function PrepareActionButton(button)
 end
 
 local function PrepareReanchoredFrame(frame, viewerType)
-    if not frame then return end
+    if not Helpers.CanAccessFrame(frame) then return end
     if InCombatLockdown and InCombatLockdown() then
         pendingPressedFrames[frame] = viewerType or true
         local target = reanchorHighlightTargets[frame]

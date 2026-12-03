@@ -404,7 +404,7 @@ function NPHealth.UpdateHealPrediction(plate)
     local maxHP = UnitHealthMax(unit)
     if type(maxHP) == "nil" then maxHP = 1 end
     bar:SetMinMaxValues(0, maxHP)
-    bar:SetValue(amount)
+    bar:SetValue(amount) -- @secret-safe: UnitGetIncomingHeals returns Quantity
     bar:Show()
 end
 
@@ -437,8 +437,8 @@ function NPHealth.UpdatePower(plate)
         bar:Hide()
         return
     end
-    bar:SetMinMaxValues(0, maxP)
-    bar:SetValue(cur)
+    bar:SetMinMaxValues(0, maxP) -- @secret-safe: UnitPowerMax returns Quantity
+    bar:SetValue(cur) -- @secret-safe: UnitPower returns Quantity
     local pc = _G.PowerBarColor and _G.PowerBarColor[token]
     if type(pc) == "table" and NP.Plain(pc.r, "number") then
         bar:SetStatusBarColor(pc.r, pc.g or 0.5, pc.b or 0.9)

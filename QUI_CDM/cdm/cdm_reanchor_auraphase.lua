@@ -1,6 +1,12 @@
 local _, ns = ...
 
 local _issecretvalue = issecretvalue or function() return false end
+local CanAccessFrame = ns.Helpers and ns.Helpers.CanAccessFrame
+
+local function CanAccessCooldown(frame, cooldown)
+    return not CanAccessFrame
+        or (CanAccessFrame(frame) and (not cooldown or CanAccessFrame(cooldown)))
+end
 
 local CDMReanchorAuraPhase = {}
 ns.CDMReanchorAuraPhase = CDMReanchorAuraPhase
@@ -28,7 +34,7 @@ function CDMReanchorAuraPhase.New(deps)
 end
 
 function CDMReanchorAuraPhase:OnSwipeColor(frame, cd)
-    if not cd or self._reentry[cd] then return end
+    if not cd or self._reentry[cd] or not CanAccessCooldown(frame, cd) then return end
     self._reentry[cd] = true
     local deps = self._deps
     if deps.reassertColor then ns.SafeCall("bulkhead", deps.reassertColor, frame, cd, self._keyByFrame[frame]) end
@@ -36,7 +42,7 @@ function CDMReanchorAuraPhase:OnSwipeColor(frame, cd)
 end
 
 function CDMReanchorAuraPhase:OnDrawEdge(frame, cd)
-    if not cd then return end
+    if not cd or not CanAccessCooldown(frame, cd) then return end
     self:ObserveNativeAuraDisplayTime(frame, cd)
     if self._edgeReentry[cd] then return end
     self._edgeReentry[cd] = true
@@ -46,7 +52,7 @@ function CDMReanchorAuraPhase:OnDrawEdge(frame, cd)
 end
 
 function CDMReanchorAuraPhase:OnDrawSwipe(frame, cd, show)
-    if not cd or self._drawSwipeReentry[cd] then return end
+    if not cd or self._drawSwipeReentry[cd] or not CanAccessCooldown(frame, cd) then return end
     if _issecretvalue and _issecretvalue(show) then return end
     self._drawSwipeReentry[cd] = true
     local deps = self._deps
@@ -57,7 +63,7 @@ function CDMReanchorAuraPhase:OnDrawSwipe(frame, cd, show)
 end
 
 function CDMReanchorAuraPhase:OnNativeAuraDisplayTime(frame, show, cd)
-    if _issecretvalue and _issecretvalue(show) then return end
+    if (_issecretvalue and _issecretvalue(show)) or not CanAccessCooldown(frame, cd) then return end
     cd = cd or (frame and frame.GetCooldownFrame and frame:GetCooldownFrame())
     self:ObserveNativeAuraDisplayTime(frame, cd, show)
 end
@@ -65,7 +71,7 @@ end
 function CDMReanchorAuraPhase:OnNativeCooldownPush(frame, cd)
     local deps = self._deps
     if not (deps.requestAuraPhaseRefresh and deps.isAuraPhaseEnabled
-        and deps.isAuraPhaseEnabled() == false) then
+        and deps.isAuraPhaseEnabled() == false and CanAccessCooldown(frame, cd)) then
         return
     end
     local show = frame and frame.cooldownUseAuraDisplayTime
@@ -95,7 +101,7 @@ function CDMReanchorAuraPhase:IsNativeCooldownRepairFrame(frame, containerKey)
 end
 
 function CDMReanchorAuraPhase:OnNativeRepairDriver(frame, cd, reason)
-    if not cd or self._nativeRepairReentry[cd] then return end
+    if not cd or self._nativeRepairReentry[cd] or not CanAccessCooldown(frame, cd) then return end
     local deps = self._deps
     if not deps.repairStaleLinkedAura
         or not self:IsNativeCooldownRepairFrame(frame, self._keyByFrame[frame])
@@ -109,7 +115,7 @@ function CDMReanchorAuraPhase:OnNativeRepairDriver(frame, cd, reason)
 end
 
 function CDMReanchorAuraPhase:ObserveNativeAuraDisplayTime(frame, cd, show)
-    if not cd then return end
+    if not cd or not CanAccessCooldown(frame, cd) then return end
     local state = show
     if state == nil then
         local ok, value = ns.SafeCall("bulkhead", function()
@@ -131,7 +137,7 @@ function CDMReanchorAuraPhase:ObserveNativeAuraDisplayTime(frame, cd, show)
 end
 
 function CDMReanchorAuraPhase:Hook(frame, containerKey, entry)
-    if not frame then return end
+    if not frame or not CanAccessCooldown(frame) then return end
     if containerKey ~= nil then self._keyByFrame[frame] = containerKey end
     if entry ~= nil then self._entryByFrame[frame] = entry end
     local hooksec = self._deps.hooksecurefunc or hooksecurefunc
@@ -139,6 +145,7 @@ function CDMReanchorAuraPhase:Hook(frame, containerKey, entry)
     local this = self
 
     local cd = frame.GetCooldownFrame and frame:GetCooldownFrame()
+    if cd and CanAccessFrame and not CanAccessFrame(cd) then return end
     if cd and self._deps.requestAuraPhaseRefresh then
         self._nativeAuraDisplayHooked = self._nativeAuraDisplayHooked
             or setmetatable({}, { __mode = "k" })
@@ -235,10 +242,10 @@ function CDMReanchorAuraPhase:Hook(frame, containerKey, entry)
 end
 
 function CDMReanchorAuraPhase:Reassert(frame)
-    if not frame then return end
+    if not frame or not CanAccessCooldown(frame) then return end
     local securecall = self._deps.securecall or function(fn, ...) return fn(...) end
     local cd = frame.GetCooldownFrame and frame:GetCooldownFrame()
-    if not cd then return end
+    if not cd or (CanAccessFrame and not CanAccessFrame(cd)) then return end
     local this = self
     securecall(function()
         this:OnSwipeColor(frame, cd)

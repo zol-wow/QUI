@@ -1057,7 +1057,7 @@ function CDMIcons.EventTraceInstallSourceProbes()
         evFrame:SetScript("OnEvent", function(_, event, spellID)
             if not CDMIcons._eventTraceSpellID then return end
             CDMIcons.EventTracePrintSource("glow-event", CDMIcons._eventTraceSpellID,
-                event .. " spell=" .. tostring(spellID), true)
+                event .. " spell=" .. CDMIcons.EventTraceValue(spellID), true)
         end)
     end
 
@@ -1994,7 +1994,7 @@ local function ForEachNativeFrame(callback)
         if type(frames) == "table" then
             for i = 1, #frames do
                 local frame = frames[i]
-                if frame and not seen[frame] then
+                if Helpers.CanAccessFrame(frame) and not seen[frame] then
                     seen[frame] = true
                     callback(frame, key)
                 end
@@ -2004,7 +2004,7 @@ local function ForEachNativeFrame(callback)
         local pool = viewer and viewer.itemFramePool
         if pool and pool.EnumerateActive then
             for frame in pool:EnumerateActive() do
-                if frame and not seen[frame] then
+                if Helpers.CanAccessFrame(frame) and not seen[frame] then
                     seen[frame] = true
                     callback(frame, key)
                 end
@@ -2043,7 +2043,7 @@ local function NativeFrameSignature(frame)
 end
 
 local function NativeWatchPrint(label, frame, force)
-    if not nativeWatch.active or frame ~= nativeWatch.target then return end
+    if not nativeWatch.active or frame ~= nativeWatch.target or not Helpers.CanAccessFrame(frame) then return end
     local signature = NativeFrameSignature(frame)
     if not force and signature == nativeWatch.lastSignature then return end
     nativeWatch.lastSignature = signature
@@ -2053,7 +2053,7 @@ local function NativeWatchPrint(label, frame, force)
 end
 
 local function NativeWatchHookFrame(frame)
-    if not frame or nativeHookedFrames[frame] then return end
+    if not Helpers.CanAccessFrame(frame) or nativeHookedFrames[frame] then return end
     nativeHookedFrames[frame] = true
     for _, method in ipairs({
         "RefreshData", "RefreshCooldownOnly", "OnCooldownIDSet", "SetCooldownID",
@@ -2497,15 +2497,17 @@ local function RunCDMDebugMint()
     local items, active = 0, 0
     for item in pool:EnumerateActive() do
         items = items + 1
-        local okID, cooldownID = pcall(item.GetCooldownID, item)
-        if not okID or issecretvalue(cooldownID) then cooldownID = "?" end
-        local okActive, isActive = pcall(item.IsActive, item)
-        if not okActive or issecretvalue(isActive) then isActive = "?" end
-        if isActive == true then active = active + 1 end
-        print(string.format(
-            "%s   item %d: cooldownID=%s active=%s shown=%s | cooldownID=%s cooldownInfo=%s isActive=%s",
-            P, items, tostring(cooldownID), tostring(isActive), tostring(item:IsShown()),
-            secinfo(item, "cooldownID"), secinfo(item, "cooldownInfo"), secinfo(item, "isActive")))
+        if Helpers.CanAccessFrame(item) then
+            local okID, cooldownID = pcall(item.GetCooldownID, item)
+            if not okID or issecretvalue(cooldownID) then cooldownID = "?" end
+            local okActive, isActive = pcall(item.IsActive, item)
+            if not okActive or issecretvalue(isActive) then isActive = "?" end
+            if isActive == true then active = active + 1 end
+            print(string.format(
+                "%s   item %d: cooldownID=%s active=%s shown=%s | cooldownID=%s cooldownInfo=%s isActive=%s",
+                P, items, tostring(cooldownID), tostring(isActive), tostring(item:IsShown()),
+                secinfo(item, "cooldownID"), secinfo(item, "cooldownInfo"), secinfo(item, "isActive")))
+        end
     end
     print(string.format("%s BuffIcon items=%d active=%d", P, items, active))
 end
@@ -3509,16 +3511,18 @@ local function RunCDMDebugBuff()
             local n = 0
             for item in pool:EnumerateActive() do
                 n = n + 1
-                local entry = runtime.GetEntryForFrame and runtime:GetEntryForFrame(item)
-                local claimTag = "unclaimed"
-                if entry then
-                    local sid = entry.overrideSpellID or entry.spellID or entry.id
-                    local name = Sources and Sources.QuerySpellName and Sources.QuerySpellName(sid)
-                    claimTag = "CLAIMED:" .. tostring(name or sid)
+                if Helpers.CanAccessFrame(item) then
+                    local entry = runtime.GetEntryForFrame and runtime:GetEntryForFrame(item)
+                    local claimTag = "unclaimed"
+                    if entry then
+                        local sid = entry.overrideSpellID or entry.spellID or entry.id
+                        local name = Sources and Sources.QuerySpellName and Sources.QuerySpellName(sid)
+                        claimTag = "CLAIMED:" .. tostring(name or sid)
+                    end
+                    print(string.format("%s   item %d: cooldownID=%s isActive=%s shown=%s alpha=%s %s",
+                        P, n, readCall(item, "GetCooldownID"), readCall(item, "IsActive"),
+                        readCall(item, "IsShown"), readCall(item, "GetAlpha"), claimTag))
                 end
-                print(string.format("%s   item %d: cooldownID=%s isActive=%s shown=%s alpha=%s %s",
-                    P, n, readCall(item, "GetCooldownID"), readCall(item, "IsActive"),
-                    readCall(item, "IsShown"), readCall(item, "GetAlpha"), claimTag))
             end
             print(string.format("%s BuffIcon items=%d", P, n))
         else
@@ -3626,6 +3630,7 @@ local function RunCDMDebugEdges(rest)
     end
 
     local function dumpIcon(kind, i, icon)
+        if not Helpers.CanAccessFrame(icon) then return false end
         local shown = icon.IsShown and icon:IsShown()
         if not shown then return false end
         dumpRegion("  ", string.format("%s#%d", kind, i), icon)
@@ -3691,7 +3696,7 @@ local function BorrowReleaseCurrent()
     borrowedNativeItem = nil
     if not state then return false end
     local item, pool = state.item, state.pool
-    if item then
+    if Helpers.CanAccessFrame(item) then
         ns.SafeCallMethodIfPresent("compat", item, "ClearCooldownID")
         ns.SafeCallMethodIfPresent("best-effort-style", item, "Hide")
     end
@@ -3724,6 +3729,10 @@ end
 local function BorrowDescribeItem(P, label, item)
     if not item then
         print(string.format("%s %s: |cffffaa00absent|r", P, label))
+        return
+    end
+    if not Helpers.CanAccessFrame(item) then
+        print(string.format("%s %s: access denied", P, label))
         return
     end
     local cd = item.Cooldown
@@ -3759,9 +3768,9 @@ local function BorrowFindNativeItem(cooldownID)
         local pool = viewer and viewer.itemFramePool
         if pool and pool.EnumerateActive then
             for item in pool:EnumerateActive() do
-                local ok, id = pcall(item.GetCooldownID, item)
-                if ok and not DebugIsSecretValue(id) and id == cooldownID then
-                    return item
+                if Helpers.CanAccessFrame(item) then
+                    local id = NativeSafeCall(item, "GetCooldownID")
+                    if not DebugIsSecretValue(id) and id == cooldownID then return item end
                 end
             end
         end
@@ -3838,6 +3847,11 @@ local function RunCDMDebugBorrow(msg)
         return
     end
 
+    if not Helpers.CanAccessFrame(item) then
+        ns.SafeCallMethodIfPresent("compat", pool, "Release", item)
+        print(P .. " native item access denied")
+        return
+    end
     ns.SafeCallMethodIfPresent("compat", viewer, "OnAcquireItemFrame", item)
     item.layoutIndex = nil
     ns.SafeCallMethodIfPresent("compat", item, "SetHideWhenInactive", false)

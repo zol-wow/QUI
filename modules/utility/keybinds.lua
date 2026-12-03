@@ -10,6 +10,7 @@ local function CJKFont(fs, p, s, f)
 end
 
 local GetCore = QUI.Helpers.GetCore
+local CanAccessFrame = QUI.Helpers.CanAccessFrame
 
 local VIEWER_DB_KEY = {
     essential = "EssentialCooldownViewer",
@@ -1402,8 +1403,9 @@ local function GetViewerChildren(viewerName)
         out = {}
         local children = { container:GetChildren() }
         for i = 1, #children do
-            if not children[i]._quiCdmClickSlot then
-                out[#out + 1] = children[i]
+            local child = children[i]
+            if CanAccessFrame(child) and not child._quiCdmClickSlot then
+                out[#out + 1] = child
             end
         end
     end
@@ -1412,7 +1414,10 @@ local function GetViewerChildren(viewerName)
         if extra and #extra > 0 then
             out = out or {}
             for i = 1, #extra do
-                out[#out + 1] = extra[i]
+                local child = extra[i]
+                if CanAccessFrame(child) then
+                    out[#out + 1] = child
+                end
             end
         end
     end
@@ -1800,7 +1805,10 @@ local function UpdateViewerRotationHelper(viewerName, nextSpellID, nextBaseSpell
         local extra = _G.QUI_GetReanchoredCDMFrames(viewerName)
         if not extra then return end
         for i = 1, #extra do
-            ApplyRotationHelperToIcon(extra[i], settings, nextSpellID, nextBaseSpellID)
+            local icon = extra[i]
+            if CanAccessFrame(icon) then
+                ApplyRotationHelperToIcon(icon, settings, nextSpellID, nextBaseSpellID)
+            end
         end
     end
 

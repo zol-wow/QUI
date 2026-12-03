@@ -104,7 +104,7 @@ end
 local function RefreshReanchoredBuiltin(boot, key, allowCachedBatch, requestedKeys)
     if not (boot and boot.RefreshBuiltin) then return nil end
     local refreshKeys = requestedKeys or REANCHOR_KEYS
-    local result
+    local result, completedBatch
     if boot.RefreshBuiltins then
         local counts
         if allowCachedBatch and refreshAllReanchorBatchActive
@@ -116,6 +116,7 @@ local function RefreshReanchoredBuiltin(boot, key, allowCachedBatch, requestedKe
                 refreshAllReanchorBatchCounts = counts
             end
         end
+        completedBatch = next(counts) ~= nil
         result = counts[key] or 0
     else
         if requestedKeys then
@@ -128,7 +129,7 @@ local function RefreshReanchoredBuiltin(boot, key, allowCachedBatch, requestedKe
             result = boot:RefreshBuiltin(key)
         end
     end
-    if not IsCooldownViewerReady or IsCooldownViewerReady() then
+    if completedBatch ~= false and (not IsCooldownViewerReady or IsCooldownViewerReady()) then
         if boot.RefreshBuiltins or requestedKeys then
             for i = 1, #refreshKeys do MarkInitialReanchorDone(refreshKeys[i]) end
         else
@@ -3261,6 +3262,7 @@ local function EnsureReanchorGlowOverlay(frame)
     if not (frame and CreateFrame) then return nil end
     local o = _reanchorGlowOverlays[frame]
     if not o then
+        if Helpers and Helpers.CanAccessFrame and not Helpers.CanAccessFrame(frame) then return nil end
         local boot = ns._cdmBoot
         local bridge = boot and boot.bridge
         local data = bridge and bridge:GetData(frame)
@@ -3496,6 +3498,17 @@ function ownedEngine:BootstrapReanchorRuntime()
     end
 end
 
+function ownedEngine:DrainPendingReanchorRefresh()
+    if InCombatLockdown() or not IsCDMRuntimeEnabled() then return end
+    local boot = ns._cdmBoot
+    if not (boot and boot.DrainPendingCombatRefresh) then return end
+    local counts = boot:DrainPendingCombatRefresh()
+    if counts and next(counts) and IsCooldownViewerReady() then
+        for key in pairs(counts) do MarkInitialReanchorDone(key) end
+        self:RefreshReanchorRuntimeHooks(false)
+    end
+end
+
 function ownedEngine:Initialize()
     if not IsCDMRuntimeEnabled() then
         return
@@ -3679,6 +3692,7 @@ function ownedEngine:Initialize()
     eventFrame:RegisterEvent("SELECTED_LOADOUT_CHANGED")
     eventFrame:RegisterEvent("SPECIALIZATION_CHANGE_CAST_FAILED")
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    eventFrame:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     eventFrame:RegisterEvent("CHALLENGE_MODE_START")
     eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     eventFrame:RegisterEvent("CINEMATIC_STOP")
@@ -3875,14 +3889,16 @@ function ownedEngine:Initialize()
             then
                 DrainPendingLoadoutSwitch(false)
             end
+        elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
+            if not (issecretvalue and issecretvalue(arg2)) and arg2 == Enum.AddOnRestrictionState.Inactive then
+                C_Timer.After(0, function() ownedEngine:DrainPendingReanchorRefresh() end)
+            end
         elseif event == "PLAYER_REGEN_ENABLED" then
             if ns._cdmReanchorHooks and ns._cdmReanchorHooks.ReassertViewerGlue then
                 ns._cdmReanchorHooks:ReassertViewerGlue()
             end
 
-            if ns._cdmBoot and ns._cdmBoot.DrainPendingCombatRefresh then
-                ns._cdmBoot:DrainPendingCombatRefresh()
-            end
+            ownedEngine:DrainPendingReanchorRefresh()
 
             local readyNow = specTrackingReady
             if not specTrackingReady then
@@ -4321,19 +4337,23 @@ _G.QUI_DebugCDM.BuffState = function()
             say("nativeItems:", #items)
             for i = 1, #items do
                 local f = items[i]
-                local okC, cid = pcall(f.GetCooldownID, f)
-                local okS, sid = pcall(f.GetSpellID, f)
-                local okA, act = pcall(f.IsActive, f)
-                local okV, shown = pcall(f.IsShown, f)
-                local okAl, alpha = pcall(f.GetAlpha, f)
-                say(("  item %d: cd=%s spell=%s info=%s active=%s shown=%s alpha=%s"):format(
-                    i,
-                    okC and tostring(cid) or "ERR",
-                    okS and tostring(sid) or "ERR",
-                    f.cooldownInfo and "yes" or "NO",
-                    okA and tostring(act) or "ERR",
-                    okV and tostring(shown) or "ERR",
-                    okAl and tostring(alpha) or "ERR"))
+                if Helpers.CanAccessFrame(f) then
+                    local okC, cid = pcall(f.GetCooldownID, f)
+                    local okS, sid = pcall(f.GetSpellID, f)
+                    local okA, act = pcall(f.IsActive, f)
+                    local okV, shown = pcall(f.IsShown, f)
+                    local okAl, alpha = pcall(f.GetAlpha, f)
+                    say(("  item %d: cd=%s spell=%s info=%s active=%s shown=%s alpha=%s"):format(
+                        i,
+                        okC and tostring(cid) or "ERR",
+                        okS and tostring(sid) or "ERR",
+                        f.cooldownInfo and "yes" or "NO",
+                        okA and tostring(act) or "ERR",
+                        okV and tostring(shown) or "ERR",
+                        okAl and tostring(alpha) or "ERR"))
+                else
+                    say(("  item %d: access restricted"):format(i))
+                end
             end
         end
     end

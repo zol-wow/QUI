@@ -906,7 +906,7 @@ local function UpdateHealth(frame)
             frame.healthBar:SetValue(0)
         else
             healthPct = GetHealthPct(unit)
-            frame.healthBar:SetValue(healthPct)
+            frame.healthBar:SetValue(healthPct) -- @secret-safe: UnitHealthPercent returns Quantity
         end
 
         local r, g, b, a
@@ -1281,7 +1281,7 @@ local function UpdateHealPrediction(frame, _unit, _maxHP)
     end
 
     frame.healPredictionBar:SetMinMaxValues(0, maxHP)
-    frame.healPredictionBar:SetValue(incomingHeals)
+    frame.healPredictionBar:SetValue(incomingHeals) -- @secret-safe: both incoming-heal APIs return Quantity
 
     local pa = vdb.healPrediction.opacity or 0.5
     local pr, pg, pb

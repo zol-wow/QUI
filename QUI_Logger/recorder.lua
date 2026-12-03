@@ -68,6 +68,8 @@ local function sanitizeTable(t, limits, depth)
 end
 
 function ns.SanitizeArg(v, opts, depth)
+    if issecretvalue and issecretvalue(v) then return "<secret>" end -- @secret-policy: report-secret-detected
+
     local limits = ns.GetLimits(opts)
     depth = depth or 0
 

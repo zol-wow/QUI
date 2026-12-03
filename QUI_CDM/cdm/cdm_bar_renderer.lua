@@ -1228,6 +1228,7 @@ local function ReleaseBar(bar)
     bar._blzChild = nil
     bar._blzCooldownID = nil
     bar._blzChildMissAt = nil
+    bar._blzChildAccessDenied = nil
     bar._cSideFill = nil
     bar._preferDurObjFill = nil
     bar._timerShowRearmPending = nil
@@ -1621,15 +1622,18 @@ local function FindBlzChildByCooldownID(cooldownID)
     local viewer = _G.BuffBarCooldownViewer
     local pool = viewer and viewer.itemFramePool
     if not (pool and pool.EnumerateActive) then return nil end
+    local accessDenied = false
     for child in pool:EnumerateActive() do
-        if child.Bar then
+        if not Helpers.CanAccessFrame(child) then
+            accessDenied = true
+        elseif child.Bar then
             local cid = child.cooldownID
             if not (issecretvalue and issecretvalue(cid)) and cid == cooldownID then
                 return child
             end
         end
     end
-    return nil
+    return nil, accessDenied
 end
 
 local BLZ_CHILD_MISS_RETRY = 0.25
@@ -1638,7 +1642,8 @@ local function GetPairedBlzChild(bar)
     local wantCid = bar._blzCooldownID
     if not wantCid then return nil end
     local blz = bar._blzChild
-    if blz then
+    local cachedDenied = blz and not Helpers.CanAccessFrame(blz)
+    if blz and not cachedDenied then
         local cid = blz.cooldownID
         if not (issecretvalue and issecretvalue(cid)) and cid == wantCid then
             return blz
@@ -1647,12 +1652,13 @@ local function GetPairedBlzChild(bar)
     local now = GetTime()
     local missAt = bar._blzChildMissAt
     if missAt and (now - missAt) < BLZ_CHILD_MISS_RETRY then
-        return nil
+        return nil, cachedDenied or bar._blzChildAccessDenied
     end
-    local found = FindBlzChildByCooldownID(wantCid)
+    local found, scanDenied = FindBlzChildByCooldownID(wantCid)
     bar._blzChild = found
     bar._blzChildMissAt = not found and now or nil
-    return found
+    bar._blzChildAccessDenied = not found and (cachedDenied or scanDenied) or nil
+    return found, bar._blzChildAccessDenied
 end
 
 local function ReadPairedBarActive(blz)
@@ -2247,7 +2253,8 @@ barTimerGroup:SetScript("OnLoop", function()
     local anyActive = false
     for bar in EnumerateBars() do
         if bar._isOwnedBar and bar._active and bar:IsShown() then
-            if GetPairedBlzChild(bar) then
+            local blz, accessDenied = GetPairedBlzChild(bar)
+            if blz or accessDenied then
                 anyActive = true
             elseif bar._hideDurationText then
                 anyActive = true

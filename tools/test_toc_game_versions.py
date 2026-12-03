@@ -42,5 +42,5 @@ with tempfile.TemporaryDirectory() as directory:
 tocs = [root / "QUI.toc", *sorted(root.glob("QUI_*/*.toc"))]
 result = subprocess.run([sys.executable, str(script), *map(str, tocs)],
                         capture_output=True, text=True, check=True)
-assert json.loads(result.stdout) == ["12.1.7", "1.60.1"]
+assert json.loads(result.stdout) == ["12.2.0", "1.60.1"]
 print(f"TOC version parser: malformed input, suite mismatch, and {len(tocs)} manifests passed")

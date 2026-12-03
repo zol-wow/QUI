@@ -138,7 +138,7 @@ function CDMReanchorRuntime:DrainPendingCombatRefresh()
     local keys = {}
     for key in pairs(pending) do keys[#keys + 1] = key end
     if self.RefreshContainers then
-        self:RefreshContainers(keys)
+        return self:RefreshContainers(keys)
     else
         for i = 1, #keys do self:RefreshContainer(keys[i]) end
     end
@@ -701,10 +701,15 @@ function CDMReanchorRuntime:_PrepareContainerState(containerKey)
         return state
     end
 
+    local restricted
     if wiring.BuildFrameMapForViewers then
-        state.frameMap, state.items = wiring:BuildFrameMapForViewers(viewers)
+        state.frameMap, state.items, restricted = wiring:BuildFrameMapForViewers(viewers)
     else
-        state.frameMap, state.items = wiring:BuildFrameMap(viewers[1])
+        state.frameMap, state.items, restricted = wiring:BuildFrameMap(viewers[1])
+    end
+    if restricted then
+        state.earlyReturn = "native-frame-restricted"
+        return state
     end
     state.frameMap = state.frameMap or {}
     state.items = state.items or {}
@@ -771,6 +776,15 @@ function CDMReanchorRuntime:_PrepareContainerState(containerKey)
     return state
 end
 
+local function DeferReanchorBatch(runtime, keys, reason)
+    for i = 1, #keys do
+        local key = keys[i]
+        runtime:QueuePendingCombatRefresh(key)
+        runtime:_NextDiag(key, { earlyReturn = reason })
+    end
+    return {}
+end
+
 function CDMReanchorRuntime:RefreshContainers(containerKeys)
     if ns.CDMNativeCallTrace then ns.CDMNativeCallTrace:Checkpoint("reanchor batch entry") end
     local keys, seen = {}, {}
@@ -786,13 +800,7 @@ function CDMReanchorRuntime:RefreshContainers(containerKeys)
 
     for i = 1, #keys do
         if self:_ShouldDeferOwnedReleaseInCombat(keys[i]) then
-            self._pendingCombatRefresh = self._pendingCombatRefresh or {}
-            for k = 1, #keys do
-                local key = keys[k]
-                self._pendingCombatRefresh[key] = true
-                self:_NextDiag(key, { earlyReturn = "combat-protected-owned" })
-            end
-            return {}
+            return DeferReanchorBatch(self, keys, "combat-protected-owned")
         end
     end
 
@@ -800,6 +808,9 @@ function CDMReanchorRuntime:RefreshContainers(containerKeys)
     for i = 1, #keys do
         local key = keys[i]
         local state = self:_PrepareContainerState(key)
+        if state.earlyReturn == "native-frame-restricted" then
+            return DeferReanchorBatch(self, keys, state.earlyReturn)
+        end
         states[key] = state
         if not state.earlyReturn then
             local ordinalByEntry = {}
@@ -854,6 +865,11 @@ function CDMReanchorRuntime:RefreshContainer(containerKey, prepared, placementPl
 
     local deps, wiring, bridge = self._deps, self._wiring, self._bridge
     prepared = prepared or self:_PrepareContainerState(containerKey)
+    if prepared.earlyReturn == "native-frame-restricted" then
+        self:QueuePendingCombatRefresh(containerKey)
+        self:_NextDiag(containerKey, { earlyReturn = prepared.earlyReturn })
+        return #(self._mintedOwnedByKey[containerKey] or {})
+    end
     local viewers = prepared.viewers
     local container = prepared.container
     if not viewers or #viewers == 0 or not container then

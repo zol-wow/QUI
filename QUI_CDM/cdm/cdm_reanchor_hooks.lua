@@ -4,6 +4,9 @@ local CDMReanchorHooks = {}
 ns.CDMReanchorHooks = CDMReanchorHooks
 
 local _securecall = securecallfunction or function(fn, ...) return fn(...) end
+local CanAccessFrame = ns.Helpers and ns.Helpers.CanAccessFrame or function(frame)
+    return frame ~= nil and (not frame.IsForbidden or not frame:IsForbidden())
+end
 
 local MIXIN_GLOBAL_BY_KEY = {
     buff = "CooldownViewerBuffIconItemMixin",
@@ -82,7 +85,7 @@ function CDMReanchorHooks.New(deps)
 end
 
 function CDMReanchorHooks:MaybeBlankOnAcquire(key, frame)
-    if not (self._blank and frame) then return end
+    if not self._blank or not CanAccessFrame(frame) then return end
     if not self._blankKeys[key] then return end
     if self._isInitWindow and self._isInitWindow(key, frame) then return end
     if self._isInitialReanchorDone and self._isInitialReanchorDone(key, frame) ~= true then return end
@@ -225,7 +228,7 @@ function CDMReanchorHooks:InstallGlobalMixinHooks()
 end
 
 function CDMReanchorHooks:_InstallFrameHooks(frame, key)
-    if not frame then return end
+    if not CanAccessFrame(frame) then return end
     self:MaybeInstallAnchorGuard(key, frame)
     local highlighter = key ~= "trackedBar" and ns._OwnedHighlighter
     if highlighter and highlighter.PrepareReanchoredFrame then
@@ -283,7 +286,7 @@ function CDMReanchorHooks:InstallViewerHooks(getViewer)
                 local cooldownIDs = setmetatable({}, { __mode = "k" })
                 local identitiesChanged = false
                 local function recordIdentity(frame)
-                    if frame.IsForbidden and frame:IsForbidden() then return end
+                    if not CanAccessFrame(frame) then return end
                     if not frame.GetCooldownID then return end
                     local cooldownID = frame:GetCooldownID()
                     if issecretvalue and issecretvalue(cooldownID) then return end
@@ -457,11 +460,15 @@ function CDMReanchorProcGlow:_StopFor(frame)
 end
 
 function CDMReanchorProcGlow:_OnShowAlert(frame)
-    if not frame then return end
+    if not CanAccessFrame(frame) then return end
     local entry = self._getEntryForFrame and self._getEntryForFrame(frame) or nil
     if entry == nil then return end
     local alert = frame.SpellActivationAlert
     if alert then
+        if not CanAccessFrame(alert) then
+            if self._active[frame] ~= nil then self:_StopFor(frame) end
+            return
+        end
         if alert.SetAlpha then alert:SetAlpha(0) end
         if alert.Hide then alert:Hide() end
     end
@@ -550,11 +557,15 @@ function CDMReanchorPandemic:_StopFor(frame)
 end
 
 function CDMReanchorPandemic:_OnShowPandemic(frame)
-    if not frame then return end
+    if not CanAccessFrame(frame) then return end
     local entry = self._getEntryForFrame and self._getEntryForFrame(frame) or nil
     if entry == nil then return end
     local nativeIcon = frame.PandemicIcon
     if nativeIcon then
+        if not CanAccessFrame(nativeIcon) then
+            if self._active[frame] ~= nil then self:_StopFor(frame) end
+            return
+        end
         if nativeIcon.SetAlpha then nativeIcon:SetAlpha(0) end
         if nativeIcon.Hide then nativeIcon:Hide() end
     end
@@ -587,7 +598,7 @@ function CDMReanchorPandemic:OnClaim(frame, entry)
 end
 
 function CDMReanchorPandemic:Hook(frame)
-    if not frame or self._hooked[frame] then return end
+    if not CanAccessFrame(frame) or self._hooked[frame] then return end
     local hooksec = self._hooksecurefunc
     if not hooksec then return end
     if not (frame.ShowPandemicStateFrame and frame.HidePandemicStateFrame) then return end
