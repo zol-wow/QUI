@@ -166,18 +166,11 @@ local function UpdateRingAppearance()
     ringTexture:SetVertexColor(r, g, b, 1)
 
     local baseAlpha = GetCurrentAlpha()
-    local ringAlpha = baseAlpha
-
-    if gcdCooldown and gcdCooldown:IsShown() and settings.gcdEnabled then
-        local fadeAmount = settings.gcdFadeRing or 0.35
-        ringAlpha = baseAlpha * (1 - fadeAmount)
-    end
-
-    ringTexture:SetAlpha(ringAlpha)
-
     ringFrame:SetSize(size, size)
 
     if gcdCooldown and settings.gcdEnabled then
+        local fadeAmount = settings.gcdFadeRing or 0.35
+        ringTexture:SetAlphaFromBoolean(gcdCooldown:IsShown(), baseAlpha * (1 - fadeAmount), baseAlpha)
         if gcdCooldown.SetSwipeTexture then
             gcdCooldown:SetSwipeTexture(texturePath)
         end
@@ -185,6 +178,8 @@ local function UpdateRingAppearance()
         if gcdCooldown.SetReverse then
             gcdCooldown:SetReverse(settings.gcdReverse or false)
         end
+    else
+        ringTexture:SetAlpha(baseAlpha)
     end
 end
 

@@ -463,7 +463,7 @@ function CDMReanchorRealEnv.BuildEnv(ctx)
         decorator = DecorateMod.New({
             hideRegion = function(frame, name)
                 local region = frame[name]
-                if not region then return end
+                if not region or (Helpers.CanAccessFrame and not Helpers.CanAccessFrame(region)) then return end
                 if region.SetAlpha then region:SetAlpha(0) end
                 if region.Hide then region:Hide() end
             end,

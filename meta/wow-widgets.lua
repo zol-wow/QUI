@@ -434,6 +434,11 @@ function __WowWidget:EvaluateCurrentHealthPercent(curve, ...) end
 ---@param ... any
 ---@return number count
 function __WowWidget:EvaluateDesiredUnitCount(seconds, ...) end
+--- Calculates the percentage of effective health and evaluates it against the supplied curve.
+---@param curve? any
+---@param ... any
+---@return any result
+function __WowWidget:EvaluateEffectiveHealthPercent(curve, ...) end
 --- Calculates the elapsed duration in seconds and evaluates it against a supplied curve.
 ---@param curve? any
 ---@param modifier? any
@@ -852,6 +857,7 @@ function __WowWidget:GetDamageAbsorbClampMode(...) end
 ---@param ... any
 ---@return number amount
 ---@return boolean clamped
+---@return number overflow
 function __WowWidget:GetDamageAbsorbs(...) end
 ---@param preferParentKey? boolean
 ---@param ... any
@@ -930,6 +936,14 @@ function __WowWidget:GetEditorModeContext(...) end
 ---@param ... any
 ---@return any effectiveAlpha
 function __WowWidget:GetEffectiveAlpha(...) end
+--- Returns the effective health amount, calculated as a player's current health plus total damage absorbs.
+---@param ... any
+---@return number effectiveHealth
+function __WowWidget:GetEffectiveHealth(...) end
+--- Returns the effective health percentage calculated as a player's current health plus total damage absorbs divided by the unadjusted maximum health.
+---@param ... any
+---@return number effectiveHealthPercent
+function __WowWidget:GetEffectiveHealthPercent(...) end
 ---@param ... any
 ---@return number effectiveScale
 function __WowWidget:GetEffectiveScale(...) end
@@ -1100,6 +1114,7 @@ function __WowWidget:GetHealAbsorbMode(...) end
 ---@param ... any
 ---@return number amount
 ---@return boolean clamped
+---@return number overflow
 function __WowWidget:GetHealAbsorbs(...) end
 ---@param ignoreRect? boolean
 ---@param ... any
@@ -1173,6 +1188,7 @@ function __WowWidget:GetIncomingHealOverflowPercent(...) end
 ---@return number amountFromHealer
 ---@return number amountFromOthers
 ---@return boolean clamped
+---@return number overflow
 function __WowWidget:GetIncomingHeals(...) end
 ---@param ... any
 ---@return boolean isIndented
@@ -1842,6 +1858,9 @@ function __WowWidget:GetTextureSliceMargins(...) end
 ---@return any sliceMode
 function __WowWidget:GetTextureSliceMode(...) end
 ---@param ... any
+---@return any shrinkMode
+function __WowWidget:GetTextureSliceShrinkMode(...) end
+---@param ... any
 ---@return number thickness
 function __WowWidget:GetThickness(...) end
 ---@param ... any
@@ -1895,6 +1914,10 @@ function __WowWidget:GetTotalIncomingHeals(...) end
 ---@param ... any
 ---@return number totalIncomingHealsFromHealer
 function __WowWidget:GetTotalIncomingHealsFromHealer(...) end
+--- Returns the fraction of base maximum health changed by displayed health modifiers.
+---@param ... any
+---@return number totalModifiedMaxHealthPercent
+function __WowWidget:GetTotalModifiedMaxHealthPercent(...) end
 --- Returns the configured type of the curve.
 ---@param ... any
 ---@return any curveType
@@ -2308,6 +2331,9 @@ function __WowWidget:IsPreventingSecretValues(...) end
 ---@return boolean isProtected
 ---@return boolean isProtectedExplicitly
 function __WowWidget:IsProtected(...) end
+---@param ... any
+---@return boolean isReadOnly
+function __WowWidget:IsReadOnly(...) end
 ---@param ... any
 ---@return boolean isValid
 function __WowWidget:IsRectValid(...) end
@@ -3691,6 +3717,9 @@ function __WowWidget:SetRadialProgressBarStartOffset(offset, ...) end
 ---@param angle? number
 ---@param ... any
 function __WowWidget:SetRadians(angle, ...) end
+---@param readOnly? boolean
+---@param ... any
+function __WowWidget:SetReadOnly(readOnly, ...) end
 ---@param renderMode? any
 ---@param ... any
 function __WowWidget:SetRenderMode(renderMode, ...) end
@@ -4000,6 +4029,10 @@ function __WowWidget:SetTextureSliceMargins(left, top, right, bottom, ...) end
 ---@param sliceMode? any
 ---@param ... any
 function __WowWidget:SetTextureSliceMode(sliceMode, ...) end
+--- Controls whether nineslicing still applies when the texture is smaller than its source asset. Scale shrinks the whole texture uniformly, Slice keeps the corners at full size until they no longer fit. Defaults to Scale.
+---@param shrinkMode? any
+---@param ... any
+function __WowWidget:SetTextureSliceShrinkMode(shrinkMode, ...) end
 ---@param thickness? number
 ---@param ... any
 function __WowWidget:SetThickness(thickness, ...) end
@@ -4187,6 +4220,9 @@ function __WowWidget:SetZoom(zoomLevel, ...) end
 function __WowWidget:ShouldButtonPassThrough(button, ...) end
 ---@param ... any
 function __WowWidget:Show(...) end
+---@param argument? string
+---@param ... any
+function __WowWidget:Signal(argument, ...) end
 --- Schedules the specified key to signal after a delay from the current time, replacing any existing schedule for that key.
 ---@param key? number
 ---@param secondsFromNow? any
@@ -4334,10 +4370,6 @@ function __WowWidget:UpdateFontString(...) end
 ---@return number questID
 ---@return number numObjectives
 function __WowWidget:UpdateMouseOverTooltip(x, y, ...) end
----@param pointX? number
----@param pointY? number
----@param ... any
-function __WowWidget:UpdateMouseoverAtPoint(pointX, pointY, ...) end
 ---@param ... any
 function __WowWidget:UpdateScrollChildRect(...) end
 ---@param useCenter? boolean

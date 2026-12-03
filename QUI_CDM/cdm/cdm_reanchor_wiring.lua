@@ -12,6 +12,7 @@ local VIEWER_GLOBAL_FOR_KEY = {
 
 local InstanceMT = { __index = CDMReanchorWiring }
 local _issecretvalue = issecretvalue or function() return false end
+local CanAccessFrame = ns.Helpers and ns.Helpers.CanAccessFrame
 
 function CDMReanchorWiring.New(deps)
     deps = deps or {}
@@ -149,6 +150,7 @@ function CDMReanchorWiring:AddViewerToFrameMap(map, items, viewer)
     local viewerItems = bridge:EnumerateItems(viewer)
     for i = 1, #viewerItems do
         local frame = viewerItems[i]
+        if CanAccessFrame and not CanAccessFrame(frame) then return false end
         items[#items + 1] = frame
         local cached = cache and cache[frame]
         local cooldownID = bridge:ResolveIdentity(frame)
@@ -203,7 +205,7 @@ end
 
 function CDMReanchorWiring:BuildFrameMap(viewer)
     local map, items = newFrameMap()
-    self:AddViewerToFrameMap(map, items, viewer)
+    if self:AddViewerToFrameMap(map, items, viewer) == false then return nil, nil, true end
     return map, items
 end
 
@@ -211,7 +213,7 @@ function CDMReanchorWiring:BuildFrameMapForViewers(viewers)
     local map, items = newFrameMap()
     if type(viewers) ~= "table" then return map, items end
     for i = 1, #viewers do
-        self:AddViewerToFrameMap(map, items, viewers[i])
+        if self:AddViewerToFrameMap(map, items, viewers[i]) == false then return nil, nil, true end
     end
     return map, items
 end

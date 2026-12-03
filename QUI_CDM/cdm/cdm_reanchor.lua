@@ -13,6 +13,7 @@ local RAW = {
 
 local _securecall = securecallfunction or function(callee, ...) return callee(...) end
 local _issecretvalue = issecretvalue or function() return false end
+local CanAccessFrame = ns.Helpers and ns.Helpers.CanAccessFrame
 
 local InstanceMT = { __index = CDMReanchor }
 
@@ -94,6 +95,7 @@ function CDMReanchor:InstallAnchorGuard(frame)
     fd.guarded = true
     local bridge = self
     local function reassert(f, _point, relativeTo)
+        if CanAccessFrame and not CanAccessFrame(f) then return end
         local d = bridge._frameData[f]
         if not d or not d.overlayAnchor then
             if d and d.sunk and not d.sinking then

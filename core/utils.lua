@@ -41,6 +41,19 @@ function Helpers.CanAccessValue(value)
     return not canaccessvalue or canaccessvalue(value)
 end
 
+function Helpers.CanAccessFrame(frame)
+    if Helpers.IsSecretValue(frame) or not frame then return false end
+    if frame.CanBeAccessedInContext then
+        local accessible = frame:CanBeAccessedInContext()
+        return not Helpers.IsSecretValue(accessible) and accessible == true
+    end
+    if frame.IsForbidden then
+        local forbidden = frame:IsForbidden()
+        return not Helpers.IsSecretValue(forbidden) and forbidden ~= true
+    end
+    return true
+end
+
 function Helpers.SafeValue(value, fallback)
     if issecretvalue and issecretvalue(value) then
         return fallback
@@ -1470,7 +1483,7 @@ local _combatHideFrame
 local function FlushCombatHideQueue()
     if InCombatLockdown() then return end
     for frame, shouldClearAlpha in pairs(_combatHideQueue) do
-        if not (frame.IsForbidden and frame:IsForbidden()) then
+        if Helpers.CanAccessFrame(frame) then
             ns.SafeCallMethod("best-effort-style", frame, "Hide")
             if shouldClearAlpha and frame.SetAlpha then frame:SetAlpha(0) end
         end
@@ -1488,14 +1501,14 @@ local function QueueCombatHide(frame, clearAlpha)
 end
 
 function Helpers.DeferredHideOnShow(frame, opts)
-    if not frame or not frame.Show then return end
+    if not Helpers.CanAccessFrame(frame) or not frame.Show then return end
     if _deferredHideHooked[frame] then return end
     _deferredHideHooked[frame] = true
     local clearAlpha = opts and opts.clearAlpha or false
     local combatCheck = not opts or opts.combatCheck ~= false
     hooksecurefunc(frame, "Show", function(self)
         C_Timer.After(0, function()
-            if self.IsForbidden and self:IsForbidden() then return end
+            if not Helpers.CanAccessFrame(self) then return end
             if InCombatLockdown() then
                 if combatCheck then return end
                 if self.SetAlpha then self:SetAlpha(0) end

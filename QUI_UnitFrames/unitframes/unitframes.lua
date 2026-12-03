@@ -878,7 +878,7 @@ local function UpdateAbsorbs(frame)
         frame.healAbsorbBar:SetPoint("BOTTOMRIGHT", frame.healthBar, "BOTTOMRIGHT", 0, 0)
         frame.healAbsorbBar:SetReverseFill(false)
         frame.healAbsorbBar:SetMinMaxValues(0, maxHealth)
-        frame.healAbsorbBar:SetValue(healAbsorbAmount)
+        frame.healAbsorbBar:SetValue(healAbsorbAmount) -- @secret-safe: UnitGetTotalHealAbsorbs returns Quantity
 
         frame.healAbsorbBar:Show()
     end
@@ -959,7 +959,7 @@ local function UpdateHealPrediction(frame)
     frame.healPredictionBar:SetWidth(healthBarWidth)
     frame.healPredictionBar:SetReverseFill(healthReversed)
     frame.healPredictionBar:SetMinMaxValues(0, maxHealth)
-    frame.healPredictionBar:SetValue(incomingHeals)
+    frame.healPredictionBar:SetValue(incomingHeals) -- @secret-safe: both incoming-heal APIs return Quantity
     Helpers.ApplyBarStyle(frame.healPredictionBar, GetTexturePath(settings.texture))
 
     local c = predictionSettings.color or { 0.2, 1, 0.2 }

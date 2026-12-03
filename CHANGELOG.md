@@ -6,17 +6,132 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased Alpha Integration
 
-- Integrates Beta updates through 5.5.6-beta1 and stable 5.5.5, including shared
-  background controls, bag window color overrides, optional unit-frame level
-  difficulty colors, Forever last-name controls, and the fixes listed below.
-- Retains Alpha's 12.1.7 PTR targets and bank-cache migration while updating
-  Forever references to build 1.60.1.70790. Retail PTR references are refreshed to
-  12.1.7.70740, with matching taint contracts and editor definitions.
-- Empty bag slots retain QUI's background after PTR native appearance refreshes.
-- The minimap's external-event shortcut retains QUI's position after PTR event
-  and scale updates, while returning to Blizzard's layout when QUI releases it.
-- The latest published Alpha remains 5.5.0-ptr-alpha10. The Beta and stable
-  entries below describe their own releases; this integration is unreleased.
+- Integrates Beta through 5.5.7-beta1 and stable through 5.5.6, including
+  automatic Forever action-bar spell rank upgrades, castbar timing updates,
+  and the fixes listed in the releases below.
+- Targets Midnight 12.2.0 PTR and experimental WoW Forever 1.60.1 PTR.
+  Refreshes the API documentation, FrameXML, taint contracts, and editor
+  definitions for Retail build 12.2.0.71269 and Forever build 1.60.1.71091.
+- Retains Alpha's bank-cache migration, bag slot and minimap styling fixes,
+  and native Mail and Trainer compatibility.
+- Preserves existing cooldown layouts and visual state when Retail PTR
+  temporarily restricts access to native cooldown frames. Restricted spell
+  overlay events and proc frames leave Blizzard's visuals available.
+- The latest published Alpha remains 5.5.0-ptr-alpha10.
+
+## v5.5.7-beta1 - 2026-12-02
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Changed
+
+- Starts the 5.5.7 beta cycle from stable 5.5.6 with all of its features and
+  fixes. This release updates version labels and documentation. Addon
+  behavior is unchanged from 5.5.6.
+
+## v5.5.6 - 2026-12-02
+
+> **Stable release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Added
+
+- Forever action bars automatically upgrade slots using the previous highest
+  spell rank when a new rank is learned. This is on by default and preserves
+  deliberately selected lower ranks, macros, and items. Updates wait until
+  combat ends and the cursor is free.
+
+### Improved
+
+- Filled-bar borders use rounded corners across Retail and Forever, including
+  swing timers and thicker border settings.
+- Cooldown Manager's spell picker hides lower ranks while preserving existing
+  selections and manually entered spell IDs.
+
+### Fixed
+
+- Prevent protected cooldown values from causing Lua errors in action bars,
+  the cursor reticle, and action-button glows.
+- Keep QUI's AceDB and LibRangeCheck fixes active when another addon loads
+  an older copy first. Update LibSharedMedia to report rejected media assets.
+- TradeSkillMaster's settings window opens while QUI Chat is enabled instead
+  of failing with an assertion error and an empty page.
+- A module's **Enable** switch on its settings page, in search results, and in
+  the setup wizard matches its sidebar switch when the module's addon is
+  disabled for the current character.
+- Turning a module on or off from search results or the setup wizard also
+  enables or disables its addon for the current character, as the sidebar
+  switch does.
+- Unit-frame castbars update their progress and countdown when damage delays
+  a cast, staying visible until the updated completion time.
+- Channel bars refresh when the game's channel duration changes.
+- Long boss casts preserve their elapsed progress when timing updates arrive
+  instead of restarting the displayed timer.
+- Empty bag and bank slots retain QUI styling when Blizzard refreshes them.
+- Forever's spellbook filter dropdown is styled, and the expand button no
+  longer draws a background outside its header.
+- The character panel includes Forever surnames.
+- Opening Reminders no longer attempts to restore an invalid Encounter
+  Journal tier.
+- Quest interaction casts show localized "Opening" instead of the internal
+  "Opening - No Text" name, while preserving descriptive cast labels.
+
+## v5.5.6-beta4 - 2026-11-22
+
+> **Beta release.** QUI supports WoW Retail and WoW Forever.
+
+### Fixed
+
+- TradeSkillMaster's settings window opens while QUI Chat is enabled instead
+  of failing with an assertion error and an empty page.
+- A module's **Enable** switch on its settings page, in search results, and in
+  the setup wizard matches its sidebar switch when the module's addon is
+  disabled for the current character.
+- Turning a module on or off from search results or the setup wizard also
+  enables or disables its addon for the current character, as the sidebar
+  switch does.
+
+## v5.5.6-beta3 - 2026-11-09
+
+> **Beta release.** QUI supports WoW Retail and WoW Forever.
+
+### Fixed
+
+- Unit-frame castbars update their progress and countdown when damage delays
+  a cast, staying visible until the updated completion time.
+- Channel bars refresh when the game's channel duration changes.
+- Long boss casts preserve their elapsed progress when timing updates arrive
+  instead of restarting the displayed timer.
+
+## v5.5.6-beta2 - 2026-11-08
+
+> **Beta release.** QUI supports WoW Retail and WoW Forever.
+
+### Added
+
+- Forever action bars automatically upgrade slots using the previous highest
+  spell rank when a new rank is learned. This is on by default and preserves
+  deliberately selected lower ranks, macros, and items. Updates wait until
+  combat ends and the cursor is free.
+
+### Improved
+
+- Filled-bar borders use rounded corners across Retail and Forever, including
+  swing timers and thicker border settings.
+- Cooldown Manager's spell picker hides lower ranks while preserving existing
+  selections and manually entered spell IDs.
+
+### Fixed
+
+- Empty bag and bank slots retain QUI styling when Blizzard refreshes them.
+- Forever's spellbook filter dropdown is styled, and the expand button no
+  longer draws a background outside its header.
+- The character panel includes Forever surnames.
+- Opening Reminders no longer attempts to restore an invalid Encounter
+  Journal tier.
+- Quest interaction casts show localized "Opening" instead of the internal
+  "Opening - No Text" name, while preserving descriptive cast labels.
 
 ## v5.5.6-beta1 - 2026-11-07
 

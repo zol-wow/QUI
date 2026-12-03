@@ -249,6 +249,10 @@ function C_ActionBar.GetTempShapeshiftBarIndex(...) end
 ---@param ... any
 ---@return number vehicleBarIndex
 function C_ActionBar.GetVehicleBarIndex(...) end
+--- Returns the WoWHack ultimate progress as a percentage from 0 to 100. Returns 0 outside of WoWHack.
+---@param ... any
+---@return number percent
+function C_ActionBar.GetWoWHackUltimateProgressPercent(...) end
 --- Returns true if an actionbar slot is populated with an action.
 ---@param actionID? number
 ---@param ... any
@@ -692,6 +696,10 @@ function C_AreaPoiInfo.GetQuestHubsForMap(uiMapID, ...) end
 ---@return boolean isTimed
 ---@return boolean hideTimerInTooltip
 function C_AreaPoiInfo.IsAreaPOITimed(areaPoiID, ...) end
+--- Marks the POI's current state as seen, so its unseen icon is no longer shown.
+---@param areaPoiID? number
+---@param ... any
+function C_AreaPoiInfo.MarkAreaPOISeen(areaPoiID, ...) end
 
 C_ArtifactUI = {}
 ---@param powerID? number
@@ -1864,6 +1872,10 @@ function C_BattleNet.GetAccountInfoByID(id, wowAccountGUID, ...) end
 ---@param ... any
 ---@return string customName
 function C_BattleNet.GetCustomTitleFriendName(id, ...) end
+---@param id? number
+---@param ... any
+---@return string whisperTarget
+function C_BattleNet.GetDefaultTitleWhisperTarget(id, ...) end
 ---@param friendIndex? number
 ---@param wowAccountGUID? string
 ---@param ... any
@@ -1909,6 +1921,10 @@ function C_BattleNet.IsBattleNetFriendsListSupported(...) end
 ---@param ... any
 ---@return boolean isFriendTagSupportedForCurrentGameType
 function C_BattleNet.IsFriendTagSupportedForCurrentGameType(friendTag, ...) end
+---@param id? number
+---@param ... any
+---@return boolean isOnSameRealm
+function C_BattleNet.IsGameAccountOnSameRealm(id, ...) end
 ---@param searchInfo? any
 ---@param ... any
 ---@return table friendsData
@@ -1939,10 +1955,6 @@ function C_BattleNet.SetAppearOffline(isAppearOffline, ...) end
 ---@param block? boolean
 ---@param ... any
 function C_BattleNet.SetBlocked(bnetAccountID, block, ...) end
----@param text? string
----@param ... any
----@return boolean success
-function C_BattleNet.SetCustomMessage(text, ...) end
 ---@param id? number
 ---@param customName? string
 ---@param ... any
@@ -2783,6 +2795,11 @@ function C_ChatInfo.IsPartyChannelType(channelType, ...) end
 ---@param ... any
 ---@return boolean available
 function C_ChatInfo.IsRegionalServiceAvailable(...) end
+--- Determines if a given chat type is a valid chat type to send addon messages.
+---@param chatType? any
+---@param ... any
+---@return boolean canSendOnChatType
+function C_ChatInfo.IsSendableAddonMessageType(chatType, ...) end
 ---@param playerGUID? string
 ---@param ... any
 ---@return boolean isTimerunning
@@ -2820,7 +2837,7 @@ function C_ChatInfo.ResetDefaultZoneChannels(...) end
 --- Sends a text payload to other clients specified by chatChannel and target which are registered to listen for prefix.
 ---@param prefix? string
 ---@param message? string
----@param chatType? string
+---@param chatType? any
 ---@param target? string
 ---@param ... any
 ---@return any result
@@ -2828,7 +2845,7 @@ function C_ChatInfo.SendAddonMessage(prefix, message, chatType, target, ...) end
 --- Sends a text payload to other clients specified by chatChannel and target which are registered to listen for prefix. Intended for plain text payloads; logged and throttled.
 ---@param prefix? string
 ---@param message? string
----@param chatType? string
+---@param chatType? any
 ---@param target? string
 ---@param ... any
 ---@return any result
@@ -4283,7 +4300,7 @@ function C_Commentator.ResetTrackedAuras(...) end
 --- Works the same as C_ChatInfo.SendAddonMessage but accepts secrets and is only allowed when outgoing addon comms are allowed (i.e. on tournament realms)
 ---@param prefix? string
 ---@param message? string
----@param chatType? string
+---@param chatType? any
 ---@param target? string
 ---@param ... any
 ---@return any result
@@ -4291,7 +4308,7 @@ function C_Commentator.SendAddonMessage(prefix, message, chatType, target, ...) 
 --- Works the same as C_ChatInfo.SendAddonMessageLogged but accepts secrets and is only allowed when outgoing addon comms are allowed (i.e. on tournament realms)
 ---@param prefix? string
 ---@param message? string
----@param chatType? string
+---@param chatType? any
 ---@param target? string
 ---@param ... any
 ---@return any result
@@ -5609,6 +5626,10 @@ function C_DelvesUI.IsEligibleForActiveDelveRewards(unit, ...) end
 ---@param ... any
 ---@return boolean result
 function C_DelvesUI.IsInLair(...) end
+--- Gets whether or not the party leader is currently in a tale instance/map.
+---@param ... any
+---@return boolean result
+function C_DelvesUI.IsPartyLeaderInTaleInstance(...) end
 ---@param traitTreeID? number
 ---@param ... any
 ---@return boolean isForCompanion
@@ -5697,6 +5718,12 @@ function C_Discord.SetGuildSetting(setting, set, ...) end
 function C_Discord.UpdateDiscordServers(...) end
 ---@param ... any
 function C_Discord.UpdateGuildLobby(...) end
+
+C_DuelInfo = {}
+---@param ... any
+---@return string duelerGuid
+---@return number realLevel
+function C_DuelInfo.GetDuelerInfo(...) end
 
 C_DurationUtil = {}
 --- Creates a zero duration container that can represent a time span.
@@ -7414,6 +7441,10 @@ function C_Housing.IsInsidePlot(...) end
 ---@param ... any
 ---@return boolean isOnNeighborhoodMap
 function C_Housing.IsOnNeighborhoodMap(...) end
+---@param visitCode? string
+---@param ... any
+---@return boolean isValid
+function C_Housing.IsVisitCodeValid(visitCode, ...) end
 ---@param ... any
 function C_Housing.LeaveHouse(...) end
 ---@param ... any
@@ -7441,8 +7472,14 @@ function C_Housing.RequestCurrentHouseInfo(...) end
 ---@param neighborhoodName? string
 ---@param ... any
 function C_Housing.RequestHouseFinderNeighborhoodData(neighborhoodGuid, neighborhoodName, ...) end
+--- Requests a new visit code for a copy of the house the player is currently at. Only useable on a housing plot owned by the player
+---@param ... any
+function C_Housing.RequestNewVisitCode(...) end
 ---@param ... any
 function C_Housing.RequestPlayerCharacterList(...) end
+---@param visitCode? string
+---@param ... any
+function C_Housing.RequestVisitCodeInfo(visitCode, ...) end
 --- Resets all contents of the house, based on the provided scope; API restricted to ensure this can't be triggered without the player getting ample notice and confirmation
 ---@param resetScope? any
 ---@param ... any
@@ -7484,6 +7521,9 @@ function C_Housing.ValidateNeighborhoodName(neighborhoodName, ...) end
 ---@param plotID? number
 ---@param ... any
 function C_Housing.VisitHouse(neighborhoodGUID, houseGUID, plotID, ...) end
+---@param visitCode? string
+---@param ... any
+function C_Housing.VisitVisitCode(visitCode, ...) end
 
 C_HousingBasicMode = {}
 --- Cancels all in-progress editing of the selected target, which will reset any unsaved changes and deselect the active target; Un-placed decor will be returned to the house chest
@@ -7505,6 +7545,10 @@ function C_HousingBasicMode.GetHoveredDecorInfo(...) end
 ---@param ... any
 ---@return any info
 function C_HousingBasicMode.GetSelectedDecorInfo(...) end
+--- Returns true if either a decor instance or the house exterior is currently selected
+---@param ... any
+---@return boolean hasSelection
+function C_HousingBasicMode.IsAnythingSelected(...) end
 --- Returns true if a decor instance is currently selected and being dragged
 ---@param ... any
 ---@return boolean hasSelectedDecor
@@ -7513,12 +7557,6 @@ function C_HousingBasicMode.IsDecorSelected(...) end
 ---@param ... any
 ---@return boolean freePlaceEnabled
 function C_HousingBasicMode.IsFreePlaceEnabled(...) end
----@param ... any
----@return boolean isGridSnapEnabled
-function C_HousingBasicMode.IsGridSnapEnabled(...) end
----@param ... any
----@return boolean gridVisible
-function C_HousingBasicMode.IsGridVisible(...) end
 --- Returns true if the house's exterior is currently being hovered
 ---@param ... any
 ---@return boolean isHouseExteriorHovered
@@ -7549,12 +7587,6 @@ function C_HousingBasicMode.RotateHouseExterior(rotDegrees, ...) end
 ---@param freePlaceEnabled? boolean
 ---@param ... any
 function C_HousingBasicMode.SetFreePlaceEnabled(freePlaceEnabled, ...) end
----@param isGridSnapEnabled? boolean
----@param ... any
-function C_HousingBasicMode.SetGridSnapEnabled(isGridSnapEnabled, ...) end
----@param gridVisible? boolean
----@param ... any
-function C_HousingBasicMode.SetGridVisible(gridVisible, ...) end
 ---@param catalogEntryVariantID? any
 ---@param ... any
 function C_HousingBasicMode.StartPlacingNewDecor(catalogEntryVariantID, ...) end
@@ -7764,6 +7796,10 @@ function C_HousingCatalog.IsPreviewCartItemShown(decorGUID, ...) end
 ---@param ... any
 ---@return boolean success
 function C_HousingCatalog.PromotePreviewDecor(decorID, previewDecorGUID, ...) end
+--- Prepare a purchase of one decor item using the current vendor inventory; The purchase request is not sent to the server yet
+---@param decorID? number
+---@param ... any
+function C_HousingCatalog.PurchaseDecor(decorID, ...) end
 ---@param ... any
 function C_HousingCatalog.RequestHousingMarketInfoRefresh(...) end
 ---@param ... any
@@ -7890,10 +7926,6 @@ function C_HousingCustomizeMode.GetWallpapersForRoomComponentType(type, ...) end
 ---@param ... any
 ---@return boolean hasSelectedDecor
 function C_HousingCustomizeMode.IsDecorSelected(...) end
---- Returns true if the entry door of the house's exterior is currently being hovered
----@param ... any
----@return boolean isHouseExteriorDoorHovered
-function C_HousingCustomizeMode.IsHouseExteriorDoorHovered(...) end
 --- Returns true if a placed decor instance is currently being hovered
 ---@param ... any
 ---@return boolean isHoveringDecor
@@ -7933,21 +7965,120 @@ function C_HousingCustomizeMode.SetRoomComponentCeilingType(roomGUID, componentI
 function C_HousingCustomizeMode.SetRoomComponentDoorType(roomGUID, componentID, newDoortype, ...) end
 
 C_HousingDecor = {}
---- Returns true if any decor objects are placed in a given room
----@param roomGUID? string
+--- Returns true if the currently hovered or selected decor is a valid target for copying; Always returns false if there is no currently hovered or selected decor
 ---@param ... any
----@return boolean isPlaced
-function C_HousingDecor.AnyDecorPlacedInRoom(roomGUID, ...) end
+---@return boolean canCopy
+function C_HousingDecor.CanCopyTargetDecor(...) end
+--- Returns true if multiple objects are currently selected and are valid targets for joining together as a persisted group; Does not reflect whether the selection is already grouped (see IsSelectionGrouped)
+---@param ... any
+---@return boolean canGroup
+function C_HousingDecor.CanSelectionBeGrouped(...) end
 --- Cancels all in-progress editing of the selected target, which will reset any unsaved changes and deselect the active target
 ---@param ... any
 function C_HousingDecor.CancelActiveEditing(...) end
 --- Attempt to save the changes made to the currently selected decor instance
 ---@param ... any
 function C_HousingDecor.CommitDecorMovement(...) end
+--- Attempts to make a copy of the currently hovered or selected decor and store it on a temporary 'clipboard' for pasting
+---@param ... any
+function C_HousingDecor.CopyTargetDecor(...) end
 ---@param ... any
 function C_HousingDecor.EnterPreviewState(...) end
 ---@param ... any
 function C_HousingDecor.ExitPreviewState(...) end
+--- Returns the guids of all hovered decor, include all that are children or part of a group with the primary hovered decor
+---@param ... any
+---@return table decorGUIDs
+function C_HousingDecor.GetAllHoveredDecorGUIDs(...) end
+--- Returns the guids of all selected decor, include all that are children or part of an active multiselect or a group with the primary selected decor
+---@param ... any
+---@return table decorGUIDs
+function C_HousingDecor.GetAllSelectedDecorGUIDs(...) end
+--- Returns the dye items and their total counts for all dyes applied to all the currently selected or hovered decor
+---@param ... any
+---@return table dyeItemCounts
+function C_HousingDecor.GetCopyTargetDecorDyeItems(...) end
+--- Returns info for the placed decor instance currently being hovered, if there is one
+---@param ... any
+---@return any info
+function C_HousingDecor.GetHoveredDecorInfo(...) end
+---@param ... any
+---@return number numDecor
+function C_HousingDecor.GetNumPreviewDecor(...) end
+--- Returns info for the placed decor instance that's currently selected, if there is one
+---@param ... any
+---@return any info
+function C_HousingDecor.GetSelectedDecorInfo(...) end
+--- Returns true if there is currently a copied decor on the 'clipboard'
+---@param ... any
+---@return boolean hasCopy
+function C_HousingDecor.HasCopiedDecor(...) end
+--- Returns true if a placed decor instance is currently selected
+---@param ... any
+---@return boolean hasSelectedDecor
+function C_HousingDecor.IsDecorSelected(...) end
+---@param ... any
+---@return boolean gridEnabled
+function C_HousingDecor.IsGridEnabled(...) end
+---@param ... any
+---@return boolean isGridSnapEnabled
+function C_HousingDecor.IsGridSnapEnabled(...) end
+--- Returns true if the house's exterior is currently being hovered
+---@param ... any
+---@return boolean isHouseExteriorHovered
+function C_HousingDecor.IsHouseExteriorHovered(...) end
+--- Returns true if a placed decor instance is currently being hovered
+---@param ... any
+---@return boolean isHoveringDecor
+function C_HousingDecor.IsHoveringDecor(...) end
+---@param mode? any
+---@param ... any
+---@return boolean isModeDisabled
+function C_HousingDecor.IsModeDisabledForPreviewState(mode, ...) end
+---@param ... any
+---@return boolean isPreviewState
+function C_HousingDecor.IsPreviewState(...) end
+--- Returns if multiple objects are currently selected and they're currently joined together as a persisted group
+---@param ... any
+---@return boolean isGrouped
+function C_HousingDecor.IsSelectionGrouped(...) end
+---@param ... any
+function C_HousingDecor.PasteCopiedDecor(...) end
+--- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
+---@param decorGUID? string
+---@param ... any
+function C_HousingDecor.RemovePlacedDecorEntry(decorGUID, ...) end
+--- Attempt to return the currently selected decor instance back to the house chest
+---@param ... any
+function C_HousingDecor.RemoveSelectedDecor(...) end
+---@param gridEnabled? boolean
+---@param ... any
+function C_HousingDecor.SetGridEnabled(gridEnabled, ...) end
+---@param isGridSnapEnabled? boolean
+---@param ... any
+function C_HousingDecor.SetGridSnapEnabled(isGridSnapEnabled, ...) end
+--- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
+---@param decorGUID? string
+---@param hovered? boolean
+---@param ... any
+function C_HousingDecor.SetPlacedDecorEntryHovered(decorGUID, hovered, ...) end
+--- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
+---@param decorGUID? string
+---@param selected? boolean
+---@param ... any
+function C_HousingDecor.SetPlacedDecorEntrySelected(decorGUID, selected, ...) end
+--- Groups together the currently selected decor, or ungroups them if they're already grouped
+---@param ... any
+function C_HousingDecor.ToggleGroupSelectedDecor(...) end
+--- Disbands the group that the specified decor belongs to
+---@param decorGUID? string
+---@param ... any
+function C_HousingDecor.UngroupDecor(decorGUID, ...) end
+--- Returns true if any decor objects are placed in a given room
+---@param roomGUID? string
+---@param ... any
+---@return boolean isPlaced
+function C_HousingDecor.AnyDecorPlacedInRoom(roomGUID, ...) end
 --- Returns the interior and exterior max decor placement budgets for the current owned house interior or plot; Can be increased via house level
 ---@param ... any
 ---@return table interiorMaxBudgets
@@ -7988,10 +8119,6 @@ function C_HousingDecor.GetDecorInstanceInfoForGUID(decorGUID, ...) end
 ---@param ... any
 ---@return string name
 function C_HousingDecor.GetDecorName(decorID, ...) end
---- Returns info for the placed decor instance currently being hovered, if there is one
----@param ... any
----@return any info
-function C_HousingDecor.GetHoveredDecorInfo(...) end
 --- Returns the max pet decor placement budget for the current owned house interior or plot
 ---@param ... any
 ---@return number maxBudget
@@ -8004,13 +8131,11 @@ function C_HousingDecor.GetMaxPlacementBudget(...) end
 ---@param ... any
 ---@return number numPlaced
 function C_HousingDecor.GetNumDecorPlaced(...) end
+--- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
+---@param decorGUID? string
 ---@param ... any
----@return number numDecor
-function C_HousingDecor.GetNumPreviewDecor(...) end
---- Returns info for the placed decor instance that's currently selected, if there is one
----@param ... any
----@return any info
-function C_HousingDecor.GetSelectedDecorInfo(...) end
+---@return any placedDecorInfo
+function C_HousingDecor.GetPlacedListInfoForDecor(decorGUID, ...) end
 --- Returns how much of the current owned house interior or plot's pet decor placement budget has been spent
 ---@param ... any
 ---@return number totalCost
@@ -8023,52 +8148,6 @@ function C_HousingDecor.GetSpentPlacementBudget(...) end
 ---@param ... any
 ---@return boolean hasMaxBudget
 function C_HousingDecor.HasMaxPlacementBudget(...) end
---- Returns true if a placed decor instance is currently selected
----@param ... any
----@return boolean hasSelectedDecor
-function C_HousingDecor.IsDecorSelected(...) end
----@param ... any
----@return boolean gridVisible
-function C_HousingDecor.IsGridVisible(...) end
---- Returns true if the entry door of the house's exterior is currently being hovered
----@param ... any
----@return boolean isHouseExteriorDoorHovered
-function C_HousingDecor.IsHouseExteriorDoorHovered(...) end
---- Returns true if the house's exterior is currently being hovered
----@param ... any
----@return boolean isHouseExteriorHovered
-function C_HousingDecor.IsHouseExteriorHovered(...) end
---- Returns true if a placed decor instance is currently being hovered
----@param ... any
----@return boolean isHoveringDecor
-function C_HousingDecor.IsHoveringDecor(...) end
----@param mode? any
----@param ... any
----@return boolean isModeDisabled
-function C_HousingDecor.IsModeDisabledForPreviewState(mode, ...) end
----@param ... any
----@return boolean isPreviewState
-function C_HousingDecor.IsPreviewState(...) end
---- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
----@param decorGUID? string
----@param ... any
-function C_HousingDecor.RemovePlacedDecorEntry(decorGUID, ...) end
---- Attempt to return the currently selected decor instance back to the house chest
----@param ... any
-function C_HousingDecor.RemoveSelectedDecor(...) end
----@param gridVisible? boolean
----@param ... any
-function C_HousingDecor.SetGridVisible(gridVisible, ...) end
---- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
----@param decorGUID? string
----@param hovered? boolean
----@param ... any
-function C_HousingDecor.SetPlacedDecorEntryHovered(decorGUID, hovered, ...) end
---- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
----@param decorGUID? string
----@param selected? boolean
----@param ... any
-function C_HousingDecor.SetPlacedDecorEntrySelected(decorGUID, selected, ...) end
 
 C_HousingExpertMode = {}
 --- Cancels all in-progress editing of the selected target, which will reset any unsaved changes and deselect the active target; Will not reset any already-applied changes
@@ -8097,13 +8176,14 @@ function C_HousingExpertMode.GetPrecisionSubmodeRestriction(subMode, ...) end
 ---@param ... any
 ---@return any info
 function C_HousingExpertMode.GetSelectedDecorInfo(...) end
+--- Returns true if either a decor instance or the house exterior is currently selected
+---@param ... any
+---@return boolean hasSelection
+function C_HousingExpertMode.IsAnythingSelected(...) end
 --- Returns true if a placed decor instance is currently selected
 ---@param ... any
 ---@return boolean hasSelectedDecor
 function C_HousingExpertMode.IsDecorSelected(...) end
----@param ... any
----@return boolean gridVisible
-function C_HousingExpertMode.IsGridVisible(...) end
 --- Returns true if the house's exterior is currently being hovered
 ---@param ... any
 ---@return boolean isHouseExteriorHovered
@@ -8126,9 +8206,6 @@ function C_HousingExpertMode.ResetPrecisionChanges(activeSubmodeOnly, ...) end
 --- In the rotation submode, swaps the selected axis to the next available one, in order of X -> Y -> Z (wrapping back around to X again, etc); If no axis is selected, selects the first available one, also in that order
 ---@param ... any
 function C_HousingExpertMode.SelectNextRotationAxis(...) end
----@param gridVisible? boolean
----@param ... any
-function C_HousingExpertMode.SetGridVisible(gridVisible, ...) end
 --- Sets a specific type of incremental change active or inactive; Whilever that type is active and target stays selected, incremental changes of that type will continue to be made every frame
 ---@param incrementType? any
 ---@param active? boolean
@@ -8138,6 +8215,19 @@ function C_HousingExpertMode.SetPrecisionIncrementingActive(incrementType, activ
 ---@param subMode? any
 ---@param ... any
 function C_HousingExpertMode.SetPrecisionSubmode(subMode, ...) end
+
+C_HousingGuestbook = {}
+---@param messageID? number
+---@param ... any
+function C_HousingGuestbook.DeleteFromGuestbook(messageID, ...) end
+---@param ... any
+---@return any result
+function C_HousingGuestbook.GetGuestbookAvailability(...) end
+---@param ... any
+function C_HousingGuestbook.RequestGuestbookEntries(...) end
+---@param message? string
+---@param ... any
+function C_HousingGuestbook.SignGuestbook(message, ...) end
 
 C_HousingInspectMode = {}
 --- Enters inspect mode, enabling decor inspection
@@ -8413,6 +8503,59 @@ function C_HousingNeighborhood.TryMoveHouse(...) end
 --- Only available when interacting with a cornerstone game object
 ---@param ... any
 function C_HousingNeighborhood.TryPurchasePlot(...) end
+
+C_HousingShowcase = {}
+---@param ... any
+function C_HousingShowcase.ClaimShowcaseRewards(...) end
+---@param ... any
+function C_HousingShowcase.ConfirmPendingVote(...) end
+---@param showcaseEntryID? any
+---@param ... any
+function C_HousingShowcase.DeletePlayerShowcaseSubmission(showcaseEntryID, ...) end
+---@param ... any
+---@return table neighborhoods
+function C_HousingShowcase.GetAllShowcaseNeighborhoods(...) end
+---@param ... any
+---@return table showcaseStyleTags
+function C_HousingShowcase.GetAllShowcaseStyleTags(...) end
+---@param showcaseEventID? number
+---@param ... any
+---@return number secondsLeft
+function C_HousingShowcase.GetShowcaseEventTimeLeftSeconds(showcaseEventID, ...) end
+---@param showcaseEventID? number
+---@param ... any
+---@return any showcaseInfo
+function C_HousingShowcase.GetShowcaseInfo(showcaseEventID, ...) end
+---@param ... any
+function C_HousingShowcase.LeaveShowcase(...) end
+---@param ... any
+function C_HousingShowcase.RequestActiveShowcaseEvents(...) end
+---@param ... any
+function C_HousingShowcase.RequestCheckShowcaseRewards(...) end
+---@param showcaseEventID? number
+---@param ... any
+function C_HousingShowcase.RequestPlayerShowcaseSubmission(showcaseEventID, ...) end
+---@param showcaseEventID? number
+---@param ... any
+function C_HousingShowcase.RequestShowcaseEntries(showcaseEventID, ...) end
+---@param ... any
+function C_HousingShowcase.RequestTestShowcaseEntries(...) end
+---@param ... any
+function C_HousingShowcase.ResetShowcaseData(...) end
+---@param showcaseEventID? number
+---@param sortType? number
+---@param neighborhoodMapIDs? table
+---@param styleTagIDs? table
+---@param searchText? string
+---@param ... any
+function C_HousingShowcase.SetShowcaseFilters(showcaseEventID, sortType, neighborhoodMapIDs, styleTagIDs, searchText, ...) end
+---@param showcaseEventID? number
+---@param styleTagIDs? table
+---@param ... any
+function C_HousingShowcase.SubmitToShowcase(showcaseEventID, styleTagIDs, ...) end
+---@param showcaseEntryID? any
+---@param ... any
+function C_HousingShowcase.VisitShowcaseEntry(showcaseEntryID, ...) end
 
 C_ImmersiveInteraction = {}
 ---@param ... any
@@ -8942,6 +9085,10 @@ function C_Item.GetItemQualityByID(itemInfo, ...) end
 function C_Item.GetItemQualityColor(quality, ...) end
 ---@param setID? number
 ---@param ... any
+---@return number flags
+function C_Item.GetItemSetFlags(setID, ...) end
+---@param setID? number
+---@param ... any
 ---@return string result
 function C_Item.GetItemSetInfo(setID, ...) end
 ---@param itemInfo? any
@@ -9358,6 +9505,13 @@ function C_KeyBindings.GetTurnStrafeStyle(...) end
 ---@param ... any
 ---@return boolean isActive
 function C_KeyBindings.IsBindingContextActive(context, ...) end
+---@param owner? any
+---@param isPriority? boolean
+---@param key? string
+---@param frameName? string
+---@param argument? string
+---@param ... any
+function C_KeyBindings.SetOverrideBindingSignal(owner, isPriority, key, frameName, argument, ...) end
 --- Can only set to Modern or Legacy.
 ---@param style? any
 ---@param ... any
@@ -9683,6 +9837,21 @@ function C_LFGListRoles.GetSavedRoles(...) end
 ---@return boolean success
 function C_LFGListRoles.SetRoles(roles, limitToClassRoles, ...) end
 
+C_LegacySystem = {}
+---@param ... any
+---@return number level
+function C_LegacySystem.GetCurrentLegacyPoints(...) end
+---@param ... any
+---@return any data
+function C_LegacySystem.GetLegacyRewardTrackData(...) end
+---@param ... any
+---@return table levels
+function C_LegacySystem.GetLegacyRewardTrackLevels(...) end
+---@param level? number
+---@param ... any
+---@return table rewards
+function C_LegacySystem.GetLegacyRewardTrackRewardsForLevel(level, ...) end
+
 C_LegendaryCrafting = {}
 ---@param ... any
 function C_LegendaryCrafting.CloseRuneforgeInteraction(...) end
@@ -9983,6 +10152,9 @@ function C_Mail.GetCraftingOrderMailInfo(inboxIndex, ...) end
 ---@return boolean inboxItemHasMoneyAttached
 function C_Mail.HasInboxMoney(inboxIndex, ...) end
 ---@param ... any
+---@return boolean isCODEnabled
+function C_Mail.IsCODEnabled(...) end
+---@param ... any
 ---@return boolean isCommandPending
 function C_Mail.IsCommandPending(...) end
 ---@param openingAll? boolean
@@ -10249,6 +10421,17 @@ function C_MapExplorationInfo.GetExploredAreaIDsAtPosition(uiMapID, normalizedPo
 ---@param ... any
 ---@return table overlayInfo
 function C_MapExplorationInfo.GetExploredMapTextures(uiMapID, ...) end
+
+C_MawBuffs = {}
+--- Returns the player's MAW buff at the given index, or nil if there is none.
+---@param index? number
+---@param ... any
+---@return any aura
+function C_MawBuffs.GetMawBuff(index, ...) end
+--- Returns whether the player currently has any MAW buffs.
+---@param ... any
+---@return boolean hasAny
+function C_MawBuffs.HasAnyMawBuffs(...) end
 
 C_MerchantFrame = {}
 ---@param buybackSlotIndex? number
@@ -10621,6 +10804,12 @@ function C_MountJournal.SummonByID(mountID, ...) end
 ---@param ... any
 function C_MountJournal.SwapDynamicFlightMode(...) end
 
+C_MultiSelect = {}
+---@param ... any
+function C_MultiSelect.OnMouseDown(...) end
+---@param ... any
+function C_MultiSelect.OnMouseUp(...) end
+
 C_MythicPlus = {}
 ---@param ... any
 ---@return table affixIDs
@@ -10640,6 +10829,15 @@ function C_MythicPlus.GetCurrentUIDisplaySeason(...) end
 ---@param ... any
 ---@return number sequenceLevel
 function C_MythicPlus.GetEndOfRunGearSequenceLevel(keystoneLevel, ...) end
+--- Gets the player's estimated leaderboard percentile for a specialization as a fraction, where 0.032 = top 3.2%. Returns nil when no estimate is available.
+---@param specID? number
+---@param ... any
+---@return number percentile
+function C_MythicPlus.GetEstimatedPercentile(specID, ...) end
+--- Gets the estimated ratings needed to reach each top percentile of the Mythic+ leaderboard, for each of the player's specializations.
+---@param ... any
+---@return table thresholds
+function C_MythicPlus.GetEstimatedRatingThresholds(...) end
 ---@param ... any
 ---@return number challengeMapId
 ---@return number level
@@ -10683,6 +10881,14 @@ function C_MythicPlus.GetSeasonBestForMap(mapChallengeModeID, ...) end
 ---@return number bestSeasonScore
 ---@return number bestSeason
 function C_MythicPlus.GetSeasonBestMythicRatingFromThisExpansion(...) end
+--- Gets the current season's Keystone achievement track, ordered by required rating.
+---@param ... any
+---@return table achievements
+function C_MythicPlus.GetSeasonRatingAchievements(...) end
+--- Gets the seasonal rewards for finishing in the top percentiles of the Mythic+ leaderboard, ordered from the rarest tier to the most common.
+---@param ... any
+---@return table rewards
+function C_MythicPlus.GetSeasonRatingRewards(...) end
 ---@param mapChallengeModeID? number
 ---@param ... any
 ---@return number durationSec
@@ -10816,12 +11022,24 @@ function C_NeighborhoodInitiative.GetInitiativeTaskRewardScaling(taskID, numItem
 ---@param ... any
 ---@return any info
 function C_NeighborhoodInitiative.GetNeighborhoodInitiativeInfo(...) end
+---@param neighborhoodGUID? string
+---@param ... any
+---@return any info
+function C_NeighborhoodInitiative.GetNeighborhoodInitiativeInfoByGUID(neighborhoodGUID, ...) end
 ---@param ... any
 ---@return number reqLevel
 function C_NeighborhoodInitiative.GetRequiredLevel(...) end
 ---@param ... any
 ---@return any trackedInitiativeTasks
 function C_NeighborhoodInitiative.GetTrackedInitiativeTasks(...) end
+---@param houseGUID? string
+---@param ... any
+---@return boolean hasRewards
+function C_NeighborhoodInitiative.HouseHasRewards(houseGUID, ...) end
+---@param neighborhoodGUID? string
+---@param ... any
+---@return boolean isActive
+function C_NeighborhoodInitiative.IsActiveNeighborhood(neighborhoodGUID, ...) end
 ---@param ... any
 ---@return boolean enabled
 function C_NeighborhoodInitiative.IsInitiativeEnabled(...) end
@@ -12037,6 +12255,9 @@ function C_PvP.GetBrawlRewards(brawlType, ...) end
 ---@return number minItemLevel
 function C_PvP.GetBrawlSoloRBGMinItemLevel(...) end
 ---@param ... any
+---@return number currentPVPSeasonJourneyFactionID
+function C_PvP.GetCurrentPVPSeasonJourneyFactionID(...) end
+---@param ... any
 ---@return number statID
 function C_PvP.GetCustomVictoryStatID(...) end
 ---@param specializationID? number
@@ -12072,9 +12293,6 @@ function C_PvP.GetPVPActiveMatchPersonalRatedInfo(...) end
 ---@param ... any
 ---@return any deserterPenalty
 function C_PvP.GetPVPActiveRatedMatchDeserterPenalty(...) end
----@param ... any
----@return number achievementID
-function C_PvP.GetPVPSeasonRewardAchievementID(...) end
 ---@param ... any
 ---@return any specStats
 function C_PvP.GetPersonalRatedBGBlitzSpecStats(...) end
@@ -12246,6 +12464,14 @@ function C_PvP.IsBrawlSoloRBG(...) end
 ---@param ... any
 ---@return boolean isBrawlSoloShuffle
 function C_PvP.IsBrawlSoloShuffle(...) end
+---@param factionID? number
+---@param ... any
+---@return boolean isFactionForAnyPVPSeasonJourney
+function C_PvP.IsFactionForAnyPVPSeasonJourney(factionID, ...) end
+---@param factionID? number
+---@param ... any
+---@return boolean isFactionForCurrentPVPSeasonJourney
+function C_PvP.IsFactionForCurrentPVPSeasonJourney(factionID, ...) end
 ---@param ... any
 ---@return boolean isInBrawl
 function C_PvP.IsInBrawl(...) end
@@ -13321,6 +13547,15 @@ function C_ScribeUI.GetCurrClassID(...) end
 ---@param ... any
 function C_ScribeUI.SetCurrClassID(classID, ...) end
 
+C_ScriptErrors = {}
+--- Reports a Lua error through the deferred script error queue. The error is logged and delivered through the SCRIPT_ERROR event in the order it occurred relative to other script errors.
+---@param errorType? any
+---@param errorMessage? string
+---@param stack? string
+---@param locals? string
+---@param ... any
+function C_ScriptErrors.Add(errorType, errorMessage, stack, locals, ...) end
+
 C_ScriptedAnimations = {}
 ---@param ... any
 ---@return table scriptedAnimationEffects
@@ -13336,6 +13571,9 @@ function C_SeasonInfo.GetCurrentDisplaySeasonID(...) end
 ---@param ... any
 ---@return number timeInSeconds
 function C_SeasonInfo.GetTimeUntilCurrentPVPSeasonEnd(...) end
+---@param ... any
+---@return boolean usesPrimaryAffixScoring
+function C_SeasonInfo.SeasonUsesPrimaryAffixScoring(...) end
 
 C_Secrets = {}
 --- Returns true if queries to compare two input unit tokens are permitted. If this returns false, APIs guarded by the RequiresComparableUnitTokens predicate will fail.
@@ -14107,6 +14345,17 @@ function C_Spell.GetSpellDescription(spellIdentifier, ...) end
 ---@param ... any
 ---@return string description
 function C_Spell.GetSpellDescriptionForItemLocation(spellIdentifier, itemLocation, ...) end
+--- Returns the dispel type ID for a spell, or nil if it has no dispel type
+---@param spellIdentifier? any
+---@param ... any
+---@return number dispelTypeID
+function C_Spell.GetSpellDispelType(spellIdentifier, ...) end
+--- Returns information about a dispel type.
+---@param dispelTypeID? number
+---@param ... any
+---@return string localizedName
+---@return string invariantName
+function C_Spell.GetSpellDispelTypeInfo(dispelTypeID, ...) end
 --- Depending on the spell, return a string that is either the use count or number of charges. If value is beyond the display count parameter, returns the replacementString (defaults to '*').
 ---@param spellIdentifier? any
 ---@param maxDisplayCount? number
@@ -14145,10 +14394,21 @@ function C_Spell.GetSpellLossOfControlCooldownDuration(spellIdentifier, ...) end
 ---@param ... any
 ---@return any lossOfControlInfo
 function C_Spell.GetSpellLossOfControlCooldownInfo(spellIdentifier, ...) end
+--- Returns the static maximum number of applications defined in the spell's aura options, or 0 if no aura options are set
+---@param spellIdentifier? any
+---@param ... any
+---@return number maxApplications
+function C_Spell.GetSpellMaxApplications(spellIdentifier, ...) end
+--- Returns the maximum number of applications for the spell, adjusted for the player's spell modifiers
 ---@param spellID? any
 ---@param ... any
 ---@return number cumulativeAura
 function C_Spell.GetSpellMaxCumulativeAuraApplications(spellID, ...) end
+--- Returns the spell mechanic ID, or nil if no mechanic is set
+---@param spellIdentifier? any
+---@param ... any
+---@return number mechanicID
+function C_Spell.GetSpellMechanic(spellIdentifier, ...) end
 --- Returns nil if spell is not found
 ---@param spellIdentifier? any
 ---@param ... any
@@ -14259,7 +14519,7 @@ function C_Spell.IsSelfBuff(spellID, ...) end
 ---@param ... any
 ---@return boolean isCrowdControl
 function C_Spell.IsSpellCrowdControl(spellIdentifier, ...) end
---- Returns true if data for the spell has already been loaded and cached this session
+--- Spell data is always loaded; returns true if the spell exists and false otherwise. Kept for compatibility.
 ---@param spellIdentifier? any
 ---@param ... any
 ---@return boolean isCached
@@ -14304,7 +14564,7 @@ function C_Spell.IsSpellUsable(spellIdentifier, ...) end
 function C_Spell.PickupSpell(spellIdentifier, ...) end
 ---@param ... any
 function C_Spell.PlaceTargetingSpellAtCursor(...) end
---- Requests data for the spell be loaded; Listen for SPELL_DATA_LOAD_RESULT to be notified when load is finished
+--- Spell data is always loaded; signals SPELL_DATA_LOAD_RESULT synchronously before returning, with success true if the spell exists. Kept for compatibility.
 ---@param spellIdentifier? any
 ---@param ... any
 function C_Spell.RequestLoadSpellData(spellIdentifier, ...) end
@@ -15068,6 +15328,10 @@ function C_Texture.GetAtlasID(atlas, ...) end
 ---@param ... any
 ---@return any info
 function C_Texture.GetAtlasInfo(atlas, ...) end
+---@param texture? any
+---@param ... any
+---@return any version
+function C_Texture.GetBestTitleIconVersion(texture, ...) end
 ---@param fileDataID? number
 ---@param ... any
 ---@return string filename
@@ -15279,10 +15543,12 @@ function C_TooltipInfo.GetItemInteractionItem(...) end
 ---@param itemID? number
 ---@param itemLevel? number
 ---@param itemSuffix? number
+---@param craftedSecondaryStat1? number
+---@param craftedSecondaryStat2? number
 ---@param requiredLevel? number
 ---@param ... any
 ---@return any data
-function C_TooltipInfo.GetItemKey(itemID, itemLevel, itemSuffix, requiredLevel, ...) end
+function C_TooltipInfo.GetItemKey(itemID, itemLevel, itemSuffix, craftedSecondaryStat1, craftedSecondaryStat2, requiredLevel, ...) end
 ---@param dungeonID? number
 ---@param lootIndex? number
 ---@param ... any
@@ -15306,6 +15572,11 @@ function C_TooltipInfo.GetLootItem(slot, ...) end
 ---@param ... any
 ---@return any data
 function C_TooltipInfo.GetLootRollItem(id, ...) end
+--- Returns tooltip data for the player's MAW buff at the given index.
+---@param index? number
+---@param ... any
+---@return any data
+function C_TooltipInfo.GetMawBuff(index, ...) end
 ---@param slot? number
 ---@param costIndex? number
 ---@param ... any
@@ -15863,6 +16134,10 @@ function C_TradeSkillUI.GetTradeSkillDisplayName(skillLineID, ...) end
 ---@return boolean hasFavorites
 function C_TradeSkillUI.HasFavoriteOrderRecipes(...) end
 ---@param recipeID? number
+---@param ... any
+---@return boolean hasNoReagentCost
+function C_TradeSkillUI.HasNoReagentCost(recipeID, ...) end
+---@param recipeID? number
 ---@param itemGUID? string
 ---@param craftingReagents? table
 ---@param ... any
@@ -15973,6 +16248,52 @@ function C_Trainer.GetTrainerType(...) end
 ---@param value? boolean
 ---@param ... any
 function C_Trainer.SetCategorizeTrainerUI(value, ...) end
+
+C_TrainingRoom = {}
+--- Returns whether the player can start and end Training Room encounters. Players in a party must be the party leader.
+---@param ... any
+---@return boolean canControl
+function C_TrainingRoom.CanControlTrainingRoomEncounter(...) end
+--- Ends the current Training Room encounter.
+---@param ... any
+function C_TrainingRoom.EndTrainingRoomEncounter(...) end
+--- Returns the seconds remaining in the current Training Room encounter, or 0 if no encounter is active.
+---@param ... any
+---@return number timeRemainingSeconds
+function C_TrainingRoom.GetTrainingRoomEncounterTimeRemaining(...) end
+--- Returns the item level players are scaled to in the Training Room, or 0 if there is no override.
+---@param ... any
+---@return number itemLevel
+function C_TrainingRoom.GetTrainingRoomItemLevel(...) end
+--- Returns the minimum and maximum item levels that can be set in the Training Room.
+---@param ... any
+---@return any range
+function C_TrainingRoom.GetTrainingRoomItemLevelRange(...) end
+--- Returns the current Training Room settings.
+---@param ... any
+---@return any settings
+function C_TrainingRoom.GetTrainingRoomSettings(...) end
+--- Grants the player class buffs in the Training Room.
+---@param ... any
+function C_TrainingRoom.GrantTrainingRoomClassBuffs(...) end
+--- Returns whether the player is currently in the Training Room.
+---@param ... any
+---@return boolean isInTrainingRoom
+function C_TrainingRoom.IsInTrainingRoom(...) end
+--- Resets the player's cooldowns in the Training Room.
+---@param ... any
+function C_TrainingRoom.ResetTrainingRoomCooldowns(...) end
+--- Sets the item level players are scaled to in the Training Room. A value of 0 removes the override.
+---@param itemLevel? number
+---@param ... any
+function C_TrainingRoom.SetTrainingRoomItemLevel(itemLevel, ...) end
+--- Sets the Training Room settings.
+---@param settings? any
+---@param ... any
+function C_TrainingRoom.SetTrainingRoomSettings(settings, ...) end
+--- Starts a Training Room encounter.
+---@param ... any
+function C_TrainingRoom.StartTrainingRoomEncounter(...) end
 
 C_Traits = {}
 --- Returns whether the player can make changes to the specified talent config.
@@ -16708,9 +17029,10 @@ function C_TransmogOutfitInfo.GetOutfitsInfo(...) end
 ---@return number modifierFlags
 function C_TransmogOutfitInfo.GetPendingTransmogCost(...) end
 ---@param slot? any
+---@param option? any
 ---@param ... any
 ---@return boolean state
-function C_TransmogOutfitInfo.GetSecondarySlotState(slot, ...) end
+function C_TransmogOutfitInfo.GetSecondarySlotState(slot, option, ...) end
 ---@param transmogSetID? number
 ---@param slot? any
 ---@param ... any
@@ -16817,9 +17139,10 @@ function C_TransmogOutfitInfo.SetPendingTransmog(slot, type, option, transmogID,
 ---@param ... any
 function C_TransmogOutfitInfo.SetPendingTransmogSheatheCategory(slot, option, category, ...) end
 ---@param slot? any
+---@param option? any
 ---@param state? boolean
 ---@param ... any
-function C_TransmogOutfitInfo.SetSecondarySlotState(slot, state, ...) end
+function C_TransmogOutfitInfo.SetSecondarySlotState(slot, option, state, ...) end
 ---@param slot? any
 ---@param option? any
 ---@param ... any
@@ -17658,6 +17981,9 @@ function C_VoiceChat.IsParentalDisabled(...) end
 ---@param ... any
 ---@return boolean isParentalMuted
 function C_VoiceChat.IsParentalMuted(...) end
+---@param ... any
+---@return boolean isPartyLeaderInVoiceChat
+function C_VoiceChat.IsPartyLeaderInVoiceChat(...) end
 ---@param playerLocation? any
 ---@param ... any
 ---@return boolean isUsingVoice
@@ -17677,6 +18003,9 @@ function C_VoiceChat.IsTranscribing(...) end
 ---@param ... any
 ---@return boolean isAllowed
 function C_VoiceChat.IsTranscriptionAllowed(...) end
+---@param ... any
+---@return boolean isAvailableAndEnabled
+function C_VoiceChat.IsTranscriptionAvailableAndEnabled(...) end
 ---@param ... any
 ---@return boolean connected
 function C_VoiceChat.IsVoiceChatConnected(...) end
@@ -17758,6 +18087,9 @@ function C_VoiceChat.SetVADSensitivity(sensitivity, ...) end
 ---@param ... any
 ---@return boolean shouldDiscoverChannels
 function C_VoiceChat.ShouldDiscoverChannels(...) end
+---@param ... any
+---@return boolean shouldShow
+function C_VoiceChat.ShouldShowVoiceTranscriptionFrame(...) end
 ---@param text? string
 ---@param ... any
 function C_VoiceChat.SpeakRemoteTextSample(text, ...) end
@@ -17901,6 +18233,13 @@ C_WoWHackAppearance = {}
 function C_WoWHackAppearance.GetPlayerAuraSpellVisualKitIDs(...) end
 
 C_WoWHackCharacterStats = {}
+--- Call right after C_Traits.CommitConfig succeeds. Predicts stat point increases from the config's staged purchases until the server updates the stat auras.
+---@param configID? number
+---@param ... any
+function C_WoWHackCharacterStats.AddPendingStatPointsFromConfig(configID, ...) end
+--- Discards predicted stat point increases, e.g. when a trait commit fails.
+---@param ... any
+function C_WoWHackCharacterStats.ClearPendingStatPoints(...) end
 ---@param spellID? number
 ---@param ... any
 ---@return number estimatedPoints
@@ -18931,6 +19270,10 @@ function GetNextAvailableRaidTargetMarkerIndex(startIndex, reverseSearch, wrapSe
 ---@param ... any
 ---@return string result
 function GetNormalizedRealmName(...) end
+--- We have a maximum number of bosses and this is important for Lua to know how many bosses to check for.
+---@param ... any
+---@return number numBossTokens
+function GetNumBossTokens(...) end
 ---@param name? string
 ---@param gender? any
 ---@param namePartType? any
@@ -20695,6 +21038,13 @@ function UnitPosition(unit, ...) end
 ---@param ... any
 ---@return number power
 function UnitPower(unitToken, powerType, unmodified, ...) end
+--- Current power minus the predicted cost of the unit's current non-channeled spellcast. Not clamped; may be negative.
+---@param unitToken? any
+---@param powerType? any
+---@param unmodified? boolean
+---@param ... any
+---@return number result
+function UnitPowerAfterPredictedCost(unitToken, powerType, unmodified, ...) end
 ---@param unitToken? any
 ---@param ... any
 ---@return number barID
@@ -20741,6 +21091,13 @@ function UnitPowerPercent(unitToken, powerType, unmodified, curve, ...) end
 ---@return number rgbY
 ---@return number rgbZ
 function UnitPowerType(unit, index, ...) end
+--- Predicted power cost of the unit's current non-channeled cast. Zero if not casting, if the spell has no cost of this type, or if the unit isn't the player, pet, or vehicle., Recalculated from current power on each call, so it may drift mid-cast. Cache at cast start for a fixed value.
+---@param unitToken? any
+---@param powerType? any
+---@param unmodified? boolean
+---@param ... any
+---@return number cost
+function UnitPredictedPowerCost(unitToken, powerType, unmodified, ...) end
 ---@param unit? any
 ---@param ... any
 ---@return any classification
@@ -21000,6 +21357,12 @@ function dumpobject(value, ...) end
 ---@param ... any
 ---@return boolean isAnyValueSecret
 function hasanysecretvalues(values, ...) end
+--- Returns true if a supplied value is a secret value that carries the supplied tag.
+---@param value? any
+---@param secretTag? any
+---@param ... any
+---@return boolean hasSecretTag
+function hassecrettag(value, secretTag, ...) end
 --- Returns true if a supplied value is a secret table. This function will return true if the table value itself is secret, or if flags on the table are set such that accesses of the table would produce secrets.
 ---@param table? any
 ---@param ... any
@@ -21036,6 +21399,12 @@ function secretunwrap(values, ...) end
 ---@param ... any
 ---@return any wrapped
 function secretwrap(values, ...) end
+--- Converts all supplied values to secret values that carry the supplied tag. Values that cannot carry the tag become regular secret values, and values that are already secret are returned unchanged.
+---@param secretTag? any
+---@param values? any
+---@param ... any
+---@return any wrapped
+function secretwrapwithtag(secretTag, values, ...) end
 --- Invokes a named method on an object with a secure call barrier that prevents errors or taint from function lookup and execution from propagating to the caller.
 ---@param object? any
 ---@param method? string
