@@ -4,20 +4,26 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## Unreleased Alpha Integration
+## v5.6.0-alpha1 - 2026-12-03
 
-- Integrates Beta through 5.5.7-beta1 and stable through 5.5.6, including
-  automatic Forever action-bar spell rank upgrades, castbar timing updates,
-  and the fixes listed in the releases below.
-- Targets Midnight 12.2.0 PTR and experimental WoW Forever 1.60.1 PTR.
-  Refreshes the API documentation, FrameXML, taint contracts, and editor
-  definitions for Retail build 12.2.0.71269 and Forever build 1.60.1.71091.
-- Retains Alpha's bank-cache migration, bag slot and minimap styling fixes,
-  and native Mail and Trainer compatibility.
-- Preserves existing cooldown layouts and visual state when Retail PTR
-  temporarily restricts access to native cooldown frames. Restricted spell
-  overlay events and proc frames leave Blizzard's visuals available.
-- The latest published Alpha remains 5.5.0-ptr-alpha10.
+> **Alpha release.** One download targets Midnight 12.2.0 PTR and experimental
+> WoW Forever 1.60.1 PTR (interfaces 120200 and 16001).
+
+### Updated
+
+- Includes stable 5.5.6 and the changes through Beta 5.5.7-beta1, including
+  automatic Forever action-bar spell rank upgrades, castbar timing fixes, and
+  the settings and skinning improvements listed below.
+- Refreshes the API documentation, FrameXML, taint contracts, and editor
+  definitions for Retail PTR 12.2.0.71269 and Forever PTR 1.60.1.71091.
+
+### Fixed
+
+- Cooldown Manager keeps its last layout when Retail PTR restricts access to
+  Blizzard's cooldown and aura frames. Layout and spell proc glows update
+  again when access returns. Blizzard's own proc alerts remain available.
+- Keeps Alpha's bank-cache migration, empty bag slot and minimap styling, and
+  native Mail and Trainer compatibility.
 
 ## v5.5.7-beta1 - 2026-12-02
 
