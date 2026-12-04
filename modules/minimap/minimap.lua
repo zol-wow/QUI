@@ -855,7 +855,39 @@ local function UpdateCoordsPosition()
     coordsText:SetText("0,0")
 end
 
-local UpdateZoneTextDisplay
+local ZoneText = {
+    nativeHeaderKeys = { "ZoneTextButton", "BorderTop" },
+    nativeHeaderParents = {},
+}
+
+function ZoneText.SetNativeHeaderParked(parked)
+    local parents = ZoneText.nativeHeaderParents
+    if not parked then
+        for frame, parent in pairs(parents) do
+            if frame:GetParent() == ZoneText.hiddenHeader then
+                frame:SetParent(parent or nil)
+            end
+            parents[frame] = nil
+        end
+        return
+    end
+
+    if not MinimapCluster then return end
+    for _, key in ipairs(ZoneText.nativeHeaderKeys) do
+        local frame = MinimapCluster[key]
+        if frame then
+            if not ZoneText.hiddenHeader then
+                ZoneText.hiddenHeader = CreateFrame("Frame")
+                ZoneText.hiddenHeader:Hide()
+            end
+            local parent = frame:GetParent()
+            if parent ~= ZoneText.hiddenHeader then
+                parents[frame] = parent or false
+                frame:SetParent(ZoneText.hiddenHeader)
+            end
+        end
+    end
+end
 
 local function CreateZoneText()
     if zoneTextFrame then return end
@@ -864,24 +896,12 @@ local function CreateZoneText()
     zoneTextFont = zoneTextFrame:CreateFontString(nil, "OVERLAY")
     zoneTextFont:SetAllPoints(zoneTextFrame)
 
-    if MinimapCluster and (MinimapCluster.ZoneTextButton or MinimapCluster.BorderTop) then
-        local hiddenHeader = CreateFrame("Frame")
-        hiddenHeader:Hide()
-        if MinimapCluster.ZoneTextButton then
-            MinimapCluster.ZoneTextButton:SetParent(hiddenHeader)
-            MinimapCluster.ZoneTextButton:Hide()
-        end
-        if MinimapCluster.BorderTop then
-            MinimapCluster.BorderTop:SetParent(hiddenHeader)
-        end
-    end
-
     zoneTextFrame:RegisterEvent("ZONE_CHANGED")
     zoneTextFrame:RegisterEvent("ZONE_CHANGED_INDOORS")
     zoneTextFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 
     zoneTextFrame:SetScript("OnEvent", function()
-        UpdateZoneTextDisplay()
+        ZoneText.UpdateDisplay()
     end)
 
     zoneTextFrame:SetScript("OnEnter", function(self)
@@ -928,7 +948,12 @@ end
 
 local function UpdateZoneText()
     local settings = GetSettings()
-    if not settings or settings.enabled == false then return end
+    if not settings or settings.enabled == false then
+        ZoneText.SetNativeHeaderParked(false)
+        if zoneTextFrame then zoneTextFrame:Hide() end
+        return
+    end
+    ZoneText.SetNativeHeaderParked(true)
     if not zoneTextFrame then CreateZoneText() end
 
     local zoneConfig = settings.zoneTextConfig
@@ -965,10 +990,10 @@ local function UpdateZoneText()
     QUICore:SafeSetFont(zoneTextFont, fontPath, zoneConfig.fontSize, flags)
     zoneTextFont:SetJustifyH(zoneConfig.align)
 
-    UpdateZoneTextDisplay()
+    ZoneText.UpdateDisplay()
 end
 
-UpdateZoneTextDisplay = function()
+function ZoneText.UpdateDisplay()
     if not zoneTextFrame or not zoneTextFont then return end
     local settings = GetSettings()
     if not settings or not settings.showZoneText then return end
@@ -3612,10 +3637,14 @@ function Minimap_Module:Refresh()
     local settings = GetSettings()
 
     if not settings then
+        UpdateZoneText()
         return
     end
 
     if externalHudActive then
+        if settings.enabled == false then
+            UpdateZoneText()
+        end
         HideAllDecorations()
         return
     end

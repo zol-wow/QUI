@@ -37,6 +37,31 @@ local function RefreshActionBars()
     if _G.QUI_RefreshActionBars then _G.QUI_RefreshActionBars() end
 end
 
+local actionBarsGlobalFallback = setmetatable({}, {
+    __index = function(_, key)
+        local bars = ns.ActionBarsOwned
+        if key == "assistedHighlight" and bars and bars.GetNativeAssistedHighlight then
+            return bars.GetNativeAssistedHighlight()
+        end
+    end,
+})
+
+local function RegisterActionBarsGlobalFallback()
+    if not GUI.RegisterFormFallback then return end
+    local db = GetDB()
+    local global = db and db.actionBars and db.actionBars.global
+    if global then
+        GUI:RegisterFormFallback(global, actionBarsGlobalFallback)
+    end
+end
+
+RegisterActionBarsGlobalFallback()
+if QUI.db and QUI.db.RegisterCallback then
+    for _, event in ipairs({ "OnProfileChanged", "OnProfileCopied", "OnProfileReset" }) do
+        QUI.db.RegisterCallback(actionBarsGlobalFallback, event, RegisterActionBarsGlobalFallback)
+    end
+end
+
 local function RefreshActionBarFade()
     if _G.QUI_RefreshActionBarFade then _G.QUI_RefreshActionBarFade() end
 end
@@ -302,6 +327,9 @@ local function BuildMasterSettingsTab(tabContent)
             ns.ActionBarsOwned.UpdateAllAssistedHighlights()
         end
     end, { description = ns.L["Highlight the suggested next ability based on your class rotation."] })
+    if assistW.HookScript then
+        assistW:HookScript("OnShow", function(self) self.Refresh() end)
+    end
     s1.AddRow(Opts.BuildSettingRow(s1.frame, ns.L["Rotation Assist"], assistW))
 
     closeSection(s1)
