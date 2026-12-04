@@ -674,7 +674,7 @@ local function _FlushPendingFonts()
     _pendingFontTimerActive = false
     for tt in pairs(_pendingFontSet) do
         _pendingFontSet[tt] = nil
-        if tt.IsShown and tt:IsShown() and not InCombatLockdown() then
+        if not InCombatLockdown() and Helpers.CanAccessFrame(tt) and tt.IsShown and tt:IsShown() then
             if tt == GameTooltip and HasActiveWidgetContainer and HasActiveWidgetContainer(tt) then
                 TooltipDebugCount("skin.fontWidgetSkipped")
             else
@@ -697,24 +697,22 @@ end
 
 local GetTooltipOwnerRestriction
 local function IsProtectedTooltip(tip)
-    if not tip then return true end
-    if tip.IsForbidden and tip:IsForbidden() then return true end
+    if not Helpers.CanAccessFrame(tip) then return true end
     if Helpers.FrameIsProtected and Helpers.FrameIsProtected(tip) then return true end
     local restriction = GetTooltipOwnerRestriction(tip)
     return restriction ~= nil
 end
 
 GetTooltipOwnerRestriction = function(tip)
-    if not tip then return "missing" end
-    local owner = tip.GetOwner and tip:GetOwner()
-    if not owner then return nil end
-    local current = owner
+    if not Helpers.CanAccessFrame(tip) then return "forbidden" end
+    local current = tip.GetOwner and tip:GetOwner()
     for _ = 1, 10 do
-        if not current then break end
-        if current.IsForbidden and current:IsForbidden() then return "forbidden" end
+        if type(current) == "nil" then break end
+        if not Helpers.CanAccessFrame(current) then return "forbidden" end
         if Helpers.FrameIsProtected and Helpers.FrameIsProtected(current) then return "protected" end
         local ok, parent = pcall(current.GetParent, current)
-        current = ok and parent or nil
+        if not ok then break end
+        current = parent
     end
     return nil
 end
@@ -888,6 +886,10 @@ local function SetupPostProcessor()
     local function HandlePostCall(tooltip)
         TooltipDebugCount("skin.postCall")
         if not tooltip or tooltip == EmbeddedItemTooltip then return end
+        if not Helpers.CanAccessFrame(tooltip) then
+            TooltipDebugCount("skin.protectedTooltipSkipped")
+            return
+        end
         if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
         if tooltip == GameTooltip then
             if GetTooltipOwnerRestriction(tooltip) == "forbidden" then
@@ -1065,10 +1067,10 @@ local pendingShoppingTooltipSync = false
 local function FlushShoppingTooltipSync()
     TooltipDebugCount("skin.shoppingFlush")
     pendingShoppingTooltipSync = false
-    if not GameTooltip:IsShown() then return end
+    if not Helpers.CanAccessFrame(GameTooltip) or not GameTooltip:IsShown() then return end
     for i = 1, 2 do
         local st = _G["ShoppingTooltip" .. i]
-        if st and st:IsShown() then
+        if Helpers.CanAccessFrame(st) and st:IsShown() then
             HookTooltipOnShow(st)
             OnTooltipShow(st)
         end
@@ -1083,9 +1085,8 @@ local function QueueShoppingTooltipSync()
 end
 
 StyleGameTooltip = function(tooltip)
-    if not tooltip or tooltip ~= GameTooltip then return end
+    if tooltip ~= GameTooltip or not Helpers.CanAccessFrame(tooltip) then return end
     if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
-    if tooltip.IsForbidden and tooltip:IsForbidden() then return end
 
     if not IsEnabled() then
         FallbackToNineSlice(tooltip)

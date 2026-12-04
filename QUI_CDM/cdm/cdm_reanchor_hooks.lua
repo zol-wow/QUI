@@ -356,13 +356,22 @@ function CDMReanchorHooks:InstallViewerHooks(getViewer)
     end
 end
 
+local function IsBottomManagedParent(parent)
+    local manager = _G.BottomManagedFrameContainer
+    return manager and type(parent) ~= "nil" and ns.Helpers.CanAccessValue(parent)
+        and (parent == manager or parent == manager.BottomManagedLayoutContainer)
+end
+
 function CDMReanchorHooks:_GlueViewer(entry)
     local viewer = entry.viewer
     local getContainer = self._glueGetContainer
     local canWrite = self._glueCanWrite
     local container = getContainer and getContainer(entry.key) or nil
-    if not (viewer and container) then return false end
+    if not (CanAccessFrame(viewer) and container) then return false end
     if canWrite and not canWrite() then return false end
+    if _G.BottomManagedFrameContainer and not InCombatLockdown() and IsBottomManagedParent(viewer:GetParent()) then
+        ns.SafeCallMethod("best-effort-style", viewer, "SetParent", UIParent)
+    end
     ns.Helpers.BaseClearAllPoints(viewer)
     ns.Helpers.BaseSetPoint(viewer, "TOPLEFT", container, "TOPLEFT", 0, 0)
     ns.Helpers.BaseSetPoint(viewer, "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
@@ -380,7 +389,7 @@ function CDMReanchorHooks:InstallViewerGlue(getViewer, getContainer, glueKeys, c
     for i = 1, #self._keys do
         local key = self._keys[i]
         local viewer = glueKeys[key] and getViewer(key) or nil
-        if viewer and not self._gluedViewers[viewer] then
+        if CanAccessFrame(viewer) and not self._gluedViewers[viewer] then
             self._gluedViewers[viewer] = true
             local entry = { viewer = viewer, key = key, applied = false }
             self._glueEntries[#self._glueEntries + 1] = entry
@@ -392,6 +401,14 @@ function CDMReanchorHooks:InstallViewerGlue(getViewer, getContainer, glueKeys, c
                 entry.applied = hooks:_GlueViewer(entry)
             end
             hooksec(viewer, "SetPoint", function(...) _securecall(reglue, ...) end)
+            local function onParentChanged(_, parent)
+                if IsBottomManagedParent(parent) then
+                    entry.applied = hooks:_GlueViewer(entry)
+                end
+            end
+            if viewer.SetParent then
+                hooksec(viewer, "SetParent", function(...) _securecall(onParentChanged, ...) end)
+            end
             entry.applied = self:_GlueViewer(entry)
         end
     end

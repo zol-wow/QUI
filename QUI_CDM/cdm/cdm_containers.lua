@@ -3708,8 +3708,10 @@ function ownedEngine:Initialize()
         end
 
         local viewerAddon = ns.CDMCooldownViewerAddon
-        local cooldownViewerLoaded = (viewerAddon and viewerAddon.IsViewerAddon and viewerAddon.IsViewerAddon(arg1))
-            or arg1 == "Blizzard_CooldownViewer"
+        local arg1Readable = not (issecretvalue and issecretvalue(arg1))
+        local cooldownViewerLoaded = arg1Readable
+            and ((viewerAddon and viewerAddon.IsViewerAddon and viewerAddon.IsViewerAddon(arg1))
+                or arg1 == "Blizzard_CooldownViewer")
 
         if event == "ADDON_LOADED" and cooldownViewerLoaded then
             InitBuffContainer()
@@ -3890,8 +3892,17 @@ function ownedEngine:Initialize()
                 DrainPendingLoadoutSwitch(false)
             end
         elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
-            if not (issecretvalue and issecretvalue(arg2)) and arg2 == Enum.AddOnRestrictionState.Inactive then
+            if issecretvalue and issecretvalue(arg2) then return end
+            if arg2 == Enum.AddOnRestrictionState.Inactive then
                 C_Timer.After(0, function() ownedEngine:DrainPendingReanchorRefresh() end)
+            elseif arg2 == Enum.AddOnRestrictionState.Activating
+                and arg1Readable and arg1 ~= Enum.AddOnRestrictionType.Chat then
+                local client = ns.Client
+                local boot = ns._cdmBoot
+                if client and (client.interfaceVersion or 0) >= 120200 and boot and boot.runtime
+                    and IsCooldownViewerReady() then
+                    boot.runtime:PrepareBuffRestriction()
+                end
             end
         elseif event == "PLAYER_REGEN_ENABLED" then
             if ns._cdmReanchorHooks and ns._cdmReanchorHooks.ReassertViewerGlue then

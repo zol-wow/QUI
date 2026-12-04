@@ -822,10 +822,12 @@ local function StartButtonGlow(r, color, throttle, frameLevel, resolveLevel)
         f._quiButtonGlowOwner = r
         f._quiButtonGlowNeedsIntro = true
         r._ButtonGlow = f
-        f:SetParent(r)
     end
     if not (CanAccessButtonGlowArt(f) and CanEditButtonGlowGroup(f.animIn)
         and CanEditButtonGlowGroup(f.animOut)) then return false end
+
+    local needsIntro = f._quiButtonGlowNeedsIntro
+    if needsIntro then f:SetParent(r) end
 
     pendingButtonGlow[f] = nil
     f._quiButtonGlowFading = nil
@@ -837,7 +839,6 @@ local function StartButtonGlow(r, color, throttle, frameLevel, resolveLevel)
     f:SetPoint("TOPLEFT", r, "TOPLEFT", -width * 0.2, height * 0.2)
     f:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", width * 0.2, -height * 0.2)
 
-    local needsIntro = f._quiButtonGlowNeedsIntro
     if not needsIntro then
         f.ants:SetSize(sizeX * 0.85, sizeY * 0.85)
         AnimIn_OnFinished(f)

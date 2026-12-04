@@ -1218,6 +1218,11 @@ function UIKit.CreateRoundedSurface(frame, opts)
         end
         function surface:Refresh()
             local owner = self.frame
+            if Helpers.CanAccessFrame and not Helpers.CanAccessFrame(owner) then
+                self.refreshPending = true
+                return
+            end
+            self.refreshPending = nil
             local px = GetPixelSize(owner)
             local stroke = math.min(8, math.max(1, Round(self.borderPixels)))
             local radius = math.min(16, math.max(stroke, Round(self.radius)))
@@ -1268,9 +1273,9 @@ function UIKit.CreateRoundedSurface(frame, opts)
             frame:HookScript("OnSizeChanged", function() surface:Refresh() end)
             frame:HookScript("OnShow", function() surface:Refresh() end)
             frame:HookScript("OnUpdate", function()
-                if not surface.shown then return end
+                if not surface.shown or (Helpers.CanAccessFrame and not Helpers.CanAccessFrame(frame)) then return end
                 local left, bottom = GetPosition()
-                if left ~= surface.left or bottom ~= surface.bottom then surface:Refresh() end
+                if surface.refreshPending or left ~= surface.left or bottom ~= surface.bottom then surface:Refresh() end
             end)
         end
         UIKit.RegisterScaleRefresh(frame, "roundedSurface", function() surface:Refresh() end)

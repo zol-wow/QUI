@@ -307,6 +307,7 @@ SalvageButton:HookScript('OnHide', function()
 end)
 
 local function ShowTooltip(self)
+    if not Helpers.CanAccessFrame(GameTooltip) then return end
     local right = self:GetRight()
     local screenWidth = GetScreenWidth()
 
@@ -339,7 +340,9 @@ local function ShowTooltip(self)
 end
 
 SalvageButton:HookScript('OnEnter', ShowTooltip)
-SalvageButton:HookScript('OnLeave', GameTooltip_Hide)
+SalvageButton:HookScript('OnLeave', function()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip_Hide() end
+end)
 
 local MACRO_SALVAGE = '/run C_TradeSkillUI.CraftSalvage(%d, 1, ItemLocation:CreateFromBagAndSlot(%d, %d))'
 
@@ -467,6 +470,7 @@ end)
 local ERR_COLOR = CreateColor(1, 0.125, 0.125)
 
 local function TooltipHelp(msg, color)
+    if not Helpers.CanAccessFrame(GameTooltip) then return end
     GameTooltip:AddLine(' ')
     GameTooltip:AddLine(msg, color and color:GetRGB())
     GameTooltip:Show()
@@ -488,8 +492,10 @@ local function OnTooltipSetItem(tooltip, data)
     local settings = GetSettings()
     if not settings or not settings.enabled then return end
     if InCombatLockdown() then return end
+    if not Helpers.CanAccessFrame(tooltip) then return end
 
-    if tooltip:GetOwner() == SalvageButton then return end
+    local owner = tooltip:GetOwner()
+    if not Helpers.CanAccessFrame(owner) or owner == SalvageButton then return end
 
     if (AuctionFrame or AuctionHouseFrame) and (AuctionFrame or AuctionHouseFrame):IsVisible() then return end
     if UnitHasVehicleUI and UnitHasVehicleUI('player') then return end
@@ -507,9 +513,6 @@ local function OnTooltipSetItem(tooltip, data)
     end
 
     if not itemID then return end
-
-    local owner = tooltip:GetOwner()
-    if not owner then return end
 
     local bagID, slotID, stackCount
 
@@ -594,9 +597,10 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             if not IsModifierActive() and not InCombatLockdown() then
                 SalvageButton:Hide()
             end
-        elseif GameTooltip:IsShown() and IsModifierActive() and not InCombatLockdown() then
+        elseif not InCombatLockdown() and IsModifierActive() and Helpers.CanAccessFrame(GameTooltip)
+            and Helpers.SafeValue(GameTooltip:IsShown(), false) then
             local owner = GameTooltip:GetOwner()
-            if owner and Helpers.SafeValue(owner:IsMouseOver(), false) then
+            if Helpers.CanAccessFrame(owner) and Helpers.SafeValue(owner:IsMouseOver(), false) then
                 if owner.GetSlotAndBagID then
                     local slotID, bagID = owner:GetSlotAndBagID()
                     if bagID and slotID then
