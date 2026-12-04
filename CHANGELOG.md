@@ -4,6 +4,24 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.6.0-alpha2 - 2026-12-03
+
+> **Alpha release.** One download targets Midnight 12.2.0 PTR and experimental
+> WoW Forever 1.60.1 PTR (interfaces 120200 and 16001).
+
+### Fixed
+
+- Cooldown Manager handles restricted Blizzard frames during layout updates,
+  tooltips, keypress highlights, and proc glow animations.
+- QUI action buttons update cooldowns and spell alerts through their own
+  handlers. Rotation Assist follows Blizzard's setting until you make a QUI
+  choice, and updates after settings or profile changes.
+- Damage Meter and Soul Fragment bars handle values the PTR restricts. Damage
+  Meter totals remain readable when bar fills are unavailable.
+- Reload confirmations use the supported settings reload path on Retail PTR.
+- The detached Blizzard minimap header stays hidden after entering the world.
+  Switching to a profile with QUI's minimap disabled restores the native header.
+
 ## v5.6.0-alpha1 - 2026-12-03
 
 > **Alpha release.** One download targets Midnight 12.2.0 PTR and experimental
