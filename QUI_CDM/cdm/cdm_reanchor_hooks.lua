@@ -187,19 +187,18 @@ function CDMReanchorHooks:GetMixinForKey(key)
 end
 
 local function EnumerateViewerFrames(viewer, callback)
-    if not (viewer and callback) then return end
-    if viewer.GetItemFrames then
+    if not (CanAccessFrame(viewer) and callback) then return end
+    local pool = viewer.itemFramePool
+    if pool and pool.EnumerateActive then
+        for frame in pool:EnumerateActive() do
+            callback(frame)
+        end
+    elseif viewer.GetItemFrames then
         local frames = viewer:GetItemFrames()
         if type(frames) == "table" then
             for i = 1, #frames do
                 callback(frames[i])
             end
-        end
-    end
-    local pool = viewer.itemFramePool
-    if pool and pool.EnumerateActive then
-        for frame in pool:EnumerateActive() do
-            callback(frame)
         end
     end
 end
@@ -268,6 +267,7 @@ function CDMReanchorHooks:InstallViewerHooks(getViewer)
     for i = 1, #self._keys do
         local key = self._keys[i]
         local viewer = getViewer(key)
+        if not CanAccessFrame(viewer) then viewer = nil end
         local trackActiveState = not self._shouldTrackActiveState
             or self._shouldTrackActiveState(key) ~= false
         if viewer and not self._hooked[viewer] and viewer.RefreshLayout then

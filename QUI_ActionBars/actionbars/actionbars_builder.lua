@@ -46,11 +46,20 @@ function FlushPendingPingAttributes()
     end
 end
 
-local function KeepOwnedButtonOutOfActionEventsFrame(btn)
+local function RemoveOwnedShownRegistration(dispatcher, btn)
+    local shownFrames = dispatcher and dispatcher.shownFrames
+    if type(shownFrames) == "table" and shownFrames[btn] == btn then
+        shownFrames[btn] = nil
+    end
+end
+
+local function KeepOwnedButtonOutOfNativeDispatch(btn)
     ownedDispatchExcludedButtons[btn] = true
     local dispatcher = _G.ActionBarActionEventsFrame
+    RemoveOwnedShownRegistration(_G.ActionBarButtonEventsFrame, btn)
+    RemoveOwnedShownRegistration(dispatcher, btn)
     if not dispatcher then return end
-    if type(dispatcher.frames) == "table" then
+    if type(dispatcher.frames) == "table" and dispatcher.frames[btn] == btn then
         dispatcher.frames[btn] = nil
     end
     if not actionEventsPurgeHooked and type(dispatcher.RegisterFrame) == "function" then
@@ -67,8 +76,12 @@ function EnsureOwnedActionButton(container, barKey, btnName, index)
     local btn = _G[btnName]
     local existed = btn ~= nil
     if not btn then
+        local template = "ActionBarButtonTemplate, SecureActionButtonTemplate"
+        if ns.Client and (ns.Client.interfaceVersion or 0) >= 120200 then
+            template = "QUI_OwnedActionBarButtonTemplate, SecureActionButtonTemplate"
+        end
         local ok
-        ok, btn = ns.SafeCall("best-effort-style", CreateFrame, "CheckButton", btnName, container, "ActionBarButtonTemplate, SecureActionButtonTemplate")
+        ok, btn = ns.SafeCall("best-effort-style", CreateFrame, "CheckButton", btnName, container, template)
         if not ok then btn = _G[btnName] end
         local broadcaster = _G.ActionBarButtonEventsFrame
         if broadcaster and type(broadcaster.frames) == "table" then
@@ -151,7 +164,7 @@ function EnsureOwnedActionButton(container, barKey, btnName, index)
     end
     btn._quiBarKey = barKey
     btn._quiButtonIndex = index
-    KeepOwnedButtonOutOfActionEventsFrame(btn)
+    KeepOwnedButtonOutOfNativeDispatch(btn)
     btn:SetAttribute("qui-button-index", index)
 
     btn:SetAttribute("qui-refresh-ref", "btn-refresh-" .. barKey .. "-" .. index)

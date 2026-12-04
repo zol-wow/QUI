@@ -3293,8 +3293,18 @@ function QUICore:UpdateSecondaryPowerBarValue(forceShown)
             end
         end
         bar.StatusBar:SetAlpha(1)
-        bar.StatusBar:SetMinMaxValues(0, max)
-        bar.StatusBar:SetValue(current)
+        local fillMax, fillValue = max, current
+        local quantityTag = Enum.SecretTag and Enum.SecretTag.Quantity
+        if quantityTag ~= nil then
+            local hasSecretTag = _G.hassecrettag
+            if Helpers.IsSecretValue(max) and not (hasSecretTag and hasSecretTag(max, quantityTag)) then
+                fillMax, fillValue = 1, 0
+            elseif Helpers.IsSecretValue(current) and not (hasSecretTag and hasSecretTag(current, quantityTag)) then
+                fillValue = 0
+            end
+        end
+        bar.StatusBar:SetMinMaxValues(0, fillMax)
+        bar.StatusBar:SetValue(fillValue)
         if fragmentedPowerTypes[resource] then
             UpdateFragmentedPowerText(bar, cfg, displayValue, max)
         else

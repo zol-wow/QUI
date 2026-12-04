@@ -6,7 +6,7 @@ https://www.wowace.com/projects/libbuttonglow-1-0
 -- luacheck: globals CreateFromMixins ObjectPoolMixin CreateTexturePool CreateFramePool
 
 local MAJOR_VERSION = "LibCustomGlow-1.0"
-local MINOR_VERSION = 28
+local MINOR_VERSION = 29
 if not LibStub then error(MAJOR_VERSION .. " requires LibStub.") end
 local lib, oldversion = LibStub:NewLibrary(MAJOR_VERSION, MINOR_VERSION)
 if not lib then return end
@@ -484,23 +484,83 @@ lib.startList["Autocast Shine"] = lib.AutoCastGlow_Start
 lib.stopList["Autocast Shine"] = lib.AutoCastGlow_Stop
 
 --Action Button Glow--
+local IsSecret = issecretvalue or function() return false end
+
+local function CanAccessGlowObject(object)
+    if IsSecret(object) or not object then return false end
+    if object.CanBeAccessedInContext then
+        local accessible = object:CanBeAccessedInContext()
+        return not IsSecret(accessible) and accessible == true
+    end
+    if object.IsForbidden then
+        local forbidden = object:IsForbidden()
+        return not IsSecret(forbidden) and not forbidden
+    end
+    return true
+end
+
+local pendingButtonGlow = {}
+local buttonGlowTicker
+local function RetryButtonGlows()
+    local keys = {}
+    for key in pairs(pendingButtonGlow) do
+        keys[#keys + 1] = key
+    end
+    for _, key in ipairs(keys) do
+        local operation = pendingButtonGlow[key]
+        if operation and operation() and pendingButtonGlow[key] == operation then
+            pendingButtonGlow[key] = nil
+        end
+    end
+    if not next(pendingButtonGlow) then
+        buttonGlowTicker:Cancel()
+        buttonGlowTicker = nil
+    end
+end
+
+local function RunButtonGlowOperation(key, operation)
+    pendingButtonGlow[key] = nil
+    if operation() then return end
+    pendingButtonGlow[key] = operation
+    if not buttonGlowTicker then
+        buttonGlowTicker = C_Timer.NewTicker(0.1, RetryButtonGlows)
+    end
+end
+
 local function ButtonGlowResetter(framePool,frame)
     frame:SetScript("OnUpdate",nil)
-    local parent = frame:GetParent()
-    if parent._ButtonGlow then
-        parent._ButtonGlow = nil
+    local owner = frame._quiButtonGlowOwner
+    if owner and owner._ButtonGlow == frame then
+        owner._ButtonGlow = nil
     end
+    frame._quiButtonGlowOwner = nil
+    frame._quiButtonGlowNeedsIntro = nil
+    frame._quiButtonGlowFading = nil
+    frame._quiButtonGlowWidth, frame._quiButtonGlowHeight = nil, nil
+    pendingButtonGlow[frame] = nil
     frame:Hide()
     frame:ClearAllPoints()
+    frame:SetParent(GlowParent)
 end
 local ButtonGlowPool = CreateFramePool("Frame",GlowParent,nil,ButtonGlowResetter)
 local RestrictedButtonGlowPool = CreateFramePool(
     "Frame", GlowParent, "DisableUntrustedLayoutScriptsTemplate", ButtonGlowResetter)
+local legacyButtonGlowStop = lib.ButtonGlow_Stop
 lib.ButtonGlowPool = ButtonGlowPool
 lib.RestrictedButtonGlowPool = RestrictedButtonGlowPool
 
+local function IsLegacyButtonGlow(frame)
+    return legacyButtonGlowStop and frame._quiGlowFramePool ~= ButtonGlowPool
+        and frame._quiGlowFramePool ~= RestrictedButtonGlowPool
+end
+
 local function ReleaseButtonGlow(frame)
+    if not CanAccessGlowObject(frame) then return false end
+    local owner = frame._quiButtonGlowOwner
+    if not owner then return true end
+    if not CanAccessGlowObject(owner) then return false end
     (frame._quiGlowFramePool or ButtonGlowPool):Release(frame)
+    return true
 end
 
 local function CreateScaleAnim(group, target, order, duration, x, y, delay)
@@ -532,9 +592,27 @@ local function CreateAlphaAnim(group, target, order, duration, fromAlpha, toAlph
     end
 end
 
-local function AnimIn_OnPlay(group)
-    local frame = group:GetParent()
-    local frameWidth, frameHeight = GetGlowSize(frame)
+local ButtonGlowTextures = {["spark"] = true,["innerGlow"] = true,["innerGlowOver"] = true,["outerGlow"] = true,["outerGlowOver"] = true,["ants"] = true}
+
+local function CanAccessButtonGlowArt(frame)
+    if not CanAccessGlowObject(frame) then return false end
+    for texture in pairs(ButtonGlowTextures) do
+        if not CanAccessGlowObject(frame[texture]) then return false end
+    end
+    return true
+end
+
+local function GetButtonGlowSize(frame)
+    local width, height = GetGlowSize(frame)
+    if IsSecret(width) or IsSecret(height) then
+        return frame._quiButtonGlowWidth, frame._quiButtonGlowHeight
+    end
+    return width, height
+end
+
+local function AnimIn_OnPlay(frame)
+    if not CanAccessButtonGlowArt(frame) then return end
+    local frameWidth, frameHeight = GetButtonGlowSize(frame)
     frame.spark:SetSize(frameWidth, frameHeight)
     frame.spark:SetAlpha(not(frame.color) and 1.0 or 0.3*frame.color[4])
     frame.innerGlow:SetSize(frameWidth / 2, frameHeight / 2)
@@ -548,9 +626,10 @@ local function AnimIn_OnPlay(group)
     frame:Show()
 end
 
-local function AnimIn_OnFinished(group)
-    local frame = group:GetParent()
-    local frameWidth, frameHeight = GetGlowSize(frame)
+local function AnimIn_OnFinished(frame)
+    if not CanAccessButtonGlowArt(frame) then return false end
+    if not frame._quiButtonGlowOwner then return true end
+    local frameWidth, frameHeight = GetButtonGlowSize(frame)
     frame.spark:SetAlpha(0)
     frame.innerGlow:SetAlpha(0)
     frame.innerGlow:SetSize(frameWidth, frameHeight)
@@ -559,11 +638,11 @@ local function AnimIn_OnFinished(group)
     frame.outerGlowOver:SetAlpha(0.0)
     frame.outerGlowOver:SetSize(frameWidth, frameHeight)
     frame.ants:SetAlpha(not(frame.color) and 1.0 or frame.color[4])
+    return true
 end
 
-local function AnimIn_OnStop(group)
-    local frame = group:GetParent()
-    local frameWidth, frameHeight = GetGlowSize(frame)
+local function AnimIn_OnStop(frame)
+    if not CanAccessButtonGlowArt(frame) then return end
     frame.spark:SetAlpha(0)
     frame.innerGlow:SetAlpha(0)
     frame.innerGlowOver:SetAlpha(0.0)
@@ -571,22 +650,27 @@ local function AnimIn_OnStop(group)
 end
 
 local function bgHide(self)
-    if self.animOut:IsPlaying() then
-        self.animOut:Stop()
-        ReleaseButtonGlow(self)
-    end
+    if pendingButtonGlow[self] then return end
+    RunButtonGlowOperation(self, function()
+        if not CanAccessGlowObject(self) then return false end
+        if not self._quiButtonGlowFading then return true end
+        local animOut = self.animOut
+        if not CanAccessGlowObject(animOut) then return false end
+        if animOut:IsPlaying() then animOut:Stop() end
+        return ReleaseButtonGlow(self)
+    end)
 end
 
 local function bgUpdate(self, elapsed)
-    AnimateTexCoords(self.ants, 256, 256, 48, 48, 22, elapsed, self.throttle);
-    local cooldown = self:GetParent().cooldown;
-    local shown = cooldown and cooldown:IsShown()
-    local duration = (not issecretvalue or not issecretvalue(shown)) and shown and cooldown:GetCooldownDuration()
-    if((not issecretvalue or not issecretvalue(duration)) and duration and duration > 3000) then
-        self:SetAlpha(0.5);
-    else
-        self:SetAlpha(1.0);
+    if not CanAccessGlowObject(self) then return end
+    if CanAccessGlowObject(self.ants) then
+        AnimateTexCoords(self.ants, 256, 256, 48, 48, 22, elapsed, self.throttle)
     end
+    local owner = self._quiButtonGlowOwner
+    local cooldown = CanAccessGlowObject(owner) and owner.cooldown
+    local shown = CanAccessGlowObject(cooldown) and cooldown:IsShown()
+    local duration = not IsSecret(shown) and shown and cooldown:GetCooldownDuration()
+    self:SetAlpha(not IsSecret(duration) and duration and duration > 3000 and 0.5 or 1)
 end
 
 local function configureButtonGlow(f,alpha)
@@ -647,9 +731,11 @@ local function configureButtonGlow(f,alpha)
     CreateAlphaAnim(f.animIn, "spark",          1, 0.2, alpha, 0, 0.2, false)
     CreateAlphaAnim(f.animIn, "innerGlow",      1, 0.2, alpha, 0, 0.3, false)
     CreateAlphaAnim(f.animIn, "ants",           1, 0.2, 0, alpha, 0.3, true)
-    f.animIn:SetScript("OnPlay", AnimIn_OnPlay)
-    f.animIn:SetScript("OnStop", AnimIn_OnStop)
-    f.animIn:SetScript("OnFinished", AnimIn_OnFinished)
+    f.animIn:SetScript("OnPlay", function() AnimIn_OnPlay(f) end)
+    f.animIn:SetScript("OnStop", function() AnimIn_OnStop(f) end)
+    f.animIn:SetScript("OnFinished", function()
+        RunButtonGlowOperation(f, function() return AnimIn_OnFinished(f) end)
+    end)
 
     f.animOut = f:CreateAnimationGroup()
     f.animOut.appear = {}
@@ -658,7 +744,9 @@ local function configureButtonGlow(f,alpha)
     CreateAlphaAnim(f.animOut, "ants",          1, 0.2, alpha, 0, nil, false)
     CreateAlphaAnim(f.animOut, "outerGlowOver", 2, 0.2, alpha, 0, nil, false)
     CreateAlphaAnim(f.animOut, "outerGlow",     2, 0.2, alpha, 0, nil, false)
-    f.animOut:SetScript("OnFinished", function(self) ReleaseButtonGlow(self:GetParent()) end)
+    f.animOut:SetScript("OnFinished", function()
+        RunButtonGlowOperation(f, function() return ReleaseButtonGlow(f) end)
+    end)
 
     f:SetScript("OnHide", bgHide)
 end
@@ -678,8 +766,6 @@ local function updateAlphaAnim(f,alpha)
     end
 end
 
-local ButtonGlowTextures = {["spark"] = true,["innerGlow"] = true,["innerGlowOver"] = true,["outerGlow"] = true,["outerGlowOver"] = true,["ants"] = true}
-
 local function noZero(num)
     if num == 0 then
         return 0.001
@@ -688,116 +774,149 @@ local function noZero(num)
     end
 end
 
-function lib.ButtonGlow_Start(r,color,frequency,frameLevel)
-    if not r then
-        return
+local function CanEditButtonGlowGroup(group)
+    if not CanAccessGlowObject(group) then return false end
+    for _, anim in ipairs(group.appear) do
+        if not CanAccessGlowObject(anim) then return false end
     end
-	frameLevel = frameLevel or 8;
-    local throttle
-    if frequency and frequency > 0 then
-        throttle = 0.25/frequency*0.01
-    else
-        throttle = 0.01
+    for _, anim in ipairs(group.fade) do
+        if not CanAccessGlowObject(anim) then return false end
     end
-    if r._ButtonGlow then
-        local f = r._ButtonGlow
-        local width,height = GetGlowSize(r)
-        SetGlowSizeSource(f, r, width * 0.4, height * 0.4)
-        f:SetFrameLevel(r:GetFrameLevel()+frameLevel)
-        f:SetSize(width*1.4 , height*1.4)
-        f:SetPoint("TOPLEFT", r, "TOPLEFT", -width * 0.2, height * 0.2)
-        f:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", width * 0.2, -height * 0.2)
-        f.ants:SetSize(width*1.4*0.85, height*1.4*0.85)
-		AnimIn_OnFinished(f.animIn)
-		if f.animOut:IsPlaying() then
+    return true
+end
+
+local function StartButtonGlow(r, color, throttle, frameLevel, resolveLevel)
+    if not CanAccessGlowObject(r) then return false end
+    local resolvedLevel
+    if resolveLevel then
+        resolvedLevel = resolveLevel(r)
+        if IsSecret(resolvedLevel) or resolvedLevel == false then return false end
+    end
+    if not resolvedLevel then
+        local ownerLevel = r:GetFrameLevel()
+        if IsSecret(ownerLevel) then return false end
+        resolvedLevel = ownerLevel + frameLevel
+    end
+    local width, height = GetGlowSize(r)
+    if IsSecret(width) or IsSecret(height) then return false end
+    local f = r._ButtonGlow
+    if f then
+        if not CanAccessGlowObject(f) then return false end
+        if IsLegacyButtonGlow(f) then
+            if not (CanAccessButtonGlowArt(f) and CanAccessGlowObject(f.animIn)
+                and CanAccessGlowObject(f.animOut)) then return false end
+            legacyButtonGlowStop(r)
+            f = r._ButtonGlow
+            if f then return false end
+        end
+    end
+    if not f then
+        local pool = r._quiLayoutRestricted and RestrictedButtonGlowPool or ButtonGlowPool
+        local new
+        f, new = pool:Acquire()
+        f._quiGlowFramePool = pool
+        if new then configureButtonGlow(f, color and color[4] or 1) end
+        f._quiButtonGlowOwner = r
+        f._quiButtonGlowNeedsIntro = true
+        r._ButtonGlow = f
+        f:SetParent(r)
+    end
+    if not (CanAccessButtonGlowArt(f) and CanEditButtonGlowGroup(f.animIn)
+        and CanEditButtonGlowGroup(f.animOut)) then return false end
+
+    pendingButtonGlow[f] = nil
+    f._quiButtonGlowFading = nil
+    local sizeX, sizeY = width * 1.4, height * 1.4
+    f._quiButtonGlowWidth, f._quiButtonGlowHeight = sizeX, sizeY
+    SetGlowSizeSource(f, r, width * 0.4, height * 0.4)
+    f:SetFrameLevel(resolvedLevel)
+    f:SetSize(sizeX, sizeY)
+    f:SetPoint("TOPLEFT", r, "TOPLEFT", -width * 0.2, height * 0.2)
+    f:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", width * 0.2, -height * 0.2)
+
+    local needsIntro = f._quiButtonGlowNeedsIntro
+    if not needsIntro then
+        f.ants:SetSize(sizeX * 0.85, sizeY * 0.85)
+        AnimIn_OnFinished(f)
+        if f.animOut:IsPlaying() then
             f.animOut:Stop()
             f.animIn:Play()
         end
+    end
 
-        if not(color) then
-            for texture in pairs(ButtonGlowTextures) do
-                f[texture]:SetDesaturated(nil)
-                f[texture]:SetVertexColor(1,1,1)
-                local alpha = math.min(f[texture]:GetAlpha()/noZero(f.color and f.color[4] or 1), 1)
-                f[texture]:SetAlpha(alpha)
-                updateAlphaAnim(f, 1)
-            end
-            f.color = false
+    local red, green, blue = 1, 1, 1
+    local alpha = 1
+    if color then
+        if type(color) == "table" and color.GetRGBA then
+            red, green, blue = color:GetRGBA()
         else
-            for texture in pairs(ButtonGlowTextures) do
-                f[texture]:SetDesaturated(1)
-                if type(color) == "table" and color.GetRGBA then
-                    local r, g, b = color:GetRGBA()
-                    f[texture]:SetVertexColor(r, g, b)
-                else
-                    f[texture]:SetVertexColor(color[1],color[2],color[3])
-                end
-                local alpha = math.min(f[texture]:GetAlpha()/noZero(f.color and f.color[4] or 1)*color[4], 1)
-                f[texture]:SetAlpha(alpha)
-                updateAlphaAnim(f,color and color[4] or 1)
-            end
-            f.color = color
+            red, green, blue = color[1], color[2], color[3]
         end
-        f.throttle = throttle
-    else
-        local pool = r._quiLayoutRestricted and RestrictedButtonGlowPool or ButtonGlowPool
-        local f, new = pool:Acquire()
-        f._quiGlowFramePool = pool
-        if new then
-            configureButtonGlow(f,color and color[4] or 1)
-        else
-            updateAlphaAnim(f,color and color[4] or 1)
+        alpha = color[4]
+    end
+    local previousAlpha = noZero(f.color and f.color[4] or 1)
+    for key in pairs(ButtonGlowTextures) do
+        local texture = f[key]
+        texture:SetDesaturated(color and 1 or nil)
+        texture:SetVertexColor(red, green, blue)
+        if not needsIntro then
+            texture:SetAlpha(math.min(texture:GetAlpha() / previousAlpha * alpha, 1))
         end
-        r._ButtonGlow = f
-        local width,height = GetGlowSize(r)
-        SetGlowSizeSource(f, r, width * 0.4, height * 0.4)
-        f:SetParent(r)
-        f:SetFrameLevel(r:GetFrameLevel()+frameLevel)
-        f:SetSize(width * 1.4, height * 1.4)
-        f:SetPoint("TOPLEFT", r, "TOPLEFT", -width * 0.2, height * 0.2)
-        f:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", width * 0.2, -height * 0.2)
-        if not(color) then
-            f.color = false
-            for texture in pairs(ButtonGlowTextures) do
-                f[texture]:SetDesaturated(nil)
-                f[texture]:SetVertexColor(1,1,1)
-            end
-        else
-            f.color = color
-            for texture in pairs(ButtonGlowTextures) do
-                f[texture]:SetDesaturated(1)
-                if type(color) == "table" and color.GetRGBA then
-                    local r, g, b = color:GetRGBA()
-                    f[texture]:SetVertexColor(r, g, b)
-                else
-                    f[texture]:SetVertexColor(color[1],color[2],color[3])
-                end
-            end
-        end
-        f.throttle = throttle
+    end
+    updateAlphaAnim(f, alpha)
+    f.color = color or false
+    f.throttle = throttle
+
+    if needsIntro then
+        f._quiButtonGlowNeedsIntro = nil
         f:SetScript("OnUpdate", bgUpdate)
-
         f.animIn:Play()
-
         if Masque and Masque.UpdateSpellAlert then
             Masque:UpdateSpellAlert(r, f)
         end
     end
+    return true
+end
+
+function lib.ButtonGlow_Start(r, color, frequency, frameLevel, resolveLevel)
+    if IsSecret(r) or not r then return end
+    local throttle = frequency and frequency > 0 and 0.25 / frequency * 0.01 or 0.01
+    RunButtonGlowOperation(r, function()
+        return StartButtonGlow(r, color, throttle, frameLevel or 8, resolveLevel)
+    end)
+end
+
+local function StopButtonGlow(r)
+    if not CanAccessGlowObject(r) then return false end
+    local f = r._ButtonGlow
+    if not f then return true end
+    if not (CanAccessGlowObject(f) and CanAccessGlowObject(f.animIn)
+        and CanAccessGlowObject(f.animOut)) then return false end
+    if IsLegacyButtonGlow(f) then
+        if not CanAccessButtonGlowArt(f) then return false end
+        legacyButtonGlowStop(r)
+        return true
+    end
+    if f.animOut:IsPlaying() then return true end
+    if f._quiButtonGlowFading then return ReleaseButtonGlow(f) end
+
+    pendingButtonGlow[f] = nil
+    if f.animIn:IsPlaying() then
+        f.animIn:Stop()
+        return ReleaseButtonGlow(f)
+    end
+    local visible = r:IsVisible()
+    if not IsSecret(visible) and visible and not f._quiButtonGlowNeedsIntro then
+        f._quiButtonGlowFading = true
+        f.animOut:Play()
+        return true
+    end
+    return ReleaseButtonGlow(f)
 end
 
 function lib.ButtonGlow_Stop(r)
-    if r._ButtonGlow then
-        if r._ButtonGlow.animOut:IsPlaying() then
-            -- Do nothing the animOut finishing will release
-        elseif r._ButtonGlow.animIn:IsPlaying() then
-            r._ButtonGlow.animIn:Stop()
-            ReleaseButtonGlow(r._ButtonGlow)
-        elseif r:IsVisible() then
-            r._ButtonGlow.animOut:Play()
-        else
-            ReleaseButtonGlow(r._ButtonGlow)
-        end
-    end
+    if IsSecret(r) or not r then return end
+    RunButtonGlowOperation(r, function() return StopButtonGlow(r) end)
 end
 
 table.insert(lib.glowList, "Action Button Glow")

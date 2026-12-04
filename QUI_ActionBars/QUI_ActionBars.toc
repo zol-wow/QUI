@@ -15,6 +15,7 @@ actionbars\actionbars.lua
 actionbars\actionbars_helpers.lua
 actionbars\actionbars_layout.lua
 actionbars\actionbars_editmode.lua
+actionbars\actionbars_owned_button.xml
 actionbars\actionbars_builder.lua
 actionbars\actionbars_petstance.lua
 actionbars\actionbars_cooldowns.lua

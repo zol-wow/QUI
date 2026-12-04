@@ -188,6 +188,11 @@ function ActionBarsOwned:Initialize()
             ActionBarsOwned._lastAssistHighlightSpell = nextSpell
             UpdateAllAssistedHighlights()
         end, "QUI_ActionBars_AssistedHighlight")
+
+        if ns.Client and (ns.Client.interfaceVersion or 0) >= 120200 then
+            EventRegistry:RegisterCallback("AssistedCombatManager.OnSetUseAssistedHighlight",
+                UpdateAllAssistedHighlights, "QUI_ActionBars_AssistedHighlightSetting")
+        end
     end
 
     if AssistedCombatManager and AssistedCombatManager.UpdateAllAssistedHighlightFramesForSpell then
@@ -331,8 +336,8 @@ function ActionBarsOwned:Refresh()
                 if not ActionBarsOwned.skinnedButtons[actionButton] then return end
                 ActionBarsOwned.SuppressButtonProcVisuals(actionButton)
                 local acrf = actionButton.AssistedCombatRotationFrame
-                if acrf and acrf.SpellActivationAlert then
-                    SuppressProcVisualFrame(acrf.SpellActivationAlert)
+                if Helpers.CanAccessFrame(acrf) then
+                    SuppressSpellActivationAlert(acrf.SpellActivationAlert)
                 end
             end)
         end

@@ -148,6 +148,7 @@ function CDMReanchorWiring:AddViewerToFrameMap(map, items, viewer)
     local index = self._deps.index
     local cache = self._identCache
     local viewerItems = bridge:EnumerateItems(viewer)
+    if not viewerItems then return false end
     for i = 1, #viewerItems do
         local frame = viewerItems[i]
         if CanAccessFrame and not CanAccessFrame(frame) then return false end

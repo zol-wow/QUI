@@ -426,19 +426,37 @@ local function GetViewerSettings(viewerType)
     return nil
 end
 
-local function EnsureGlowBelowSwipe(icon, glowFrame)
-    local cooldown = icon and (icon.Cooldown or icon._quiHighlightCooldown)
-    if not glowFrame or not cooldown then return end
+local glowLayer = {}
+
+function glowLayer.Resolve(icon)
+    if not Helpers.CanAccessFrame(icon) then return false end
+    local cooldown = icon.Cooldown or icon._quiHighlightCooldown
+    if not cooldown then return end
+    if not Helpers.CanAccessFrame(cooldown) then return false end
+    local level = cooldown:GetFrameLevel()
+    if _issecretvalue(level) then return false end -- @secret-policy: defer-glow-until-public-layer
+    return math.max(0, level - 1)
+end
+
+function glowLayer.Ensure(icon, glowFrame)
+    if not Helpers.CanAccessFrame(glowFrame) then return end
     if not (glowFrame.SetFrameLevel and glowFrame.GetFrameLevel) then return end
 
-    local cdLevel = cooldown:GetFrameLevel()
-    local targetLevel = cdLevel - 1
-    if targetLevel < 0 then targetLevel = 0 end
-    if glowFrame:GetFrameLevel() ~= targetLevel then
+    local targetLevel = glowLayer.Resolve(icon)
+    if not targetLevel then return end
+    local level = glowFrame:GetFrameLevel()
+    if not _issecretvalue(level) and level ~= targetLevel then
         glowFrame:SetFrameLevel(targetLevel)
     end
 end
-ns._CDM_EnsureGlowBelowSwipe = EnsureGlowBelowSwipe
+
+function glowLayer.StartButtonGlow(icon, color, frequency)
+    local level = glowLayer.Resolve(icon)
+    local ownerLevel = level and icon:GetFrameLevel()
+    local offset = not _issecretvalue(ownerLevel) and ownerLevel and level - ownerLevel or nil
+    LCG.ButtonGlow_Start(icon, color, frequency, offset, glowLayer.Resolve)
+end
+ns._CDM_GlowLayer = glowLayer
 
 local function StartTextureGlow(icon, key, texturePath, color)
     local frame = icon[key]
@@ -520,7 +538,7 @@ local function ApplyLibCustomGlow(icon, viewerSettings, glowKey, skipTracking)
             glowFrame:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", xOffset, -yOffset)
             glowFrame._quiGlowWidthOffset = xOffset * 2
             glowFrame._quiGlowHeightOffset = yOffset * 2
-            EnsureGlowBelowSwipe(icon, glowFrame)
+            glowLayer.Ensure(icon, glowFrame)
         end
 
     elseif glowType == "Autocast Shine" then
@@ -532,21 +550,20 @@ local function ApplyLibCustomGlow(icon, viewerSettings, glowKey, skipTracking)
             glowFrame:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", xOffset, -yOffset)
             glowFrame._quiGlowWidthOffset = xOffset * 2
             glowFrame._quiGlowHeightOffset = yOffset * 2
-            EnsureGlowBelowSwipe(icon, glowFrame)
+            glowLayer.Ensure(icon, glowFrame)
         end
 
     elseif glowType == "Button Glow" then
-        LCG.ButtonGlow_Start(icon, color, frequency)
+        glowLayer.StartButtonGlow(icon, color, frequency)
         buttonGlowOwners[icon] = glowKey
-        EnsureGlowBelowSwipe(icon, icon["_ButtonGlow"])
 
     elseif glowType == "Flash" then
         local frame = StartTextureGlow(icon, flashKey, FLASH_TEXTURE, color)
-        EnsureGlowBelowSwipe(icon, frame)
+        glowLayer.Ensure(icon, frame)
 
     elseif glowType == "Hammer" then
         local frame = StartTextureGlow(icon, hammerKey, HAMMER_TEXTURE, color)
-        EnsureGlowBelowSwipe(icon, frame)
+        glowLayer.Ensure(icon, frame)
 
     elseif glowType == "Proc Glow" then
         LCG.ProcGlow_Start(icon, {
@@ -558,7 +575,7 @@ local function ApplyLibCustomGlow(icon, viewerSettings, glowKey, skipTracking)
         })
         local glowFrame = icon["_ProcGlow" .. glowKey]
         if glowFrame then
-            EnsureGlowBelowSwipe(icon, glowFrame)
+            glowLayer.Ensure(icon, glowFrame)
         end
     end
 
@@ -634,7 +651,7 @@ local function StylePandemicGlow(icon, entry)
         frame:SetAllPoints(icon)
         frame:SetAlpha(0)
         icon.PandemicGlow = frame
-        EnsureGlowBelowSwipe(icon, frame)
+        glowLayer.Ensure(icon, frame)
     end
     local size = icon._quiGlowSize
     local width, height
@@ -1072,6 +1089,10 @@ eventFrame:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
 eventFrame:RegisterEvent("SPELL_UPDATE_USABLE")
 eventFrame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 
+local pressedTextures = {
+    byTarget = setmetatable({}, { __mode = "k" }),
+    pendingHides = setmetatable({}, { __mode = "k" }),
+}
 do
     local overlayRefreshPending = false
 
@@ -1083,6 +1104,12 @@ do
     end
 
     eventFrame:SetScript("OnEvent", function(_, event, spellID, restrictionState)
+        local restrictionLifted
+        if event == "ADDON_RESTRICTION_STATE_CHANGED" then
+            local states = Enum and Enum.AddOnRestrictionState
+            restrictionLifted = states and restrictionState == states.Inactive
+            if restrictionLifted then pressedTextures.DrainHides() end
+        end
         if not IsCDMRuntimeEnabled() then
             StopAllTrackedGlows()
             return
@@ -1098,8 +1125,7 @@ do
         end
 
         if event == "ADDON_RESTRICTION_STATE_CHANGED" then
-            local states = Enum and Enum.AddOnRestrictionState
-            if not (overlayRefreshPending and states and restrictionState == states.Inactive) then return end
+            if not (overlayRefreshPending and restrictionLifted) then return end
             if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
             ClearOverlaySources()
             ScanAllGlows()
@@ -1238,7 +1264,6 @@ local GLOW_KEY = "_QUIHighlighter"
 local VIEWER_TYPES = GetBuiltinIconContainerKeys()
 local reanchorHighlightTargets = setmetatable({}, { __mode = "k" })
 local iconHighlightTargets = setmetatable({}, { __mode = "k" })
-local pressedTextures = setmetatable({}, { __mode = "k" })
 local pressedHideKeys = setmetatable({}, { __mode = "k" })
 local pressedTargetsByButton = setmetatable({}, { __mode = "k" })
 local pressedTargetCounts = setmetatable({}, { __mode = "k" })
@@ -1405,13 +1430,29 @@ local function IsPressedEffectHidden(target)
     return settings and settings[key] == true
 end
 
-local function GetPressedTexture(target)
-    local texture = pressedTextures[target]
-    if texture then return texture end
-    if not target or not target.CreateTexture then return nil end
-    texture = target:CreateTexture(nil, "ARTWORK", nil, 7)
+function pressedTextures.Hide(texture)
+    if not texture then return end
+    if not Helpers.CanAccessFrame(texture) then
+        pressedTextures.pendingHides[texture] = true
+        return
+    end
     texture:Hide()
-    pressedTextures[target] = texture
+    pressedTextures.pendingHides[texture] = nil
+end
+
+function pressedTextures.DrainHides()
+    for texture in pairs(pressedTextures.pendingHides) do
+        pressedTextures.Hide(texture)
+    end
+end
+
+local function GetPressedTexture(target)
+    local texture = pressedTextures.byTarget[target]
+    if texture then return texture end
+    if not Helpers.CanAccessFrame(target) or not target.CreateTexture then return nil end
+    texture = target:CreateTexture(nil, "ARTWORK", nil, 7)
+    pressedTextures.Hide(texture)
+    pressedTextures.byTarget[target] = texture
     return texture
 end
 
@@ -1471,6 +1512,7 @@ local function PrepareIcon(icon)
 end
 
 local function DrainPreparedTargets()
+    pressedTextures.DrainHides()
     if InCombatLockdown and InCombatLockdown() then return end
     for frame, viewerType in pairs(pendingPressedFrames) do
         PrepareReanchoredFrame(frame, viewerType ~= true and viewerType or nil)
@@ -1487,22 +1529,20 @@ local function ReleasePressedButton(button)
             pressedTargetCounts[target] = count - 1
         else
             pressedTargetCounts[target] = nil
-            local texture = pressedTextures[target]
-            if texture then texture:Hide() end
+            pressedTextures.Hide(pressedTextures.byTarget[target])
         end
     end
     wipe(targets)
 end
 
 local function ClearPressedTarget(target)
-    local texture = pressedTextures[target]
-    if texture then texture:Hide() end
     pressedTargetCounts[target] = nil
     for button, activeTargets in pairs(pressedTargetsByButton) do
         if activeTargets[target] then
             activeTargets[target] = nil
         end
     end
+    pressedTextures.Hide(pressedTextures.byTarget[target])
 end
 
 local function ClearPressedEffects()
@@ -1516,9 +1556,10 @@ local function ActivatePressedTarget(target, viewerType, activeTargets)
     local mode = GetPressedMode(viewerType)
     if mode == "off" or IsPressedEffectHidden(target)
         or activeTargets[target] then return false end
-    local texture = pressedTextures[target]
-    if not texture then return false end
+    local texture = pressedTextures.byTarget[target]
+    if not (Helpers.CanAccessFrame(texture) and Helpers.CanAccessFrame(target)) then return false end
     ApplyPressedTexture(texture, target, mode)
+    pressedTextures.pendingHides[texture] = nil
     activeTargets[target] = true
     pressedTargetCounts[target] = (pressedTargetCounts[target] or 0) + 1
     texture:Show()
@@ -1565,7 +1606,7 @@ local function RemoveHighlight(icon)
     activeHighlights[icon] = nil
 end
 
-local EnsureGlowBelowSwipe = ns._CDM_EnsureGlowBelowSwipe
+local glowLayer = ns._CDM_GlowLayer
 
 local function ApplyHighlight(icon)
     if not icon or not LCG then return end
@@ -1601,20 +1642,19 @@ local function ApplyHighlight(icon)
 
     if glowType == "Pixel Glow" then
         LCG.PixelGlow_Start(icon, color, lines, frequency, nil, thickness, 0, 0, true, GLOW_KEY)
-        EnsureGlowBelowSwipe(icon, icon["_PixelGlow" .. GLOW_KEY])
+        glowLayer.Ensure(icon, icon["_PixelGlow" .. GLOW_KEY])
     elseif glowType == "Autocast Shine" then
         LCG.AutoCastGlow_Start(icon, color, lines, frequency, scale, 0, 0, GLOW_KEY)
-        EnsureGlowBelowSwipe(icon, icon["_AutoCastGlow" .. GLOW_KEY])
+        glowLayer.Ensure(icon, icon["_AutoCastGlow" .. GLOW_KEY])
     elseif glowType == "Button Glow" then
-        LCG.ButtonGlow_Start(icon, color, frequency)
+        glowLayer.StartButtonGlow(icon, color, frequency)
         icon[GLOW_KEY] = true
-        EnsureGlowBelowSwipe(icon, icon["_ButtonGlow"])
 
     elseif glowType == "Flash" then
-        EnsureGlowBelowSwipe(icon, StartTextureGlow(icon, "_QUIFlashHL", FLASH_TEXTURE, color))
+        glowLayer.Ensure(icon, StartTextureGlow(icon, "_QUIFlashHL", FLASH_TEXTURE, color))
 
     elseif glowType == "Hammer" then
-        EnsureGlowBelowSwipe(icon, StartTextureGlow(icon, "_QUIHammerHL", HAMMER_TEXTURE, color))
+        glowLayer.Ensure(icon, StartTextureGlow(icon, "_QUIHammerHL", HAMMER_TEXTURE, color))
 
     elseif glowType == "Proc Glow" then
         LCG.ProcGlow_Start(icon, {
@@ -1622,7 +1662,7 @@ local function ApplyHighlight(icon)
             color = color,
             startAnim = true,
         })
-        EnsureGlowBelowSwipe(icon, icon["_ProcGlow" .. GLOW_KEY])
+        glowLayer.Ensure(icon, icon["_ProcGlow" .. GLOW_KEY])
     end
 
     activeHighlights[icon] = C_Timer.NewTimer(duration, function()
