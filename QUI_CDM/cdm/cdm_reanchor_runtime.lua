@@ -680,7 +680,7 @@ local function SortContainerKeys(keys)
     end)
 end
 
-function CDMReanchorRuntime:_PrepareContainerState(containerKey)
+function CDMReanchorRuntime:_PrepareContainerState(containerKey, reserveInactiveBuffs)
     local deps, wiring = self._deps, self._wiring
     local state = { containerKey = containerKey }
     local viewers = wiring.GetViewersForKey and wiring:GetViewersForKey(containerKey) or nil
@@ -759,12 +759,19 @@ function CDMReanchorRuntime:_PrepareContainerState(containerKey)
         state.frameless = unresolved
     end
 
+    local viewer = viewers[1]
+    local reserveNative = reserveInactiveBuffs and state.filterInactive
+        and viewer.GetHideWhenInactive and viewer:GetHideWhenInactive() == true
     state.nativeUsableByEntry = {}
     for i = 1, #state.matched do
         local match = state.matched[i]
         local usable = true
         if state.filterInactive then
             usable = deps.frameIsActive(match.frame, containerKey, match.entry) and true or false
+            if not usable and reserveNative and IsBlizzardCDMEntry(match.entry) then
+                usable = true
+                state.reservedInactiveBuffs = true
+            end
         end
         state.nativeUsableByEntry[match.entry] = usable
     end
@@ -774,6 +781,16 @@ function CDMReanchorRuntime:_PrepareContainerState(containerKey)
         end
     end
     return state
+end
+
+function CDMReanchorRuntime:PrepareBuffRestriction()
+    if self:_ShouldDeferOwnedReleaseInCombat("buff") then return end
+    local prepared = self:_PrepareContainerState("buff", true)
+    local combatDisplay = not prepared.earlyReturn and prepared.displayMode == "always"
+        and prepared.settings.iconDisplayMode == "combat"
+    if not (prepared.reservedInactiveBuffs or combatDisplay) then return end
+    self:RefreshContainer("buff", prepared)
+    self:QueuePendingCombatRefresh("buff")
 end
 
 local function DeferReanchorBatch(runtime, keys, reason)

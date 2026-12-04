@@ -496,6 +496,11 @@ local function HasActiveMoneyFrame(tooltip)
     return false
 end
 
+local function GetGameTooltipShown()
+    if not Helpers.CanAccessFrame(GameTooltip) then return end
+    return Helpers.SafeValue(GameTooltip:IsShown())
+end
+
 local function EnsureCursorFollowHooks(tooltip)
     if not tooltip or cursorFollowHooked[tooltip] then return end
     cursorFollowHooked[tooltip] = true
@@ -510,7 +515,9 @@ local function EnsureCursorFollowHooks(tooltip)
                     self:Hide()
                     return
                 end
-                if not GameTooltip:IsShown() then
+                local shown = GetGameTooltipShown()
+                if shown == nil then return end
+                if not shown then
                     SetCursorFollowActive(GameTooltip, false)
                     return
                 end
@@ -730,14 +737,14 @@ local function ResetTooltipHideFade()
     tooltipHideFadeState.duration = 0
     tooltipHideFadeState.elapsed = 0
     tooltipHideFadeState.startAlpha = 1
-    if GameTooltip and GameTooltip.IsShown and GameTooltip:IsShown() then
+    if GetGameTooltipShown() then
         ns.SafeCallMethod("sink-forward", GameTooltip, "SetAlpha", 1)
     end
 end
 
 local function StartTooltipHideFade(duration)
     duration = tonumber(duration) or 0
-    if not GameTooltip or not (GameTooltip.IsShown and GameTooltip:IsShown()) then
+    if not GetGameTooltipShown() then
         ResetTooltipHideFade()
         return
     end
@@ -2094,7 +2101,8 @@ local function SetupTooltipHook()
         if gtVisibilityElapsed >= TOOLTIP_VISIBILITY_CHECK_INTERVAL then
             gtVisibilityElapsed = 0
 
-            local shown = GameTooltip:IsShown()
+            local shown = GetGameTooltipShown()
+            if shown == nil then return end
             if shown then
                 TooltipDebugCount("qol.visibilityFrame")
             end
@@ -2137,7 +2145,7 @@ local function SetupTooltipHook()
             gtSpellIDWasShown = shown
         end
 
-        if tooltipHideFadeState.active then
+        if tooltipHideFadeState.active and Helpers.CanAccessFrame(GameTooltip) then
             tooltipHideFadeState.elapsed = tooltipHideFadeState.elapsed + (elapsed or 0)
             local duration = tooltipHideFadeState.duration
             local progress = (duration > 0) and (tooltipHideFadeState.elapsed / duration) or 1
@@ -2437,7 +2445,7 @@ local function SetupTooltipHook()
 
     if TooltipInspect and TooltipInspect.RegisterRefreshCallback then
         TooltipInspect:RegisterRefreshCallback(function(guid)
-            if not GameTooltip or not GameTooltip:IsShown() then return end
+            if not GetGameTooltipShown() then return end
             if InCombatLockdown() then return end
 
             local settings = Provider:GetSettings()
@@ -2460,7 +2468,7 @@ local function SetupTooltipHook()
 end
 
 local function OnUnitTargetChanged(changedUnit)
-    if not GameTooltip:IsShown() then return end
+    if not GetGameTooltipShown() then return end
     local unit = ResolveTooltipUnit(GameTooltip)
     if not unit or unit ~= changedUnit then return end
 
@@ -2475,7 +2483,7 @@ end
 
 local function OnUnitAuraChanged(changedUnit)
     if InCombatLockdown() then return end
-    if not GameTooltip:IsShown() then return end
+    if not GetGameTooltipShown() then return end
     local unit = ResolveTooltipUnit(GameTooltip)
     if not unit or unit ~= changedUnit then return end
 
@@ -2498,7 +2506,7 @@ local function OnUnitAuraChanged(changedUnit)
 end
 
 local function OnModifierStateChanged()
-    if not GameTooltip:IsShown() then return end
+    if not GetGameTooltipShown() then return end
     local settings = Provider:GetSettings()
     if not settings or not settings.enabled then return end
     local context = ResolveTooltipVisibilityContext(GameTooltip)
@@ -2510,7 +2518,7 @@ end
 local function OnCombatStateChanged(inCombat)
     local settings = Provider:GetSettings()
     if not settings or not settings.enabled or not settings.hideInCombat then return end
-    if inCombat then
+    if inCombat and Helpers.CanAccessFrame(GameTooltip) then
         if not settings.combatKey or settings.combatKey == "NONE" or not Provider:IsModifierActive(settings.combatKey) then
             GameTooltip:Hide()
         end
