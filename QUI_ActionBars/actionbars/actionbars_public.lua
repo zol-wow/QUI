@@ -375,6 +375,7 @@ function ActionBarsOwned:Refresh()
     UpdatePetBarVisibility()
     UpdateStanceBarLayout()
 
+    UpdateAllAssistedHighlights()
     ActionBarsOwned.UpdateUsabilityPolling()
 end
 
