@@ -1226,6 +1226,12 @@ local function CanOpenDetailInCombat(source, meterType, deathsType, inCombat, is
 end
 QUI_DamageMeter.CanOpenDetailInCombat = CanOpenDetailInCombat
 
+local function StatusBarRejectsValue(value, secret)
+    if not secret then return false end
+    local quantityTag = Enum and Enum.SecretTag and Enum.SecretTag.Quantity
+    return quantityTag ~= nil and not (_G.hassecrettag and _G.hassecrettag(value, quantityTag))
+end
+
 local function ComputeBarFill(meterType, source, fillMax, deathsType, isSecret)
     if deathsType ~= nil and meterType == deathsType then
         return 0, 1, 1
@@ -1234,12 +1240,13 @@ local function ComputeBarFill(meterType, source, fillMax, deathsType, isSecret)
     if not maxSecret and (fillMax == nil or fillMax <= 0) then
         return 0, 1, 0
     end
-    local fm = fillMax
-    if not maxSecret and fm == nil then fm = 1 end
     local fv = source.totalAmount
     local fvSecret = isSecret and isSecret(fv)
+    if StatusBarRejectsValue(fillMax, maxSecret) or StatusBarRejectsValue(fv, fvSecret) then
+        return 0, 1, 0
+    end
     if not fvSecret and fv == nil then fv = 0 end
-    return 0, fm, fv
+    return 0, fillMax, fv
 end
 QUI_DamageMeter.ComputeBarFill = ComputeBarFill
 
@@ -3190,15 +3197,20 @@ function Breakdown:_SetDeathRow(row, event, maxHealth, deathTime)
     end
 
     local currentHP = event.currentHP
-    if not IsSecretValue(currentHP) and type(currentHP) ~= "number" then currentHP = 0 end
+    local healthSecret = IsSecretValue(currentHP)
+    local maxHealthSecret = IsSecretValue(maxHealth)
+    if not healthSecret and type(currentHP) ~= "number" then currentHP = 0 end
     local hpPercent
-    if not IsSecretValue(currentHP) and not IsSecretValue(maxHealth)
+    if not healthSecret and not maxHealthSecret
         and type(currentHP) == "number" and type(maxHealth) == "number" and maxHealth > 0 then
         hpPercent = math.max(0, math.min(1, currentHP / maxHealth))
     end
     if hpPercent ~= nil then
         row.Bar:SetMinMaxValues(0, 1)
         row.Bar:SetValue(hpPercent)
+    elseif StatusBarRejectsValue(maxHealth, maxHealthSecret) or StatusBarRejectsValue(currentHP, healthSecret) then
+        row.Bar:SetMinMaxValues(0, 1)
+        row.Bar:SetValue(0)
     else
         row.Bar:SetMinMaxValues(0, maxHealth)
         row.Bar:SetValue(currentHP)

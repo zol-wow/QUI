@@ -137,13 +137,20 @@ local function RefreshActionButtonGlow(button)
     local IconGlow = ns.IconGlow
     if not IconGlow then return end
     local state = GetFrameState(button)
-    if state.quiAssistedHighlight then
-        IconGlow.Start(button, ActionBarGlowOpts(ASSISTED_HIGHLIGHT_COLOR))
-    elseif state.quiProcGlow then
-        IconGlow.Start(button, ActionBarGlowOpts(nil))
-    else
+    if not (state.quiAssistedHighlight or state.quiProcGlow) then
         IconGlow.Stop(button)
+        return
     end
+
+    local options = ActionBarGlowOpts(state.quiAssistedHighlight and ASSISTED_HIGHLIGHT_COLOR or nil)
+    local skin = ns.ExternalSkinBridge
+    if button._quiOwnSpellAlert == true and options.source == "Skin" and skin and skin.SkinProvidesGlow() then
+        options.source = "QUI"
+        options.style = "Button"
+        options.color = nil
+        options.frequency = nil
+    end
+    IconGlow.Start(button, options)
 end
 
 function ShowActionButtonGlow(button)
@@ -281,7 +288,9 @@ UpdateAssistedCombatRotationFrame = function(button)
         if frame:GetScript("OnUpdate") then
             frame:SetScript("OnUpdate", nil)
         end
-        frame:UpdateState()
+        if frame:IsShown() ~= show then
+            frame:SetShown(show)
+        end
         frame:SetFrameLevel(button:GetFrameLevel() + 5)
     end
     if show then
@@ -345,7 +354,12 @@ UpdateAllAssistedHighlights = function()
     if not (C_ActionBar and C_ActionBar.FindSpellActionButtons) then return end
 
     local db = GetDB()
-    if not (db and db.global and db.global.assistedHighlight) then
+    local enabled = db and db.global and db.global.assistedHighlight
+    if not enabled and ns.Client and (ns.Client.interfaceVersion or 0) >= 120200
+        and C_CVar and C_CVar.GetCVarBool then
+        enabled = C_CVar.GetCVarBool("assistedCombatHighlight")
+    end
+    if not enabled then
         for btn in pairs(assistedHighlightButtons) do
             SetAssistedHighlightShown(btn, false)
         end

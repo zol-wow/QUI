@@ -52,8 +52,13 @@ local function EnsureReloadEventFrame(self)
     return self.__reloadEventFrame
 end
 
+local function UsesSettingsReload()
+    local client = ns.Client
+    return client and (client.isForever or (client.interfaceVersion or 0) >= 120200)
+end
+
 local function ReloadClientUI()
-    if ns.Client and ns.Client.isForever and type(_G.UIReload) == "function" then
+    if UsesSettingsReload() and type(_G.UIReload) == "function" then
         _G.UIReload()
     else
         ReloadUI()
@@ -61,7 +66,7 @@ local function ReloadClientUI()
 end
 
 function QUI:BindReloadButton(button)
-    if not (ns.Client and ns.Client.isForever) then return end
+    if not UsesSettingsReload() then return end
     local onClick = button:GetScript("OnClick")
     if type(onClick) ~= "function" then return end
     local onMouseDown = button:GetScript("OnMouseDown")
@@ -85,6 +90,7 @@ function QUI:BindReloadButton(button)
         button._quiReloadHideHooked = true
         button:HookScript("OnHide", function(self) self._quiReloadPressed = nil end)
     end
+    return true
 end
 
 function QUICore:SafeReload()

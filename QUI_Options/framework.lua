@@ -1996,14 +1996,14 @@ function GUI:ShowConfirmation(options)
 
     confirmDialog.acceptBtn:SetScript("OnMouseDown", nil)
     confirmDialog.acceptBtn:SetScript("OnMouseUp", nil)
+    local hideAfterAccept
     confirmDialog.acceptBtn:SetScript("OnClick", function()
-        local hideAfterAccept = options.reload and ns.Client and ns.Client.isForever
         if not hideAfterAccept then confirmDialog:Hide() end
         if options.onAccept then options.onAccept() end
         if hideAfterAccept and confirmDialog._options == options then confirmDialog:Hide() end
     end)
     if options.reload and QUI.BindReloadButton then
-        QUI:BindReloadButton(confirmDialog.acceptBtn)
+        hideAfterAccept = QUI:BindReloadButton(confirmDialog.acceptBtn)
     end
 
     confirmDialog.cancelBtn:SetScript("OnClick", function()

@@ -707,8 +707,13 @@ local function ApplyCooldownDesaturation(icon, entry, settings, resolvedMode, re
         and type(curve) ~= "nil"
         and realCdDur.EvaluateRemainingPercent
         and icon.Icon.SetDesaturation then
-        icon.Icon:SetDesaturation(realCdDur:EvaluateRemainingPercent(curve))
-        return
+        local amount = realCdDur:EvaluateRemainingPercent(curve)
+        local quantityTag = Enum and Enum.SecretTag and Enum.SecretTag.Quantity
+        if not (quantityTag and issecretvalue and issecretvalue(amount))
+            or (_G.hassecrettag and _G.hassecrettag(amount, quantityTag)) then
+            icon.Icon:SetDesaturation(amount)
+            return
+        end
     end
 
     icon.Icon:SetDesaturated(hasRealCD == true)

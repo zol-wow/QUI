@@ -189,13 +189,31 @@ function CDMReanchor:GetFrameCooldownInfo(frame, cooldownID)
     return type(info) == "table" and info or nil
 end
 
+local function CanAccessLayoutRegions(...)
+    for i = 1, select("#", ...) do
+        if not CanAccessFrame((select(i, ...))) then return false end
+    end
+    return true
+end
+
+local function CanEnumerateLayout(viewer)
+    local container = viewer
+    if viewer.GetItemContainerFrame then container = viewer:GetItemContainerFrame() end
+    return CanAccessFrame(container)
+        and (not container.GetChildren or CanAccessLayoutRegions(container:GetChildren()))
+        and (not container.GetRegions or CanAccessLayoutRegions(container:GetRegions()))
+        and (not container.GetAdditionalRegions or CanAccessLayoutRegions(container:GetAdditionalRegions()))
+end
+
 function CDMReanchor:EnumerateItems(viewer)
     if self._deps.enumerate then
         return self._deps.enumerate(viewer)
     end
     local out = {}
     if not viewer then return out end
+    if CanAccessFrame and not CanAccessFrame(viewer) then return nil end
     if viewer.GetItemFrames then
+        if CanAccessFrame and not CanEnumerateLayout(viewer) then return nil end
         local frames = viewer:GetItemFrames()
         if frames then
             for i = 1, #frames do out[i] = frames[i] end

@@ -122,10 +122,9 @@ env.__declared.FadeShowEffects = true
 env.__declared.SkinSpellFlyoutButtons = true
 env.__declared.ApplySpellFlyoutButtonStateTextures = true
 env.__declared.HideOwnedFlyout = true
-PROC_ALERT_REGION_KEYS = {
-    "ProcStartFlipbook",
-    "ProcLoopFlipbook",
-}
+function SuppressSpellActivationAlert(alert)
+    if Helpers.CanAccessFrame(alert) then alert:SetAlpha(0) end
+end
 
 function SuppressProcVisualFrame(frame)
     if not frame or not Helpers.CanAccessFrame(frame) then return end
@@ -151,7 +150,6 @@ function SuppressProcVisualFrame(frame)
     if frame.Show then
         Helpers.DeferredHideOnShow(frame, { clearAlpha = true, combatCheck = false })
     end
-    return true
 end
 
 local function ShouldSuppressNativeProc()
@@ -166,12 +164,7 @@ function SuppressButtonProcVisuals(button)
     if not button then return end
 
     ns.SafeCall("best-effort-style", function()
-        local alert = button.SpellActivationAlert
-        if SuppressProcVisualFrame(alert) then
-            for _, regionKey in ipairs(PROC_ALERT_REGION_KEYS) do
-                SuppressProcVisualFrame(alert[regionKey])
-            end
-        end
+        SuppressSpellActivationAlert(button.SpellActivationAlert)
     end)
 
     ns.SafeCall("best-effort-style", function()

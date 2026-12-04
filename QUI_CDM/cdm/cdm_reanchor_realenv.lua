@@ -648,6 +648,7 @@ function CDMReanchorRealEnv.BuildEnv(ctx)
     end
 
     local _liveTooltip = setmetatable({}, { __mode = "k" })
+    local canAccessFrame = Helpers and Helpers.CanAccessFrame
     local function ensureLiveTooltip(live, entry)
         if not (live and CreateFrame) then return nil end
         local overlay = _liveTooltip[live]
@@ -668,7 +669,8 @@ function CDMReanchorRealEnv.BuildEnv(ctx)
             overlay:SetScript("OnEnter", function(self)
                 local Factory = ns.CDMIconFactory
                 if Factory and Factory.ShowEntryTooltip then
-                    Factory.ShowEntryTooltip(self, self._entry, "cdm")
+                    local anchorAtCursor = canAccessFrame and (not canAccessFrame(self) or not canAccessFrame(live))
+                    Factory.ShowEntryTooltip(self, self._entry, "cdm", anchorAtCursor)
                 end
             end)
             overlay:SetScript("OnLeave", function()

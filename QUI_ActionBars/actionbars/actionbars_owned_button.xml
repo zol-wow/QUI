@@ -1,0 +1,13 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <CheckButton name="QUI_OwnedActionBarButtonTemplate" inherits="ActionBarButtonTemplate" virtual="true">
+        <Scripts>
+            <OnLoad inherit="prepend">
+                self.RefreshSpellAlert = nop
+                self.RegisterShownEvents = nop
+                self.UnregisterShownEvents = nop
+                self._quiOwnSpellAlert = true
+                self.UpdateAssistedCombatRotationFrame = function() return true end
+            </OnLoad>
+        </Scripts>
+    </CheckButton>
+</Ui>

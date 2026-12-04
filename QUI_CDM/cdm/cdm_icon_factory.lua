@@ -22,6 +22,7 @@ local GetGeneralFont        = Helpers.GetGeneralFont
 local GetGeneralFontOutline = Helpers.GetGeneralFontOutline
 local GetEntryTexture       = Resolvers.GetEntryTexture
 local GetSpellTexture       = Resolvers.GetSpellTexture
+local CanAccessFrame        = Helpers.CanAccessFrame
 local ClearCooldown         = Helpers.ClearCooldown or function(cd)
     if cd and cd.Clear then cd:Clear(); return true end
     return false
@@ -54,24 +55,33 @@ local function ResolveTooltipContext(owner, fallbackContext)
         or "cdm"
 end
 
+local function CanAccessGameTooltip()
+    if not GameTooltip then return false end
+    if CanAccessFrame then return CanAccessFrame(GameTooltip) end
+    return not GameTooltip.IsForbidden or not GameTooltip:IsForbidden()
+end
+
 function CDMIconFactory.HideEntryTooltip()
-    if GameTooltip and GameTooltip.Hide then
+    if CanAccessGameTooltip() and GameTooltip.Hide then
         GameTooltip.Hide(GameTooltip)
     end
 end
 
-local function AnchorEntryTooltip(owner, tooltipSettings)
+local function AnchorEntryTooltip(owner, tooltipSettings, anchorAtCursor)
     if owner and owner._quiLayoutRestricted then
         GameTooltip:SetOwner(UIParent or owner, "ANCHOR_CURSOR")
         return
     end
     if tooltipSettings and tooltipSettings.anchorToCursor then
+        local anchorOwner = anchorAtCursor and UIParent or owner
         local anchorTooltip = ns.QUI_AnchorTooltipToCursor
         if anchorTooltip then
-            anchorTooltip(GameTooltip, owner, tooltipSettings)
+            anchorTooltip(GameTooltip, anchorOwner, tooltipSettings)
         else
-            GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
+            GameTooltip:SetOwner(anchorOwner, "ANCHOR_CURSOR")
         end
+    elseif anchorAtCursor then
+        GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
     else
         GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
     end
@@ -82,6 +92,7 @@ local WoW_IsSecretValue = issecretvalue
 local function AuraCarrierFields(frame)
     if WoW_IsSecretValue and WoW_IsSecretValue(frame) then return nil end -- @secret-policy: reject-secret-value (a secret frame ref cannot be indexed for aura fields)
     if type(frame) ~= "table" then return nil end
+    if CanAccessFrame and not CanAccessFrame(frame) then return nil end
     local auraInstanceID = frame.auraInstanceID
     if WoW_IsSecretValue and WoW_IsSecretValue(auraInstanceID) then return nil end -- @secret-policy: reject-secret-ids (secret in combat; tooltip accessor would hard-error)
     if type(auraInstanceID) == "nil" then return nil end
@@ -96,16 +107,15 @@ local function ResolveAuraCarrier(owner)
     if unit then return unit, auraInstanceID end
     unit, auraInstanceID = AuraCarrierFields(owner._quiCdmLive)
     if unit then return unit, auraInstanceID end
-    if owner.GetParent then
+    if (not CanAccessFrame or CanAccessFrame(owner)) and owner.GetParent then
         unit, auraInstanceID = AuraCarrierFields(owner:GetParent())
         if unit then return unit, auraInstanceID end
     end
     return nil
 end
 
-function CDMIconFactory.ShowEntryTooltip(owner, entry, tooltipContext)
-    if not (owner and entry and GameTooltip) then return false end
-    if GameTooltip.IsForbidden and GameTooltip:IsForbidden() then return false end
+function CDMIconFactory.ShowEntryTooltip(owner, entry, tooltipContext, anchorAtCursor)
+    if not (owner and entry and CanAccessGameTooltip()) then return false end
 
     tooltipContext = ResolveTooltipContext(owner, tooltipContext)
     local tooltipProvider = ns.TooltipProvider
@@ -127,7 +137,7 @@ function CDMIconFactory.ShowEntryTooltip(owner, entry, tooltipContext)
     if (not tooltipProvider) and tooltipSettings and tooltipSettings.hideInCombat and InCombatLockdown() then
         return false
     end
-    AnchorEntryTooltip(owner, tooltipSettings)
+    AnchorEntryTooltip(owner, tooltipSettings, anchorAtCursor)
 
     local auraShown = false
     local setAuraByInstance = GameTooltip.SetUnitAuraByAuraInstanceID
@@ -140,7 +150,7 @@ function CDMIconFactory.ShowEntryTooltip(owner, entry, tooltipContext)
                 "INCLUDE_NAME_PLATE_ONLY")
             auraShown = (ok and shown) and true or false
             if not auraShown then
-                AnchorEntryTooltip(owner, tooltipSettings)
+                AnchorEntryTooltip(owner, tooltipSettings, anchorAtCursor)
             end
         end
     end
