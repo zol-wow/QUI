@@ -4,6 +4,21 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.6.0-alpha3 - 2026-12-04
+
+> **Alpha release.** One download targets Midnight 12.2.0 PTR and experimental
+> WoW Forever 1.60.1 PTR (interfaces 120200 and 16001).
+
+### Fixed
+
+- Cooldown Manager keeps its anchor chain in place when you summon or dismiss
+  a pet in combat.
+- Tracked Buff Icons can appear and expire during combat when Retail PTR
+  restricts layout changes. Rows may have gaps while those restrictions are active.
+- Action-button proc glows recover when a reused glow frame becomes accessible.
+- Tooltip cursor follow, tooltip styling, and Quick Salvage handle temporary
+  tooltip restrictions without throwing forbidden-object errors.
+
 ## v5.6.0-alpha2 - 2026-12-03
 
 > **Alpha release.** One download targets Midnight 12.2.0 PTR and experimental
