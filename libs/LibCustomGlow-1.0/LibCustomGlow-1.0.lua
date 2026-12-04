@@ -518,13 +518,16 @@ local function RetryButtonGlows()
     end
 end
 
-local function RunButtonGlowOperation(key, operation)
-    pendingButtonGlow[key] = nil
-    if operation() then return end
+local function QueueButtonGlowOperation(key, operation)
     pendingButtonGlow[key] = operation
     if not buttonGlowTicker then
         buttonGlowTicker = C_Timer.NewTicker(0.1, RetryButtonGlows)
     end
+end
+
+local function RunButtonGlowOperation(key, operation)
+    pendingButtonGlow[key] = nil
+    if not operation() then QueueButtonGlowOperation(key, operation) end
 end
 
 local function ButtonGlowResetter(framePool,frame)
@@ -881,9 +884,13 @@ end
 function lib.ButtonGlow_Start(r, color, frequency, frameLevel, resolveLevel)
     if IsSecret(r) or not r then return end
     local throttle = frequency and frequency > 0 and 0.25 / frequency * 0.01 or 0.01
-    RunButtonGlowOperation(r, function()
-        return StartButtonGlow(r, color, throttle, frameLevel or 8, resolveLevel)
-    end)
+    frameLevel = frameLevel or 8
+    pendingButtonGlow[r] = nil
+    if not StartButtonGlow(r, color, throttle, frameLevel, resolveLevel) then
+        QueueButtonGlowOperation(r, function()
+            return StartButtonGlow(r, color, throttle, frameLevel, resolveLevel)
+        end)
+    end
 end
 
 local function StopButtonGlow(r)
@@ -916,7 +923,10 @@ end
 
 function lib.ButtonGlow_Stop(r)
     if IsSecret(r) or not r then return end
-    RunButtonGlowOperation(r, function() return StopButtonGlow(r) end)
+    pendingButtonGlow[r] = nil
+    if not StopButtonGlow(r) then
+        QueueButtonGlowOperation(r, function() return StopButtonGlow(r) end)
+    end
 end
 
 table.insert(lib.glowList, "Action Button Glow")

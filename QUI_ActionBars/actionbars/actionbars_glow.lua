@@ -355,7 +355,7 @@ UpdateAllAssistedHighlights = function()
 
     local db = GetDB()
     local enabled = db and db.global and db.global.assistedHighlight
-    if not enabled and ns.Client and (ns.Client.interfaceVersion or 0) >= 120200
+    if enabled == nil and ns.Client and (ns.Client.interfaceVersion or 0) >= 120200
         and C_CVar and C_CVar.GetCVarBool then
         enabled = C_CVar.GetCVarBool("assistedCombatHighlight")
     end
