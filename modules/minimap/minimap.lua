@@ -928,7 +928,11 @@ end
 
 local function UpdateZoneText()
     local settings = GetSettings()
-    if not settings or settings.enabled == false then return end
+    if not settings then return end
+    if settings.enabled == false then
+        if zoneTextFrame then zoneTextFrame:Hide() end
+        return
+    end
     if not zoneTextFrame then CreateZoneText() end
 
     local zoneConfig = settings.zoneTextConfig
