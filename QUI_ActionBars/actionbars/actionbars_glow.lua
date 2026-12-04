@@ -349,15 +349,21 @@ function SetAssistedHighlightShown(button, show)
     RefreshActionButtonGlow(button)
 end
 
+function ActionBarsOwned.GetNativeAssistedHighlight()
+    if ns.Client and (ns.Client.interfaceVersion or 0) >= 120200
+        and C_CVar and C_CVar.GetCVarBool then
+        return C_CVar.GetCVarBool("assistedCombatHighlight")
+    end
+end
+
 UpdateAllAssistedHighlights = function()
     if not (C_AssistedCombat and C_AssistedCombat.GetNextCastSpell) then return end
     if not (C_ActionBar and C_ActionBar.FindSpellActionButtons) then return end
 
     local db = GetDB()
     local enabled = db and db.global and db.global.assistedHighlight
-    if not enabled and ns.Client and (ns.Client.interfaceVersion or 0) >= 120200
-        and C_CVar and C_CVar.GetCVarBool then
-        enabled = C_CVar.GetCVarBool("assistedCombatHighlight")
+    if enabled == nil then
+        enabled = ActionBarsOwned.GetNativeAssistedHighlight()
     end
     if not enabled then
         for btn in pairs(assistedHighlightButtons) do

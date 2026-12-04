@@ -1938,7 +1938,6 @@ local defaults = {
                 fastUsabilityUpdates = false,
                 showTooltips = true,
                 useOnKeyDown = false,
-                assistedHighlight = false,
                 externalSkinning = false,
                 iconSkin = "Default",
                 glowSource = "QUI",
