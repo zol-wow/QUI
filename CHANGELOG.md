@@ -4,13 +4,17 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## Unreleased
+## v5.5.7 - 2026-12-03
+
+> **Stable release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
 
 ### Fixed
 
-- The Blizzard minimap header no longer reappears as a horizontal bar in the
-  center of the screen when entering the world on Retail 12.1.7. The native
-  header stays in place when QUI's minimap is disabled.
+- The Blizzard minimap header no longer appears as a horizontal bar in the
+  center of the screen when entering the world on Retail 12.1.7.
+- Switching to a profile with QUI's minimap disabled hides the previous QUI
+  zone label.
 
 ## v5.5.7-beta2 - 2026-12-03
 
