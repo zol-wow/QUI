@@ -864,14 +864,16 @@ local function CreateZoneText()
     zoneTextFont = zoneTextFrame:CreateFontString(nil, "OVERLAY")
     zoneTextFont:SetAllPoints(zoneTextFrame)
 
-    if MinimapCluster and MinimapCluster.ZoneTextButton then
-        MinimapCluster.ZoneTextButton:SetParent(CreateFrame("Frame"))
-        MinimapCluster.ZoneTextButton:Hide()
-    end
-    if MinimapCluster and MinimapCluster.BorderTop then
-        local hiddenBorder = CreateFrame("Frame")
-        hiddenBorder:Hide()
-        MinimapCluster.BorderTop:SetParent(hiddenBorder)
+    if MinimapCluster and (MinimapCluster.ZoneTextButton or MinimapCluster.BorderTop) then
+        local hiddenHeader = CreateFrame("Frame")
+        hiddenHeader:Hide()
+        if MinimapCluster.ZoneTextButton then
+            MinimapCluster.ZoneTextButton:SetParent(hiddenHeader)
+            MinimapCluster.ZoneTextButton:Hide()
+        end
+        if MinimapCluster.BorderTop then
+            MinimapCluster.BorderTop:SetParent(hiddenHeader)
+        end
     end
 
     zoneTextFrame:RegisterEvent("ZONE_CHANGED")
@@ -927,6 +929,10 @@ end
 local function UpdateZoneText()
     local settings = GetSettings()
     if not settings then return end
+    if settings.enabled == false then
+        if zoneTextFrame then zoneTextFrame:Hide() end
+        return
+    end
     if not zoneTextFrame then CreateZoneText() end
 
     local zoneConfig = settings.zoneTextConfig
