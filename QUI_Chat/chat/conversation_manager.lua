@@ -153,6 +153,24 @@ end
 
 local preTargetedKey
 
+-- Whether the edit box holds a draft that retargeting would hijack.
+-- HasFocus() returns a secret boolean on the chat edit box under restriction,
+-- so an unreadable focus counts as focused and the text alone decides.
+-- Unreadable text counts as a draft too, so the box is then left alone.
+local function DraftInProgress(eb)
+    local focused = eb.HasFocus and eb:HasFocus()
+    if not IsSecret(focused) and not focused then return false end
+    if eb.HasText then
+        local hasText = eb:HasText()
+        if IsSecret(hasText) then return true end -- @secret-policy: opaque-value-present
+        return hasText and true or false
+    end
+    if type(eb.GetText) ~= "function" then return false end
+    local text = eb:GetText()
+    if IsSecret(text) then return true end -- @secret-policy: opaque-value-present
+    return (text or "") ~= ""
+end
+
 function Conv.PreTargetEditBox(key)
     local c = conversations[key]
     if c and c.shared then
@@ -162,13 +180,7 @@ function Conv.PreTargetEditBox(key)
     local util = _G.ChatFrameUtil
     local eb = util and util.ChooseBoxForSend and util.ChooseBoxForSend() or _G.ChatFrame1EditBox
     if not (c and eb) then return end
-    if eb.HasFocus and eb:HasFocus() then
-        if eb.HasText then
-            if eb:HasText() then return end
-        elseif type(eb.GetText) == "function" and (eb:GetText() or "") ~= "" then
-            return
-        end
-    end
+    if DraftInProgress(eb) then return end
     if eb.SetChatType then eb:SetChatType(c.chatType)
     elseif eb.SetAttribute then eb:SetAttribute("chatType", c.chatType) end
     if eb.SetTellTarget then eb:SetTellTarget(c.target)
@@ -195,13 +207,7 @@ function Conv.ClearPreTarget()
     else target = eb:GetAttribute("tellTarget") end
     if IsSecret(chatType) or IsSecret(target) or not c
         or chatType ~= c.chatType or target ~= c.target then return end
-    if eb.HasFocus and eb:HasFocus() then
-        if eb.HasText then
-            if eb:HasText() then return end
-        elseif type(eb.GetText) == "function" and (eb:GetText() or "") ~= "" then
-            return
-        end
-    end
+    if DraftInProgress(eb) then return end
     if eb.SetChatType then eb:SetChatType("SAY")
     elseif eb.SetAttribute then eb:SetAttribute("chatType", "SAY") end
     if eb.UpdateHeader then eb:UpdateHeader() end
