@@ -12,6 +12,7 @@ if not Renderer or type(Renderer.RenderFeature) ~= "function"
 end
 
 local Helpers = ns.Helpers
+local History = ns.QUI_GroupFramesHistory
 local AurasEditor = ns.QUI_AuraElementsEditor
 local AuraModel = ns.QUI_GroupFramesAuraModel
 local AuraDefaults = ns.QUI_GroupFramesAuraDefaults
@@ -353,6 +354,24 @@ local function NotifyProvider(providerKey, structural)
     end
 end
 
+function GroupFramesSchema.RefreshHistory(mode, sections)
+    if sections.spotlight and mode == "raid" then
+        local layout = ns.QUI_LayoutMode
+        local groupFrames = ResolveGroupFramesDB(mode)
+        local settings = groupFrames and groupFrames.contextDB.spotlight
+        if settings and layout and layout.SetElementEnabled then
+            layout:SetElementEnabled("spotlightFrames", settings.enabled == true)
+        end
+        RefreshSpotlight()
+        NotifyProvider("spotlightFrames", true)
+    else
+        RefreshGroupFrames(mode)
+    end
+    local spells = ns.QUI_GroupFrameTargetedSpells
+    if sections.targetedSpells and spells and spells.ApplySettings then spells:ApplySettings() end
+    NotifyProvider(GetSearchProviderKey(mode), true)
+end
+
 local function RenderUnavailableLabel(sectionHost, text)
     local label = sectionHost:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     label:SetPoint("TOPLEFT", sectionHost, "TOPLEFT", 10, -10)
@@ -437,6 +456,20 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
     return builder.Height()
 end
 
+-- Keep existing nested bindings live when copying between contexts.
+local function CopySettingsInto(dst, src)
+    for key in pairs(dst) do
+        if src[key] == nil then dst[key] = nil end
+    end
+    for key, value in pairs(src) do
+        if type(value) == "table" and type(dst[key]) == "table" then
+            CopySettingsInto(dst[key], value)
+        else
+            dst[key] = DeepCopy(value)
+        end
+    end
+end
+
 local function RenderGeneralCopySettingsSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -464,10 +497,10 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
         descHeight = math.max(18, math.ceil(description:GetStringHeight() or 18))
     end
 
-    local function RefreshCopiedSettings()
+    local function RefreshCopiedSettings(rebind)
         local surface = ns.QUI_GroupFramesSettingsSurface
         if surface and type(surface.InvalidateTabBodies) == "function" then
-            surface.InvalidateTabBodies()
+            surface.InvalidateTabBodies(rebind)
         end
 
         RefreshGroupFrames(groupFrames.contextMode)
@@ -488,14 +521,18 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
                 cancelText = ns.L["Cancel"],
                 isDestructive = true,
                 onAccept = function()
+                    if GetProfileDB() ~= groupFrames.profile or groupFrames.profile.quiGroupFrames ~= groupFrames.gfdb then return end
                     local src = groupFrames.gfdb[groupFrames.contextMode]
                     local dst = groupFrames.gfdb[groupFrames.targetMode]
                     if type(src) ~= "table" or type(dst) ~= "table" then
                         return
                     end
 
+                    local finishEdit = History.BeginCopy(groupFrames.targetMode, VISUAL_DB_KEYS)
                     for key in pairs(VISUAL_DB_KEYS) do
-                        if src[key] ~= nil then
+                        if type(src[key]) == "table" and type(dst[key]) == "table" then
+                            CopySettingsInto(dst[key], src[key])
+                        elseif src[key] ~= nil then
                             dst[key] = DeepCopy(src[key])
                         end
                     end
@@ -503,6 +540,7 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
                         dst.name.showLevel = false
                     end
 
+                    if finishEdit then finishEdit() end
                     RefreshCopiedSettings()
                 end,
             })
@@ -519,7 +557,10 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
             yOffset = -(height + 12),
             fixedCategoryID = "groupFrames",
             fixedCategoryLabel = ns.L["Group / Raid Frames"],
-            onCopied = RefreshCopiedSettings,
+            onCopied = function()
+                History.Reset()
+                RefreshCopiedSettings(true)
+            end,
         })
         height = height + 12 + controller.frame:GetHeight()
     end
@@ -2871,6 +2912,7 @@ local function RenderAurasSection(sectionHost, ctx)
     })
     card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Debuff Border by Type"], debuffBorderCheckbox))
 
+    local beginBucketEdit = History.BucketEditor(groupFrames.contextMode, selectedBucket)
     if isSpecBucket then
         local overrideToggle = gui:CreateFormCheckbox(card.frame, nil, nil, nil, function(val)
             if val then
@@ -2887,6 +2929,7 @@ local function RenderAurasSection(sectionHost, ctx)
         end, {
             description = ns.L["On: this spec uses its own strips/tracked auras (seeded from All Specs). Off: it inherits the All Specs bucket."],
         })
+        overrideToggle._quiBeginFormEdit = beginBucketEdit
         if overrideToggle.SetValue then
             overrideToggle:SetValue(overrideOn, true)
         end
@@ -2907,6 +2950,7 @@ local function RenderAurasSection(sectionHost, ctx)
     local editorHeight
 
     RenderEmbeddedEditorSection(sectionHost, builder, function(editorHost)
+        editorHost._quiBeginFormEdit = beginBucketEdit
         return AurasEditor.RenderAuras(editorHost, auras, selectedBucket, function()
             refreshAuras()
         end, {
@@ -3086,6 +3130,7 @@ local function RenderFeatureTab(feature, host, contextMode)
         width = 760
     end
 
+    History.Bind(host, groupFrames.contextMode)
     return Renderer:RenderFeature(feature, host, {
         surface = "groupFrameTab",
         width = width,

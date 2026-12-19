@@ -747,7 +747,7 @@ function SpellList.CloseBrowsePopup(prefix)
     end
 end
 
-local function RebuildSpellToggleRows(container, listTable, onChange)
+local function RebuildSpellToggleRows(container, listTable, onChange, beginEdit)
     if type(listTable) ~= "table" then
         container:SetHeight(1)
         return
@@ -801,11 +801,13 @@ local function RebuildSpellToggleRows(container, listTable, onChange)
         row.text:SetText(GetSpellName(spellId) or (ns.L["Spell"] .. " " .. spellId))
         row.removeBtn:Show()
         row.removeBtn:SetScript("OnClick", function()
+            local finishEdit = beginEdit and beginEdit()
             listTable[spellId] = nil
-            RebuildSpellToggleRows(container, listTable, onChange)
+            RebuildSpellToggleRows(container, listTable, onChange, beginEdit)
             if onChange then
                 onChange()
             end
+            if finishEdit then finishEdit() end
         end)
 
         row:Show()
@@ -838,12 +840,12 @@ function SpellList.GetDebuffBlacklistPresets()
     return DEBUFF_BLACKLIST_PRESETS
 end
 
-function SpellList.CreateListFrame(parent, listTable, presets, onChange, onLayoutChanged)
+function SpellList.CreateListFrame(parent, listTable, presets, onChange, onLayoutChanged, beginEdit)
     local frame = CreateFrame("Frame", nil, parent)
     frame:SetHeight(1)
     frame._onLayoutChanged = onLayoutChanged
     function frame:Refresh()
-        RebuildSpellToggleRows(self, listTable, onChange)
+        RebuildSpellToggleRows(self, listTable, onChange, beginEdit)
     end
     frame:Refresh()
     return frame
