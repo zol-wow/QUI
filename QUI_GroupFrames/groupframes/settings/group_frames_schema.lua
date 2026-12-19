@@ -707,6 +707,88 @@ local function RenderAppearanceSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function ActivateRoleOrder(layout)
+    if layout.sortByRole == true then
+        layout.roleOrder = ns.QUI_GroupFrameOrder.Resolve(layout, false).roles.csv
+    end
+end
+
+local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refresh)
+    local gui = GetGUI()
+    local optionsAPI = GetOptionsAPI()
+    local Order = ns.QUI_GroupFrameOrder
+    local groupBy = isRaid and layout.groupBy
+    local function Changed()
+        refresh(true)
+        RequestTabRepaint(ctx)
+    end
+
+    builder.Spacer(10)
+    builder.Header(ns.L["Member Order"])
+    builder.Description(ns.L["Drag to reorder, or use the arrows. Within each group, roles come before classes. Sort Method breaks ties. Choose Full group in the preview to see the result."])
+    local card = builder.Card()
+    local function SortChanged()
+        ActivateRoleOrder(layout)
+        Changed()
+    end
+    local roles = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, SortChanged, {
+        description = ns.L["Use the role order below. Grouping by role always uses this order."],
+    })
+    local classes = gui:CreateFormCheckbox(card.frame, nil, "sortByClass", layout, SortChanged, {
+        description = ns.L["Use the class order below. Grouping by class always uses this order."],
+    })
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role"], roles),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Class"], classes)
+    )
+    builder.CloseCard(card)
+
+    local plan = Order.Resolve(layout, isRaid)
+    local showRoles = layout.sortByRole == true or groupBy == "ROLE"
+    local showClasses = layout.sortByClass == true or groupBy == "CLASS"
+    if isRaid and showRoles and groupBy ~= "ROLE" and not plan.custom then
+        builder.Description(ns.L["Your saved raid layout keeps its previous sorting until you move a role or change a sort option."])
+    end
+    if showRoles and showClasses then
+        builder.Description(ns.L["After a roster change in combat, only the first order applies until combat ends."])
+    end
+
+    local roleLabels = {
+        TANK = ns.L["Tank"], HEALER = ns.L["Healer"], DAMAGER = ns.L["DPS"], NONE = ns.L["Unassigned"],
+    }
+    local function BuildList(title, key, priorities, labels)
+        builder.Spacer(8)
+        builder.Header(title)
+        RenderEmbeddedEditorSection(sectionHost, builder, function(host)
+            local items = { unpack(priorities.tokens) }
+            local _, height = ns.QUI_ReorderList.Build(host, 0, {
+                items = items, cards = true, hideHint = true,
+                identify = function(token) return token end,
+                getLabel = function(token) return labels[token] or token end,
+                moveUpTooltip = ns.L["Move Up"], moveDownTooltip = ns.L["Move Down"],
+                onChange = function()
+                    layout[key] = table.concat(items, ",")
+                    Changed()
+                end,
+            })
+            return height
+        end)
+    end
+    if showRoles then BuildList(ns.L["Role Order"], "roleOrder", plan.roles, roleLabels) end
+    if showClasses then
+        BuildList(ns.L["Class Order"], "classOrder", plan.classes, LOCALIZED_CLASS_NAMES_MALE or {})
+    end
+    RenderEmbeddedEditorSection(sectionHost, builder, function(host)
+        local reset = gui:CreateButton(host, ns.L["Reset Member Order"], 190, 26, function()
+            layout.sortByRole, layout.sortByClass = true, nil
+            layout.roleOrder, layout.classOrder = nil, nil
+            Changed()
+        end)
+        reset:SetPoint("TOPLEFT", 0, -4)
+        return 34
+    end)
+end
+
 local function RenderLayoutSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -769,6 +851,11 @@ local function RenderLayoutSection(sectionHost, ctx)
             NotifyProvider(groupFrames.contextMode == "raid" and "raidFrames" or "partyFrames", true)
         end
     end
+    local function onSortMethodChange()
+        ActivateRoleOrder(layout)
+        refresh(true)
+        RequestTabRepaint(ctx)
+    end
     local function onOrientationChange()
         if layout.orientation == "HORIZONTAL" then
             layout.growDirection = "RIGHT"
@@ -821,7 +908,7 @@ local function RenderLayoutSection(sectionHost, ctx)
             )
         end
 
-        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, refresh, {
+        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
             description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
         local selfFirstCheckbox = gui:CreateFormCheckbox(card.frame, nil, "raidSelfFirst", groupFrames.gfdb, refresh, {
@@ -831,11 +918,6 @@ local function RenderLayoutSection(sectionHost, ctx)
             optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown),
             optionsAPI.BuildSettingRow(card.frame, ns.L["Always Show Self First"], selfFirstCheckbox)
         )
-
-        local sortByRoleCheckbox = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, refresh, {
-            description = ns.L["Order tanks first, healers second, and damage dealers last."],
-        })
-        card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role (Tank > Healer > DPS)"], sortByRoleCheckbox))
 
         local limitGroupsCheckbox = gui:CreateFormCheckbox(card.frame, nil, "limitGroupsByRaidSize", layout, function()
             refresh(true)
@@ -925,12 +1007,12 @@ local function RenderLayoutSection(sectionHost, ctx)
         local selfFirstCheckbox = gui:CreateFormCheckbox(card.frame, nil, "partySelfFirst", groupFrames.gfdb, refresh, {
             description = ns.L["Pin your own frame to the first slot regardless of the sort order."],
         })
-        local sortByRoleCheckbox = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, refresh, {
-            description = ns.L["Order tanks first, healers second, and damage dealers last."],
+        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
+            description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
         card.AddRow(
             optionsAPI.BuildSettingRow(card.frame, ns.L["Always Show Self First"], selfFirstCheckbox),
-            optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role (Tank > Healer > DPS)"], sortByRoleCheckbox)
+            optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown)
         )
 
         local hideDPSCheckbox = gui:CreateFormCheckbox(card.frame, nil, "hideDPS", layout, refresh, {
@@ -952,6 +1034,7 @@ local function RenderLayoutSection(sectionHost, ctx)
     end
 
     builder.CloseCard(card)
+    RenderMemberOrder(sectionHost, ctx, builder, layout, groupFrames.contextMode == "raid", refresh)
     return builder.Height()
 end
 

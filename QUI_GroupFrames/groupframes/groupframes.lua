@@ -3,6 +3,7 @@ local QUICore = ns.Addon
 local LSM = ns.LSM
 local Helpers = ns.Helpers
 local Chrome = ns.QUI_GroupFrameChrome
+local Order = ns.QUI_GroupFrameOrder
 local IsSecretValue = Helpers.IsSecretValue
 local SafeValue = Helpers.SafeValue
 local SafeToNumber = Helpers.SafeToNumber
@@ -169,20 +170,8 @@ function QUI_GF.SetFrameUnit(frame, unit)
     GetFrameState(frame).groupUnit = unit
 end
 
-local RAID_SECTION_ROLE_ORDER = { "TANK", "HEALER", "DAMAGER", "NONE" }
-local RAID_SECTION_CLASS_ORDER = {
-    "WARRIOR", "DEATHKNIGHT", "PALADIN", "MONK", "PRIEST", "SHAMAN", "DRUID",
-    "ROGUE", "MAGE", "WARLOCK", "HUNTER", "DEMONHUNTER", "EVOKER",
-}
-local RAID_SECTION_ROLE_PRIORITY = {}
-local RAID_SECTION_CLASS_PRIORITY = {}
-for i, role in ipairs(RAID_SECTION_ROLE_ORDER) do
-    RAID_SECTION_ROLE_PRIORITY[role] = i
-end
-for i, classFile in ipairs(RAID_SECTION_CLASS_ORDER) do
-    RAID_SECTION_CLASS_PRIORITY[classFile] = i
-end
-local MAX_RAID_SECTION_HEADERS = #RAID_SECTION_CLASS_ORDER
+local RAID_SECTION_ROLE_ORDER = Order.roles.tokens
+local MAX_RAID_SECTION_HEADERS = #Order.classes.tokens + 1 -- one section for unknown classes
 local GetRaidDisplaySections
 local GetRaidSectionUnitsPerColumn
 local CalculateRaidSectionHeaderSize
@@ -337,8 +326,6 @@ local POWER_COLORS = {
     [17] = { 0.79, 0.26, 0.99 },
     [18] = { 1, 0.61, 0 },
 }
-
-local ROLE_SORT_ORDER = { TANK = 1, HEALER = 2, DAMAGER = 3, NONE = 4 }
 
 local function IsNPCPartyMember(unit)
     return UnitExists(unit) and not UnitIsPlayer(unit)
@@ -2633,7 +2620,8 @@ local PARTY_NAMELIST_UNITS = { "player", "party1", "party2", "party3", "party4" 
 
 local function BuildPartyNameListEntries(layout, hiddenSet)
     local entries = {}
-    local needRole = layout.hideDPS == true or layout.sortByRole == true
+    local plan = Order.Resolve(layout, false, true)
+    local needRole = layout.hideDPS == true or plan.byRole
     for i = 1, #PARTY_NAMELIST_UNITS do
         local unit = PARTY_NAMELIST_UNITS[i]
         if UnitExists(unit) then
@@ -2649,7 +2637,7 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
                 local role = "NONE"
                 if needRole then
                     role = UnitGroupRolesAssigned(unit)
-                    if IsSecretValue(role) or not role then role = "NONE" end
+                    role = IsSecretValue(role) and "NONE" or Order.Role(role)
                 end
                 local keep = not Helpers.NameListContains(hiddenSet, name)
                 if keep and layout.hideDPS == true then
@@ -2658,26 +2646,20 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
                     keep = role == "TANK" or role == "HEALER"
                 end
                 if keep then
-                    entries[#entries + 1] = { name = name, role = role, index = i }
+                    local classFile
+                    if plan.byClass then
+                        local _, token = UnitClass(unit)
+                        if not IsSecretValue(token) then classFile = Order.Class(token) end
+                    end
+                    entries[#entries + 1] = {
+                        name = name, role = role, index = i, classFile = classFile or "UNKNOWN", sortName = name,
+                    }
                 end
             end
         end
     end
 
-    if layout.sortByRole == true then
-        table_sort(entries, function(a, b)
-            local pa = RAID_SECTION_ROLE_PRIORITY[a.role] or 99
-            local pb = RAID_SECTION_ROLE_PRIORITY[b.role] or 99
-            if pa ~= pb then return pa < pb end
-            return a.index < b.index
-        end)
-    elseif layout.sortMethod == "NAME" then
-        table_sort(entries, function(a, b)
-            if a.name ~= b.name then return a.name < b.name end
-            return a.index < b.index
-        end)
-    end
-
+    table_sort(entries, function(a, b) return Order.Less(plan, a, b) end)
     return entries
 end
 
@@ -2794,23 +2776,14 @@ local function ConfigurePartyHeader(header)
         -- section path — set nameList/sortMethod FIRST so no intermediate
         -- state leaves the header filterless, then clear roleFilter/groupBy
         -- (a set roleFilter would make the header ignore nameList entirely).
+        header._quiSecondaryOrder = nil
         _state.SetHeaderAttributeIfChanged(header, "nameList", nameListInfo.nameList)
         _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAMELIST")
         _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
         _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
         _state.SetHeaderAttributeIfChanged(header, "roleFilter", nil)
     else
-        if layout.sortByRole then
-            _state.SetHeaderAttributeIfChanged(header, "groupBy", "ASSIGNEDROLE")
-            _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "TANK,HEALER,DAMAGER,NONE")
-        else
-            _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
-            _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
-        end
-        -- NAMELIST sorting only exists in include-list mode; restore the
-        -- layout sort when leaving it (change-guard no-ops otherwise).
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", layout.sortMethod or "INDEX")
-
+        _state.ConfigureMemberOrder(header, Order.Resolve(layout, false))
         _state.SetHeaderAttributeIfChanged(header, "roleFilter", layout.hideDPS and "TANK,HEALER" or nil)
         -- Cleared LAST when leaving include-list mode: while roleFilter/groupBy
         -- are being restored above, a still-set nameList keeps the header in a
@@ -2883,33 +2856,121 @@ local function ConfigureRaidHeader(header)
         end
     end
 
-    if groupBy == "NONE" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
-        _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupLimit < 8 and groupFilter or nil)
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
-    elseif groupBy == "GROUP" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "GROUP")
-        _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupFilter)
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", groupFilter)
-    elseif groupBy == "ROLE" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "ASSIGNEDROLE")
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "TANK,HEALER,DAMAGER,NONE")
-    elseif groupBy == "CLASS" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "CLASS")
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "WARRIOR,DEATHKNIGHT,PALADIN,MONK,PRIEST,SHAMAN,DRUID,ROGUE,MAGE,WARLOCK,HUNTER,DEMONHUNTER,EVOKER")
-    end
-
-    if layout.sortByRole and groupBy ~= "ROLE" then
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAME")
-    else
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", layout.sortMethod or "INDEX")
-    end
+    _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupLimit < 8 and groupFilter or nil)
+    _state.ConfigureMemberOrder(header, Order.Resolve(layout, true))
 end
 
 _state.SetHeaderAttributeIfChanged = function(header, name, value)
     if header:GetAttribute(name) ~= value then
         header:SetAttribute(name, value)
     end
+end
+
+-- SecureGroupHeaderTemplate supports one grouping key. For two keys, ask it
+-- to display a permutation of its current members once, outside combat. Restore
+-- its live filters synchronously without triggering another layout. The next
+-- secure roster event can immediately admit newcomers with the primary order.
+do
+local function ReadMember(unit, slot)
+    local name, classFile, role
+    local raidIndex = unit:match("^raid(%d+)$")
+    if raidIndex then
+        local _
+        name, _, _, _, _, classFile, _, _, _, _, _, role = GetRaidRosterInfo(tonumber(raidIndex))
+    else
+        local player, realm = UnitName(unit)
+        if IsSecretValue(player) or IsSecretValue(realm) or not player then return end
+        name = realm and realm ~= "" and (player .. "-" .. realm) or player
+        classFile = select(2, UnitClass(unit))
+        role = UnitGroupRolesAssigned(unit)
+    end
+    if IsSecretValue(name) or not name or IsSecretValue(classFile) or IsSecretValue(role) then return end
+    return { name = name, index = slot, classFile = Order.Class(classFile), role = Order.Role(role) }
+end
+
+local function ApplySecondaryOrder(header)
+    local plan = header._quiSecondaryOrder
+    if not plan or not header:IsVisible() or header:GetAttribute("nameList") then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+
+    local entries, seen = {}, {}
+    for i = 1, 40 do
+        local child = header:GetAttribute("child" .. i)
+        local unit = child and child:GetAttribute("unit")
+        if IsSecretValue(unit) then return end
+        if not unit then break end
+        local member = ReadMember(unit, i)
+        if not member or seen[member.name] then return end
+        seen[member.name] = true
+        entries[i] = member
+    end
+    table_sort(entries, function(a, b) return Order.Less(plan, a, b) end)
+    local names, changed = {}, false
+    for i, member in ipairs(entries) do
+        names[i] = member.name
+        if member.index ~= i then changed = true end
+    end
+    if not changed then return end
+
+    local groupFilter = header:GetAttribute("groupFilter")
+    local roleFilter = header:GetAttribute("roleFilter")
+    if groupFilter then header:SetAttributeNoHandler("groupFilter", nil) end
+    if roleFilter then header:SetAttributeNoHandler("roleFilter", nil) end
+    header:SetAttributeNoHandler("sortMethod", "NAMELIST")
+    ns.SafeCallMethod("report", header, "SetAttribute", "nameList", table_concat(names, ","))
+    header:SetAttributeNoHandler("nameList", nil)
+    header:SetAttributeNoHandler("sortMethod", plan.method)
+    if groupFilter then header:SetAttributeNoHandler("groupFilter", groupFilter) end
+    if roleFilter then header:SetAttributeNoHandler("roleFilter", roleFilter) end
+end
+
+-- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility. The secure
+-- header also rebinds on any UNIT_NAME_UPDATE, even for an unrelated unit.
+local function OnHeaderEvent(header, event)
+    if event ~= "UNIT_NAME_UPDATE" or _state.orderRefreshPending or not header._quiSecondaryOrder
+        or not header:IsVisible() then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+    _state.orderRefreshPending = true
+    C_Timer.After(0, function()
+        _state.orderRefreshPending = nil
+        _state.ApplyMemberOrder()
+    end)
+end
+
+function _state.ConfigureMemberOrder(header, plan, group)
+    local key = plan.primary or (group and "GROUP")
+    -- A visible header requires a groupingOrder at every update with groupBy set.
+    if not key then _state.SetHeaderAttributeIfChanged(header, "groupBy", nil) end
+    _state.SetHeaderAttributeIfChanged(header, "groupingOrder", plan.csv or group)
+    if key then _state.SetHeaderAttributeIfChanged(header, "groupBy", key) end
+    _state.SetHeaderAttributeIfChanged(header, "sortMethod", plan.method)
+
+    if plan.secondary then
+        header._quiSecondaryOrder = plan
+        if not header._quiOrderHook then
+            header._quiOrderHook = true
+            header:HookScript("OnEvent", OnHeaderEvent)
+        end
+    elseif header._quiSecondaryOrder then
+        header._quiSecondaryOrder = nil
+        _state.RefreshHeaderRoster(header)
+    end
+end
+
+function _state.ApplyMemberOrder()
+    if IsInRaid() then
+        if QUI_GF.headers.raid then ApplySecondaryOrder(QUI_GF.headers.raid) end
+        for _, header in ipairs(QUI_GF.raidGroupHeaders) do ApplySecondaryOrder(header) end
+    elseif QUI_GF.headers.party then
+        ApplySecondaryOrder(QUI_GF.headers.party)
+    end
+end
 end
 
 local function ConfigureRaidGroupHeaders()
@@ -2933,11 +2994,10 @@ local function ConfigureRaidGroupHeaders()
     end
     local columnAnchorPoint = GetRaidColumnAnchorPoint(layout, grow)
 
-    local sortMethod = layout.sortMethod or "INDEX"
-    local sortByRole = layout.sortByRole
     local db = GetSettings()
     local useNameListSections = _state.UseRaidNameListSections(db, layout)
     local sections = useNameListSections and GetRaidDisplaySections() or nil
+    local plan = not useNameListSections and Order.Resolve(layout, true)
     local groupLimit = _state.GetRaidGroupLimit(layout)
 
     for g, header in ipairs(QUI_GF.raidGroupHeaders) do
@@ -2956,6 +3016,7 @@ local function ConfigureRaidGroupHeaders()
             _state.SetHeaderAttributeIfChanged(header, "columnAnchorPoint", columnAnchorPoint)
             _state.SetHeaderAttributeIfChanged(header, "sortDir", "ASC")
 
+            if useNameListSections or g > groupLimit then header._quiSecondaryOrder = nil end
             if section then
                 local unitsPerColumn = math_max(1, math_min(section.memberCount, GetRaidSectionUnitsPerColumn(layout)))
                 _state.SetHeaderAttributeIfChanged(header, "maxColumns", math_max(1, math.ceil(section.memberCount / unitsPerColumn)))
@@ -2978,16 +3039,9 @@ local function ConfigureRaidGroupHeaders()
                 _state.SetHeaderAttributeIfChanged(header, "maxColumns", 1)
                 _state.SetHeaderAttributeIfChanged(header, "unitsPerColumn", 5)
                 if g <= groupLimit then
-                    _state.SetHeaderAttributeIfChanged(header, "groupBy", "GROUP")
                     _state.SetHeaderAttributeIfChanged(header, "groupFilter", tostring(g))
-                    _state.SetHeaderAttributeIfChanged(header, "groupingOrder", tostring(g))
+                    _state.ConfigureMemberOrder(header, plan, tostring(g))
                     _state.SetHeaderAttributeIfChanged(header, "nameList", nil)
-
-                    if sortByRole then
-                        _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAME")
-                    else
-                        _state.SetHeaderAttributeIfChanged(header, "sortMethod", sortMethod)
-                    end
                 else
                     _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
                     _state.SetHeaderAttributeIfChanged(header, "groupFilter", nil)
@@ -3553,10 +3607,7 @@ _state.GetPopulatedRaidGroups = function()
 end
 
 local function NormalizeRaidRole(role)
-    if role == "TANK" or role == "HEALER" or role == "DAMAGER" then
-        return role
-    end
-    return "NONE"
+    return IsSecretValue(role) and "NONE" or Order.Role(role)
 end
 
 _state.GetRaidSortNameParts = function(name)
@@ -3634,34 +3685,6 @@ _state.GetStableRaidRosterRole = function(name, unit, rosterRole, unitMatchesRos
     return role
 end
 
-local function CompareRaidSectionMembers(a, b, sortMethod, sortByRole, playerFirst)
-    if playerFirst and a.isPlayer ~= b.isPlayer then
-        return a.isPlayer
-    end
-
-    if sortByRole and a.role ~= b.role then
-        return (RAID_SECTION_ROLE_PRIORITY[a.role] or 99) < (RAID_SECTION_ROLE_PRIORITY[b.role] or 99)
-    end
-
-    if sortMethod == "NAME" then
-        if a.sortName ~= b.sortName then
-            return a.sortName < b.sortName
-        end
-        if a.sortRealm ~= b.sortRealm then
-            return a.sortRealm < b.sortRealm
-        end
-        if a.name ~= b.name then
-            return a.name < b.name
-        end
-    else
-        if a.index ~= b.index then
-            return a.index < b.index
-        end
-    end
-
-    return a.index < b.index
-end
-
 GetRaidDisplaySections = function()
     if not IsInRaid() then
         wipe(_state.raidRosterSortCache)
@@ -3676,9 +3699,7 @@ GetRaidDisplaySections = function()
 
     local raidSelfFirst = GetRaidSelfFirst(db)
     local hiddenSet = _state.GetHiddenPlayerSet(db)
-    local groupBy = layout.groupBy or "GROUP"
-    local sortMethod = layout.sortMethod or "INDEX"
-    local sortByRole = layout.sortByRole == true and groupBy ~= "ROLE"
+    local plan = Order.Resolve(layout, true, true)
     local playerSectionKey
     local sectionsByKey = {}
     local sections = {}
@@ -3689,7 +3710,7 @@ GetRaidDisplaySections = function()
     for i = 1, GetNumGroupMembers() do
         local unit = "raid" .. i
         local name, _, subgroup, _, _, rosterClassFile, _, _, _, _, _, rosterRole = GetRaidRosterInfo(i)
-        if name and _state.IsRaidSubgroupAllowed(subgroup, layout)
+        if not IsSecretValue(name) and name and _state.IsRaidSubgroupAllowed(subgroup, layout)
             and not Helpers.NameListContains(hiddenSet, name) then
             seenRosterNames[name] = true
 
@@ -3702,24 +3723,11 @@ GetRaidDisplaySections = function()
                 if IsSecretValue(unitClassFile) then unitClassFile = nil end
                 classFile = unitClassFile
             end
-            classFile = classFile or "UNKNOWN"
+            classFile = Order.Class(classFile)
 
             local role = _state.GetStableRaidRosterRole(name, unit, rosterRole, unitMatchesRoster, now)
             local sortName, sortRealm = _state.GetRaidSortNameParts(name)
-            local sectionKey, sectionOrder
-
-            if groupBy == "NONE" then
-                sectionKey, sectionOrder = "ALL", 1
-            elseif groupBy == "ROLE" then
-                sectionKey = role
-                sectionOrder = RAID_SECTION_ROLE_PRIORITY[role] or 99
-            elseif groupBy == "CLASS" then
-                sectionKey = classFile or "UNKNOWN"
-                sectionOrder = RAID_SECTION_CLASS_PRIORITY[sectionKey] or 99
-            else
-                sectionKey = tostring(subgroup or 0)
-                sectionOrder = subgroup or 99
-            end
+            local sectionKey, sectionOrder = Order.Section(plan, role, classFile, subgroup)
 
             local section = sectionsByKey[sectionKey]
             if not section then
@@ -3759,7 +3767,7 @@ GetRaidDisplaySections = function()
 
     for _, section in ipairs(sections) do
         table_sort(section.members, function(a, b)
-            return CompareRaidSectionMembers(a, b, sortMethod, sortByRole, raidSelfFirst)
+            return Order.Less(plan, a, b, raidSelfFirst)
         end)
 
         local names = {}
@@ -4062,6 +4070,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         _state.RefreshHeaderRoster(QUI_GF.spotlightHeader)
     end
 
+    _state.ApplyMemberOrder()
     _pending.initSafe = false
 
     if skipDeferredRefresh then return end
