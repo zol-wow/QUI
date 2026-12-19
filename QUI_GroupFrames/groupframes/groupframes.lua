@@ -94,6 +94,8 @@ local _state = {
         "UNIT_NAME_UPDATE",
         "UNIT_LEVEL",
         "UNIT_CONNECTION",
+        "PLAYER_FLAGS_CHANGED",
+        "UNIT_CLASSIFICATION_CHANGED",
     },
     defaultColors = ns.QUI_GroupFrameChrome.DEFAULT_COLORS,
     backdropReapplyInterval = 0.5,
@@ -165,7 +167,9 @@ end
 
 function QUI_GF.SetFrameUnit(frame, unit)
     if not frame then return end
-    GetFrameState(frame).groupUnit = unit
+    local state = GetFrameState(frame)
+    if QUI_GF.Status and state.groupUnit ~= unit then QUI_GF.Status.Clear(frame) end
+    state.groupUnit = unit
 end
 
 local RAID_SECTION_ROLE_ORDER = { "TANK", "HEALER", "DAMAGER", "NONE" }
@@ -2128,6 +2132,7 @@ local function UpdateFrame(frame)
     UpdateTargetMarker(frame)
     UpdateLeaderIcon(frame)
     UpdatePhaseIcon(frame)
+    if QUI_GF.Status then QUI_GF.Status.Update(frame) end
     UpdateConnection(frame)
     UpdateTargetHighlight(frame)
     UpdateDispelOverlay(frame)
@@ -2177,6 +2182,7 @@ local function DecorateGroupFrame(frame)
 
         frame:HookScript("OnAttributeChanged", function(self, key, value)
             if key ~= "unit" then return end
+            if IsSecretValue(value) then value = nil end
             local oldUnit = QUI_GF.GetFrameUnit(self)
             if not oldUnit and not value then return end
 
@@ -2211,8 +2217,12 @@ local function DecorateGroupFrame(frame)
                 _state.unitGuidCache[self] = newGuid
             end
 
-            if oldGuid and newGuid and oldGuid == newGuid then return end
+            if oldGuid and newGuid and oldGuid == newGuid then
+                if QUI_GF.Status then QUI_GF.Status.Update(self) end
+                return
+            end
 
+            if oldUnit == value and QUI_GF.Status then QUI_GF.Status.Clear(self) end
             self._quiRosterAuraDirty = true
             UpdateFrame(self)
         end)
@@ -4650,6 +4660,7 @@ local function OnEvent(self, event, arg1, ...)
     end
 
     if type(arg1) == "string" then
+        if issecretvalue and issecretvalue(arg1) then return end
         local frames = QUI_GF.unitFrameMap[arg1] -- @secret-safe: READY_CHECK terminated above; arg1 is a plain unit token here
 
         if not frames then
@@ -4742,11 +4753,16 @@ local function OnEvent(self, event, arg1, ...)
         elseif event == "UNIT_THREAT_SITUATION_UPDATE" then
             for i = 1, nFrames do UpdateThreat(frames[i]) end
 
+        elseif event == "PLAYER_FLAGS_CHANGED" or event == "UNIT_CLASSIFICATION_CHANGED" then
+            for i = 1, nFrames do QUI_GF.Status.Update(frames[i], event) end
+
         elseif event == "UNIT_CONNECTION" or event == "UNIT_FLAGS" then
             local GFA = ns.QUI_GroupFrameAuras
+            local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
             for i = 1, nFrames do
                 local frame = frames[i]
                 UpdateConnection(frame)
+                if status then status.Update(frame, event) end
                 UpdateHealth(frame)
                 UpdatePower(frame)
                 if event == "UNIT_CONNECTION" and GFA and GFA.UpdateStripContainers then
@@ -4778,8 +4794,12 @@ local function OnEvent(self, event, arg1, ...)
     if not _state.cachedModuleEnabled then return end
 
     if event == "GROUP_ROSTER_UPDATE" then
+        if QUI_GF.Status then QUI_GF.Status.ClearPings() end
         _state.lastGroupRosterUpdateTime = GetTime()
         gruCoalesceFrame:Show()
+
+    elseif event == "PLAYER_ROLES_ASSIGNED" or event == "RAID_ROSTER_UPDATE" then
+        QUI_GF.Status.UpdateAssignments()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         local prevList = QUI_GF._targetHighlightFrames
@@ -4864,6 +4884,7 @@ local function OnEvent(self, event, arg1, ...)
         end
 
     elseif event == "PLAYER_REGEN_DISABLED" then
+        if QUI_GF.Status then QUI_GF.Status.UpdatePlayer() end
         _state.EnsureCombatVisibleRoots()
         wipe(_range.cache)
         wipe(_range.cacheTime)
@@ -4891,6 +4912,7 @@ local function OnEvent(self, event, arg1, ...)
                     UpdatePhaseIcon(frame)
                     UpdateResurrection(frame)
                     UpdateReadyCheck(frame)
+                    if QUI_GF.Status then QUI_GF.Status.Update(frame) end
                 end
             end
         end
@@ -4927,6 +4949,7 @@ local function OnEvent(self, event, arg1, ...)
             UpdateAnchorFrames()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if QUI_GF.Status then QUI_GF.Status.ClearPings() end
         C_Timer.After(0.5, function()
             -- ADDON_LOADED may precede player/roster data on a cold login.
             -- Keep this pending if visibility updates must wait for combat.
@@ -5105,7 +5128,23 @@ else
 end
 end
 
+function _state.ConfigureStatusEvents()
+    if not QUI_GF.Status then return end
+    local party, raid = GetIndicatorSettings(false), GetIndicatorSettings(true)
+    QUI_GF.Status.Configure(party, raid)
+    _state.SetUnitEventActive("PLAYER_FLAGS_CHANGED", (party and party.showAFK) or (raid and raid.showAFK))
+    _state.SetUnitEventActive("UNIT_CLASSIFICATION_CHANGED", (party and party.showPvPObjective) or (raid and raid.showPvPObjective))
+    if (party and (party.showMainTank or party.showMainAssist)) or (raid and (raid.showMainTank or raid.showMainAssist)) then
+        eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
+        eventFrame:RegisterEvent("RAID_ROSTER_UPDATE")
+    else
+        eventFrame:UnregisterEvent("PLAYER_ROLES_ASSIGNED")
+        eventFrame:UnregisterEvent("RAID_ROSTER_UPDATE")
+    end
+end
+
 local function RegisterEvents()
+    _state.ConfigureStatusEvents()
     eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
     eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
@@ -5136,6 +5175,7 @@ local function RegisterEvents()
 end
 
 local function UnregisterEvents()
+    if QUI_GF.Status then QUI_GF.Status.Disable() end
     eventFrame:UnregisterAllEvents()
     _state.unitEventRegistrationEnabled = false
     _state.UnregisterAllUnitEventFrames()
@@ -5336,6 +5376,7 @@ function QUI_GF:RefreshSettings()
     UpdateFrameScaling(true)
     UpdateHeaderSizes()
     UpdateSelectiveEvents()
+    _state.ConfigureStatusEvents()
 
     if not InCombatLockdown() then
         self:RefreshAllFrames()

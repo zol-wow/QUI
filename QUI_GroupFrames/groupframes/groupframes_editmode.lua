@@ -667,6 +667,9 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
             pi:SetTexture("Interface\\TargetingFrame\\UI-PhasingIcon")
         end
 
+        ns.QUI_GroupFrameChrome.PreviewStatusIcons(frame, indSettings, index, RecycledTexture,
+            textFrame, borderSize + powerHeight + separatorHeight)
+
         if prev.threatBorder and indSettings.showThreatBorder ~= false then
             local threatOverlay = RecycledFrame(frame, "BackdropTemplate")
             threatOverlay:SetAllPoints()

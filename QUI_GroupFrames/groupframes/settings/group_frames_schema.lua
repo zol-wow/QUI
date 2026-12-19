@@ -2570,7 +2570,7 @@ local function RenderIndicatorsSection(sectionHost, ctx)
     UpdateRoleRows()
     builder.CloseCard(roleCard)
 
-    local function AddIndicatorCard(title, showKey, sizeKey, anchorKey, offXKey, offYKey)
+    local function AddIndicatorCard(title, showKey, sizeKey, anchorKey, offXKey, offYKey, description)
         builder.Spacer(6)
         builder.Header(title)
 
@@ -2587,7 +2587,7 @@ local function RenderIndicatorsSection(sectionHost, ctx)
             refresh()
             UpdateRows()
         end, {
-            description = string.format(ns.L["Show the %1$s indicator on this unit frame."], title),
+            description = description or string.format(ns.L["Show the %1$s indicator on this unit frame."], title),
         })
         local sizeSlider = gui:CreateFormSlider(card.frame, nil, 6, 32, 1, sizeKey, indicators, refresh, { deferOnDrag = true }, {
             description = string.format(ns.L["Pixel size of the %1$s indicator."], title),
@@ -2628,6 +2628,15 @@ local function RenderIndicatorsSection(sectionHost, ctx)
     AddIndicatorCard(ns.L["Leader Icon"], "showLeaderIcon", "leaderSize", "leaderAnchor", "leaderOffsetX", "leaderOffsetY")
     AddIndicatorCard(ns.L["Raid Target Marker"], "showTargetMarker", "targetMarkerSize", "targetMarkerAnchor", "targetMarkerOffsetX", "targetMarkerOffsetY")
     AddIndicatorCard(ns.L["Phase Icon"], "showPhaseIcon", "phaseSize", "phaseAnchor", "phaseOffsetX", "phaseOffsetY")
+    AddIndicatorCard(ns.L["AFK"], "showAFK", "afkSize", "afkAnchor", "afkOffsetX", "afkOffsetY")
+    AddIndicatorCard(ns.L["Main Tank"], "showMainTank", "mainTankSize", "mainTankAnchor", "mainTankOffsetX", "mainTankOffsetY",
+        ns.L["Show the raid leader's main tank assignment independently of the tank role."])
+    AddIndicatorCard(ns.L["Main Assist"], "showMainAssist", "mainAssistSize", "mainAssistAnchor", "mainAssistOffsetX", "mainAssistOffsetY")
+    AddIndicatorCard(ns.L["In Combat"], "showCombat", "combatSize", "combatAnchor", "combatOffsetX", "combatOffsetY")
+    AddIndicatorCard(ns.L["PvP Objective Carrier"], "showPvPObjective", "pvpObjectiveSize", "pvpObjectiveAnchor", "pvpObjectiveOffsetX", "pvpObjectiveOffsetY",
+        ns.L["Show the flag, cart or orb carried by this member when the client reports it."])
+    AddIndicatorCard(ns.L["Incoming Ping"], "showPing", "pingSize", "pingAnchor", "pingOffsetX", "pingOffsetY",
+        ns.L["Mirror pings on the targeted member when the built-in compact frames expose them. Requires Show Pings on Raid Frames."])
 
     return builder.Height()
 end

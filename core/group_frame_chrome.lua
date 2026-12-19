@@ -278,6 +278,99 @@ local INDICATOR_ANCHORS = {
       defAnchor = "BOTTOMLEFT", defX = 2,  defY = 2 },
 }
 
+-- The same descriptors drive layout, the two preview surfaces and live cleanup.
+local function StatusIcon(prefix, show, size, anchor, x, y, sample, atlas, texture)
+    return {
+        key = prefix .. "Icon", show = show, size = prefix .. "Size", defSize = size,
+        anchor = prefix .. "Anchor", x = prefix .. "OffsetX", y = prefix .. "OffsetY",
+        defAnchor = anchor, defX = x, defY = y, sample = sample, atlas = atlas, texture = texture,
+    }
+end
+
+local STATUS_ICONS = {
+    StatusIcon("afk", "showAFK", 14, "BOTTOM", 0, 2, 4, nil, "Interface\\FriendsFrame\\StatusIcon-Away"),
+    StatusIcon("mainTank", "showMainTank", 12, "TOPLEFT", 16, -2, 1, "RaidFrame-Icon-MainTank"),
+    StatusIcon("mainAssist", "showMainAssist", 12, "TOPLEFT", 16, -2, 3, "RaidFrame-Icon-MainAssist"),
+    StatusIcon("combat", "showCombat", 14, "BOTTOMRIGHT", -2, 2, 1, "UI-HUD-UnitFrame-Player-CombatIcon"),
+    StatusIcon("pvpObjective", "showPvPObjective", 16, "TOPRIGHT", -18, -2, 5),
+    StatusIcon("ping", "showPing", 18, "CENTER", -18, 0, 2),
+}
+Chrome.STATUS_ICONS = STATUS_ICONS
+for _, spec in ipairs(STATUS_ICONS) do
+    INDICATOR_ANCHORS[#INDICATOR_ANCHORS + 1] = spec
+end
+
+local function AnchorIndicator(frame, tex, spec, ind, bottomPad)
+    local anchor = ind[spec.anchor] or spec.defAnchor
+    local offX = ind[spec.x] or spec.defX
+    local offY = ind[spec.y] or spec.defY
+    if anchor:find("BOTTOM") then offY = offY + bottomPad end
+    tex:ClearAllPoints()
+    tex:SetPoint(anchor, frame, anchor, offX, offY)
+end
+
+local function SizeStatusIcon(tex, spec, ind)
+    local size = ind[spec.size] or spec.defSize
+    tex:SetSize(size, size)
+    if spec.texture then tex:SetTexture(spec.texture) end
+    if spec.atlas then tex:SetAtlas(spec.atlas) end
+end
+
+function Chrome.PrepareStatusIcons(frame, ind)
+    for _, spec in ipairs(STATUS_ICONS) do
+        local tex = frame[spec.key]
+        if ind[spec.show] then
+            if not tex then
+                if frame._quiDecorated and InCombatLockdown() then
+                    frame._quiStatusPending = true
+                    return
+                end
+                tex = frame._textFrame:CreateTexture(nil, "OVERLAY")
+                frame[spec.key] = tex
+            end
+            SizeStatusIcon(tex, spec, ind)
+            if frame._quiStatusPending then
+                AnchorIndicator(frame, tex, spec, ind, frame._bottomPad or 0)
+            end
+        end
+        if tex then tex:Hide() end
+    end
+    frame._quiStatusPending = nil
+end
+
+local function PreviewPing(tex)
+    local ping = _G.C_Ping
+    local assist = Enum and Enum.PingSubjectType and Enum.PingSubjectType.Assist
+    if assist and ping and ping.GetTextureKitForType then
+        local ok, kit = ns.SafeCall("compat", ping.GetTextureKitForType, assist)
+        if ok and not (issecretvalue and issecretvalue(kit)) and type(kit) == "string" then
+            if ns.SafeCallMethod("best-effort-style", tex, "SetAtlas", "Ping_Frame_" .. kit) then return end
+        end
+    end
+    tex:SetTexture("Interface\\Minimap\\UI-Minimap-Ping-Center")
+end
+
+function Chrome.PreviewStatusIcons(frame, ind, index, recycle, parent, bottomPad)
+    for _, spec in ipairs(STATUS_ICONS) do
+        if spec.sample == index and ind[spec.show] then
+            local tex = frame[spec.key]
+            if recycle then
+                tex = recycle(parent, "OVERLAY")
+                SizeStatusIcon(tex, spec, ind)
+                AnchorIndicator(frame, tex, spec, ind, bottomPad)
+            end
+            if tex then
+                if spec.key == "pvpObjectiveIcon" then
+                    tex:SetAtlas("nameplates-icon-flag-neutral")
+                elseif spec.key == "pingIcon" then
+                    PreviewPing(tex)
+                end
+                tex:Show()
+            end
+        end
+    end
+end
+
 local function AnchorText(frame, region, anchorName, offX, offY, bottomPad)
     if not region or not region.ClearAllPoints or not region.SetPoint then return end
     local a = GetTextAnchorInfo(anchorName)
@@ -332,12 +425,7 @@ local function AnchorBottomPadded(frame, vdb, bottomPad)
     for _, spec in ipairs(INDICATOR_ANCHORS) do
         local tex = frame[spec.key]
         if tex and tex.ClearAllPoints and tex.SetPoint then
-            local anchor = indDB[spec.anchor] or spec.defAnchor
-            local offX = indDB[spec.x] or spec.defX
-            local offY = indDB[spec.y] or spec.defY
-            if anchor:find("BOTTOM") then offY = offY + bottomPad end
-            tex:ClearAllPoints()
-            tex:SetPoint(anchor, frame, anchor, offX, offY)
+            AnchorIndicator(frame, tex, spec, indDB, bottomPad)
         end
     end
 end
@@ -949,6 +1037,7 @@ function Chrome.Apply(frame, vdb, state)
         phaseIcon:SetTexture("Interface\\TargetingFrame\\UI-PhasingIcon")
         phaseIcon:Hide()
         frame.phaseIcon = phaseIcon
+        Chrome.PrepareStatusIcons(frame, indDB)
 
         indDB = vdb.indicators or {}
         local threatBorderPx = px * (indDB.threatBorderSize or 3)

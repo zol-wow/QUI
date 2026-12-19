@@ -108,6 +108,12 @@ function Driver._ChipEnabledInConfig(vdb, chipKey)
         for _, k in ipairs(INDICATOR_TOGGLE_KEYS) do
             if ind[k] then return true end
         end
+        local chrome = ns.QUI_GroupFrameChrome
+        if chrome and chrome.STATUS_ICONS then
+            for _, spec in ipairs(chrome.STATUS_ICONS) do
+                if ind[spec.show] then return true end
+            end
+        end
         return false
     elseif chipKey == "targetedSpells" then
         return (vdb.targetedSpells ~= nil) and (vdb.targetedSpells.enabled ~= false)
@@ -895,6 +901,9 @@ local function ApplyFrameSettings(f, member, vdb, gfdb, contextMode)
     ApplyPortraitTint(f)
     ApplyRoleIcon(f, member, vdb.indicators or {}, F.indicators ~= false)
     ApplyIndicators(f, vdb.indicators or {}, F.indicators ~= false, member._sampleIndicators)
+    if F.indicators ~= false and member._sampleStatus and vdb.indicators then
+        Chrome.PreviewStatusIcons(f, vdb.indicators, member._sampleStatus)
+    end
     ApplyThreat(f, vdb.indicators or {}, member._sampleThreat == true and F.threat ~= false)
     ApplyTargetHighlight(f, vdb.healer,
         member._sampleTarget == true and F.targetHighlight ~= false)
@@ -1105,6 +1114,7 @@ local function AssignSampleFlags(roster, count, vdb, layout)
     if count >= 4 then roster[4]._sampleTargetedSpells = 2 end
     for i = 1, math.min(count, #INDICATOR_DEMO) do
         roster[i]._sampleIndicators = INDICATOR_DEMO[i]
+        roster[i]._sampleStatus = i
     end
 end
 Driver._AssignSampleFlags = AssignSampleFlags

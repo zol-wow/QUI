@@ -3055,6 +3055,12 @@ local defaults = {
                     showTargetMarker = true, targetMarkerSize = 14, targetMarkerAnchor = "TOPRIGHT", targetMarkerOffsetX = -2, targetMarkerOffsetY = -2,
                     showThreatBorder = true, threatBorderSize = 3, threatColor = { 1, 0, 0, 0.8 }, threatFillOpacity = 0.15,
                     showPhaseIcon = true, phaseSize = 16, phaseAnchor = "BOTTOMLEFT", phaseOffsetX = 2, phaseOffsetY = 2,
+                    showAFK = false, afkSize = 14, afkAnchor = "BOTTOM", afkOffsetX = 0, afkOffsetY = 2,
+                    showMainTank = false, mainTankSize = 12, mainTankAnchor = "TOPLEFT", mainTankOffsetX = 16, mainTankOffsetY = -2,
+                    showMainAssist = false, mainAssistSize = 12, mainAssistAnchor = "TOPLEFT", mainAssistOffsetX = 16, mainAssistOffsetY = -2,
+                    showCombat = false, combatSize = 14, combatAnchor = "BOTTOMRIGHT", combatOffsetX = -2, combatOffsetY = 2,
+                    showPvPObjective = false, pvpObjectiveSize = 16, pvpObjectiveAnchor = "TOPRIGHT", pvpObjectiveOffsetX = -18, pvpObjectiveOffsetY = -2,
+                    showPing = false, pingSize = 18, pingAnchor = "CENTER", pingOffsetX = -18, pingOffsetY = 0,
                 },
                 healer = {
                     dispelOverlay = {
@@ -3220,6 +3226,12 @@ local defaults = {
                     showTargetMarker = true, targetMarkerSize = 14, targetMarkerAnchor = "TOPRIGHT", targetMarkerOffsetX = -2, targetMarkerOffsetY = -2,
                     showThreatBorder = true, threatBorderSize = 3, threatColor = { 1, 0, 0, 0.8 }, threatFillOpacity = 0.15,
                     showPhaseIcon = true, phaseSize = 16, phaseAnchor = "BOTTOMLEFT", phaseOffsetX = 2, phaseOffsetY = 2,
+                    showAFK = false, afkSize = 14, afkAnchor = "BOTTOM", afkOffsetX = 0, afkOffsetY = 2,
+                    showMainTank = false, mainTankSize = 12, mainTankAnchor = "TOPLEFT", mainTankOffsetX = 16, mainTankOffsetY = -2,
+                    showMainAssist = false, mainAssistSize = 12, mainAssistAnchor = "TOPLEFT", mainAssistOffsetX = 16, mainAssistOffsetY = -2,
+                    showCombat = false, combatSize = 14, combatAnchor = "BOTTOMRIGHT", combatOffsetX = -2, combatOffsetY = 2,
+                    showPvPObjective = false, pvpObjectiveSize = 16, pvpObjectiveAnchor = "TOPRIGHT", pvpObjectiveOffsetX = -18, pvpObjectiveOffsetY = -2,
+                    showPing = false, pingSize = 18, pingAnchor = "CENTER", pingOffsetX = -18, pingOffsetY = 0,
                 },
                 healer = {
                     dispelOverlay = {
