@@ -758,7 +758,8 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
     }
     local function BuildList(title, key, priorities, labels)
         builder.Spacer(8)
-        builder.Header(title)
+        -- Conditional lists share the permanent Member Order navigation link.
+        builder.Description(title)
         RenderEmbeddedEditorSection(sectionHost, builder, function(host)
             local items = { unpack(priorities.tokens) }
             local _, height = ns.QUI_ReorderList.Build(host, 0, {
