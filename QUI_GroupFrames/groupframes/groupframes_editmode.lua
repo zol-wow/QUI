@@ -377,7 +377,14 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     else w, h = dims and dims.largeRaidWidth or 140, dims and dims.largeRaidHeight or 24
     end
 
+    local prev = PREVIEW_INDICATORS[((index - 1) % #PREVIEW_INDICATORS) + 1]
     local frame = AcquireTestShell(parent)
+    local dispel = vdb.healer and vdb.healer.dispelOverlay
+    local dispellable = prev.dispelOverlay and (not dispel or dispel.scope ~= "ALL_TYPED")
+    if prev.dispelOverlay and vdb.health and vdb.health.fadeHealthy and healthPct > 0 then
+        healthPct = 100
+    end
+    frame:SetAlpha(ns.QUI_GroupFrameChrome.PreviewHealthAlpha(vdb.health, healthPct, dispellable))
     RecycleStart(frame)
     frame:SetSize(w, h)
 
@@ -609,7 +616,6 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
         end
     end
 
-    local prev = PREVIEW_INDICATORS[((index - 1) % #PREVIEW_INDICATORS) + 1]
     local baseLevel = frame:GetFrameLevel()
 
     if prev and indSettings then

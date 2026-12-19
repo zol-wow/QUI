@@ -1496,6 +1496,45 @@ local function RenderHealthSection(sectionHost, ctx)
     builder.CloseCard(barCard)
 
     builder.Spacer(6)
+    builder.Header(ns.L["Health Fading"])
+    builder.Description(ns.L["Fade healthy group frames. Injured units return to normal opacity. Range, death and offline fades take priority."])
+    local fadeCard = builder.Card()
+    local thresholdRow, healthyRow, dispelRow
+    local function UpdateFadeRows()
+        local alpha = health.fadeHealthy and 1 or 0.4
+        thresholdRow:SetAlpha(alpha)
+        healthyRow:SetAlpha(alpha)
+        dispelRow:SetAlpha(alpha)
+    end
+    local fadeToggle = gui:CreateFormCheckbox(fadeCard.frame, nil, "fadeHealthy", health, function()
+        UpdateFadeRows()
+        refresh()
+    end, {
+        description = ns.L["Dim the entire frame at or above the health threshold."],
+    })
+    local revealToggle = gui:CreateFormCheckbox(fadeCard.frame, nil, "revealDispellable", health, refresh, {
+        description = ns.L["Restore normal opacity when you can dispel a debuff. When aura information is restricted, the health fill lights up in the dispel color instead."],
+    })
+    local threshold = gui:CreateFormSlider(fadeCard.frame, nil, 1, 100, 1, "fadeThreshold", health, refresh, {
+        deferOnDrag = true,
+    }, {
+        description = ns.L["Set to 100 to fade only units at full health."],
+    })
+    local healthyAlpha = gui:CreateFormSlider(fadeCard.frame, nil, 0.1, 1, 0.05, "healthyAlpha", health, refresh, {
+        precision = 2,
+        deferOnDrag = true,
+    }, {
+        description = ns.L["Opacity of a healthy unit in range."],
+    })
+    dispelRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Reveal Dispellable Debuffs"], revealToggle)
+    fadeCard.AddRow(optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Fade Healthy Units"], fadeToggle), dispelRow)
+    thresholdRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Health Threshold (%)"], threshold)
+    healthyRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Healthy Opacity"], healthyAlpha)
+    fadeCard.AddRow(thresholdRow, healthyRow)
+    UpdateFadeRows()
+    builder.CloseCard(fadeCard)
+
+    builder.Spacer(6)
     builder.Header(ns.L["Health Text"])
     local textCard = builder.Card()
     local healthDisplayRow, healthFontRow, healthAnchorRow, healthJustifyRow, healthXRow, healthYRow, healthColorRow

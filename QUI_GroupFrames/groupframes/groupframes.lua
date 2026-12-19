@@ -657,6 +657,7 @@ local function InvalidateCache()
     Chrome.InvalidateAssetCache()
     _state.cachedVDB_party = nil
     _state.cachedVDB_raid = nil
+    _state.partyFade, _state.raidFade = nil, nil
     InvalidateDispelColors()
 end
 
@@ -879,6 +880,7 @@ local function UpdateHealth(frame)
     local Feeder = ns.QUI_GFDispelFeeder
 
     if not UnitExists(unit) then
+        _state.ResetAlpha(frame, true)
         if frame.healthBar then frame.healthBar:SetValue(0) end
         local Render = ns.QUI_GroupFrameAuraRender
         if Render and Render.SyncHealthBarTint then
@@ -899,8 +901,8 @@ local function UpdateHealth(frame)
         Feeder.SetLifeGate(frame, not isDeadOrGhost)
     end
 
+    local healthPct = 0
     if frame.healthBar then
-        local healthPct = 0
         if isDeadOrGhost then
             frame.healthBar:SetValue(0)
         else
@@ -942,29 +944,25 @@ local function UpdateHealth(frame)
 
         if statusKey ~= frame._lastStatusKey then
             frame._lastStatusKey = statusKey
-            local state = GetFrameState(frame)
             if statusKey == 1 then
                 frame.statusText:SetText(ns.L["OFFLINE"])
                 frame.statusText:SetTextColor(COLORS.OFFLINE[1], COLORS.OFFLINE[2], COLORS.OFFLINE[3])
                 frame.statusText:Show()
-                state.lifeFaded = true
             elseif statusKey == 2 or statusKey == 3 then
                 frame.statusText:SetText(statusKey == 3 and ns.L["GHOST"] or ns.L["DEAD"])
                 frame.statusText:SetTextColor(COLORS.DEAD[1], COLORS.DEAD[2], COLORS.DEAD[3])
                 frame.statusText:Show()
-                state.lifeFaded = true
-                frame:SetAlpha(0.65)
             else
                 frame.statusText:Hide()
-                if state.lifeFaded then
-                    _state.ReleaseLifeFade(frame, unit)
-                end
             end
         end
     end
 
     local isRaid = frame._isRaid
     local healthSettings = GetHealthSettings(isRaid)
+    if frame.statusText or (healthSettings and healthSettings.fadeHealthy) then
+        _state.UpdateFrameAlpha(frame, unit, healthSettings, isConnected, isDeadOrGhost)
+    end
     if frame.healthText and healthSettings and healthSettings.showHealthText ~= false then
         if not isConnected then
             frame.healthText:SetText("")
@@ -974,10 +972,13 @@ local function UpdateHealth(frame)
             local style = healthSettings.healthDisplayStyle or "percent"
             local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
             local pctFmt = healthSettings.hideHealthPercentSymbol and "%.0f" or "%.0f%%"
+            -- Reuse the bar's opaque percentage for its label.
+            if not frame.healthBar and style ~= "absolute" and style ~= "deficit" then
+                healthPct = GetHealthPct(unit)
+            end
             local ok
             if style == "percent" then
-                local pct = GetHealthPct(unit)
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, pct)
+                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
             elseif style == "absolute" then
                 local hp = UnitHealth(unit, true)
                 if abbr then
@@ -987,12 +988,11 @@ local function UpdateHealth(frame)
                 end
             elseif style == "both" then
                 local hp = UnitHealth(unit, true)
-                local pct = GetHealthPct(unit)
                 local bothFmt = healthSettings.hideHealthPercentSymbol and "%s | %.0f" or "%s | %.0f%%"
                 if abbr then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), pct)
+                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), healthPct)
                 else
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, pct)
+                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, healthPct)
                 end
             elseif style == "deficit" then
                 local miss = UnitHealthMissing(unit, true)
@@ -1008,8 +1008,7 @@ local function UpdateHealth(frame)
                     ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "-%s", miss)
                 end
             else
-                local pct = GetHealthPct(unit)
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, pct)
+                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
             end
             if not ok then
                 frame.healthText:SetText("")
@@ -1674,27 +1673,6 @@ local function UpdatePhaseIcon(frame)
     end
 end
 
-local function UpdateConnection(frame)
-    if not frame then return end
-    local unit = QUI_GF.GetFrameUnit(frame)
-    if not unit then return end
-
-    local isConnected, isDead = GetUnitLifeState(unit)
-    local state = GetFrameState(frame)
-
-    if not isConnected and UnitExists(unit) then
-        state.lifeFaded = true
-        frame:SetAlpha(0.5)
-    elseif isDead then
-        state.lifeFaded = true
-        frame:SetAlpha(0.65)
-    elseif state.lifeFaded then
-        _state.ReleaseLifeFade(frame, unit)
-    elseif state.outOfRange == nil then
-        frame:SetAlpha(1)
-    end
-end
-
 local function UpdateTargetHighlight(frame)
     if not frame or not frame.targetHighlight then return end
     local unit = QUI_GF.GetFrameUnit(frame)
@@ -2128,7 +2106,6 @@ local function UpdateFrame(frame)
     UpdateTargetMarker(frame)
     UpdateLeaderIcon(frame)
     UpdatePhaseIcon(frame)
-    UpdateConnection(frame)
     UpdateTargetHighlight(frame)
     UpdateDispelOverlay(frame)
     UpdatePortrait(frame)
@@ -2187,6 +2164,7 @@ local function DecorateGroupFrame(frame)
             end
 
             if not value then
+                _state.ResetAlpha(self)
                 _state.unitGuidCache[self] = nil
                 if self.summonIcon then self.summonIcon:Hide() end
                 local GFADisable = ns.QUI_GroupFrameAuras
@@ -2211,7 +2189,7 @@ local function DecorateGroupFrame(frame)
                 _state.unitGuidCache[self] = newGuid
             end
 
-            if oldGuid and newGuid and oldGuid == newGuid then return end
+            if oldUnit == value and oldGuid and newGuid and oldGuid == newGuid then return end
 
             self._quiRosterAuraDirty = true
             UpdateFrame(self)
@@ -4372,7 +4350,7 @@ local function CheckUnitRange(unit)
     if UnitCanAttack("player", unit) then
         if _range.hostileSpell then
             local inRangeH = C_Spell.IsSpellInRange(_range.hostileSpell, unit)
-            if inRangeH ~= nil then
+            if IsSecretValue(inRangeH) or inRangeH ~= nil then
                 return inRangeH
             end
         end
@@ -4381,6 +4359,7 @@ local function CheckUnitRange(unit)
 
     if _range.spell and not isDead then
         local result = C_Spell.IsSpellInRange(_range.spell, unit)
+        if IsSecretValue(result) then return result end
         if result == true then
             return true
         elseif result == false then
@@ -4395,7 +4374,7 @@ local function CheckUnitRange(unit)
 
     if isDead and _range.resSpell then
         local result = C_Spell.IsSpellInRange(_range.resSpell, unit)
-        if result ~= nil then return result end
+        if IsSecretValue(result) or result ~= nil then return result end
     end
 
     if not InCombatLockdown() then
@@ -4419,28 +4398,133 @@ end
 
 QUI_GF.CheckUnitRange = CheckUnitRange
 
--- Called when a frame leaves the dead/offline fade (rez, reconnect). The range
--- system only writes alpha on cached-answer transitions, so hand alpha back to
--- it explicitly: restore full alpha now, then forget the unit's cached answer
--- so the next tick re-applies the real range fade (<=1s) for every frame
--- showing this unit.
-function _state.ReleaseLifeFade(frame, unit)
-    local state = GetFrameState(frame)
-    state.lifeFaded = nil
-    state.outOfRange = nil
-    state.inRange = nil
-    if unit then
-        _range.cache[unit] = nil
-        _range.cacheTime[unit] = nil
+-- A step promotes at the exact threshold, including 100% for full-health only.
+-- Cache the curves per context. The results only travel to native alpha sinks.
+function _state.GetFadeCurves(isRaid, health)
+    local key = isRaid and "raidFade" or "partyFade"
+    local curves = _state[key]
+    if curves then return curves end
+    if not (C_CurveUtil and C_CurveUtil.CreateCurve and Enum and Enum.LuaCurveType) then return end
+    local threshold, alpha = Chrome.HealthFadeValues(health)
+    local function Step(low, high)
+        local curve = C_CurveUtil.CreateCurve()
+        curve:SetType(Enum.LuaCurveType.Step)
+        curve:AddPoint(0, low)
+        curve:AddPoint(threshold / 100, high)
+        return curve
     end
-    frame:SetAlpha(1)
+    curves = { frame = Step(1, alpha) }
+    if health.revealDispellable ~= false and alpha < 1 then
+        curves.reveal = Step(0, 1)
+    end
+    _state[key] = curves
+    return curves
 end
 
-local function ApplyRangeAlpha(frame, inRange, outAlpha)
+local function ApplyRangeAlpha(frame, inRange, outAlpha, alpha)
     if frame.SetAlphaFromBoolean then
-        frame:SetAlphaFromBoolean(inRange, 1, outAlpha)
+        frame:SetAlphaFromBoolean(inRange, alpha, outAlpha)
+    elseif not IsSecretValue(inRange) and not inRange then
+        frame:SetAlpha(outAlpha)
     else
-        frame:SetAlpha(inRange and 1 or outAlpha)
+        frame:SetAlpha(alpha)
+    end
+end
+
+-- Never derive presence from the feeder, whose slots are inaccessible under
+-- aura restrictions. Only cache the public answer, for the current binding.
+local function RefreshDispel(state, unit)
+    state.dispellable = nil
+    if not (state.fade and state.fade.reveal) then return end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
+    if C_Secrets and C_Secrets.ShouldUnitAuraIndexBeSecret
+        and C_Secrets.ShouldUnitAuraIndexBeSecret(unit, 1, "HARMFUL|RAID") then return end
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return end
+    local ok, aura = ns.SafeCall("secret-probe", C_UnitAuras.GetAuraDataByIndex, unit, 1, "HARMFUL|RAID")
+    if not ok or IsSecretValue(aura) then return end
+    state.dispellable = aura ~= nil
+end
+
+function _state.ApplyFrameAlpha(frame, state, unit)
+    local reveal = frame._quiHealthReveal
+    if state.lifeAlpha then
+        frame:SetAlpha(state.lifeAlpha)
+        if reveal then reveal:SetAlpha(0) end
+        return
+    end
+    local alpha, revealAlpha = 1, 0
+    local fade = state.fade
+    if fade and not state.dispellable then
+        -- Leave the unit visible if a native warning is needed but not yet bound.
+        local native = fade.reveal and state.dispellable == nil
+        if not native or reveal then
+            alpha = UnitHealthPercent(unit, true, fade.frame)
+            if native then revealAlpha = UnitHealthPercent(unit, true, fade.reveal) end
+        end
+    end
+    if state.rangeAlpha then
+        ApplyRangeAlpha(frame, state.inRange, state.rangeAlpha, alpha)
+        if reveal then ApplyRangeAlpha(reveal, state.inRange, 0, revealAlpha) end
+    else
+        frame:SetAlpha(alpha)
+        if reveal then reveal:SetAlpha(revealAlpha) end
+    end
+end
+
+function _state.UpdateFrameAlpha(frame, unit, health, connected, dead)
+    local state = GetFrameState(frame)
+    local lifeAlpha = not connected and 0.5 or dead and 0.65 or nil
+    local fade
+    if health and health.fadeHealthy == true and _state.cachedModuleEnabled then
+        fade = _state.GetFadeCurves(frame._isRaid, health)
+    end
+    local changed = state.alphaUnit ~= unit or state.fade ~= fade or state.lifeAlpha ~= lifeAlpha
+    if changed then
+        state.alphaUnit, state.fade, state.lifeAlpha = unit, fade, lifeAlpha
+        local range = GetRangeSettings(frame._isRaid)
+        state.rangeAlpha = range and range.enabled ~= false and (range.outOfRangeAlpha or 0.4) or nil
+        if state.rangeAlpha and not lifeAlpha then
+            _range.cache[unit], _range.cacheTime[unit] = nil, nil
+            state.inRange = CheckUnitRange(unit)
+        end
+        if not lifeAlpha then RefreshDispel(state, unit) end
+    end
+    if changed or (fade and not lifeAlpha) then
+        _state.ApplyFrameAlpha(frame, state, unit)
+    end
+end
+
+function QUI_GF.UpdateFadeDispel(frames)
+    if not (_state.partyFade or _state.raidFade) then return end
+    for i = 1, #frames do
+        local frame = frames[i]
+        local state = frameState[frame]
+        if state and state.fade and state.fade.reveal and not state.lifeAlpha and state.alphaUnit then
+            local prior = state.dispellable
+            RefreshDispel(state, state.alphaUnit)
+            if prior ~= state.dispellable then
+                _state.ApplyFrameAlpha(frame, state, state.alphaUnit)
+            end
+        end
+    end
+end
+
+function _state.RefreshFadeDispels()
+    if not _state.cachedModuleEnabled or not (_state.partyFade or _state.raidFade) then return end
+    for _, frames in pairs(QUI_GF.unitFrameMap) do
+        QUI_GF.UpdateFadeDispel(frames)
+    end
+end
+
+function _state.ResetAlpha(frame, keepBinding)
+    local state = frameState[frame]
+    if not state then return end
+    state.fade, state.dispellable, state.alphaUnit = nil, nil, nil
+    state.rangeAlpha, state.inRange, state.lifeAlpha = nil, nil, nil
+    frame:SetAlpha(1)
+    if frame._quiHealthReveal then
+        frame._quiHealthReveal:SetAlpha(0)
+        if not keepBinding then frame._quiHealthReveal:SetEnabled(false) end
     end
 end
 
@@ -4471,13 +4555,10 @@ local function DoRangeCheck()
                     if rangeSettings and rangeSettings.enabled ~= false then
                         local outAlpha = rangeSettings.outOfRangeAlpha or 0.4
                         local state = GetFrameState(frame)
-                        if rangeChanged or state.outOfRange == nil then
-                            state.outOfRange = true
+                        if rangeChanged or state.rangeAlpha == nil then
+                            state.rangeAlpha = outAlpha
                             state.inRange = inRange
-                            -- Dead/offline fade owns alpha until ReleaseLifeFade
-                            if not state.lifeFaded then
-                                ApplyRangeAlpha(frame, inRange, outAlpha)
-                            end
+                            if not state.lifeAlpha then _state.ApplyFrameAlpha(frame, state, unit) end
                         end
                     end
                 end
@@ -4746,7 +4827,6 @@ local function OnEvent(self, event, arg1, ...)
             local GFA = ns.QUI_GroupFrameAuras
             for i = 1, nFrames do
                 local frame = frames[i]
-                UpdateConnection(frame)
                 UpdateHealth(frame)
                 UpdatePower(frame)
                 if event == "UNIT_CONNECTION" and GFA and GFA.UpdateStripContainers then
@@ -4863,6 +4943,12 @@ local function OnEvent(self, event, arg1, ...)
             end
         end
 
+    elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        -- Activating restrictions take effect after event dispatch.
+        if _state.partyFade or _state.raidFade then
+            C_Timer.After(0, _state.RefreshFadeDispels)
+        end
+
     elseif event == "PLAYER_REGEN_DISABLED" then
         _state.EnsureCombatVisibleRoots()
         wipe(_range.cache)
@@ -4942,6 +5028,7 @@ local function OnEvent(self, event, arg1, ...)
 
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED" then
         ResolveRangeSpells()
+        _state.RefreshFadeDispels()
     end
 end
 
@@ -4966,12 +5053,9 @@ function _state.HandleRangeUpdate(unit)
             if rangeSettings and rangeSettings.enabled ~= false then
                 local outAlpha = rangeSettings.outOfRangeAlpha or 0.4
                 local state = GetFrameState(frame)
-                state.outOfRange = true
+                state.rangeAlpha = outAlpha
                 state.inRange = inRange
-                -- Dead/offline fade owns alpha until ReleaseLifeFade
-                if not state.lifeFaded then
-                    ApplyRangeAlpha(frame, inRange, outAlpha)
-                end
+                if not state.lifeAlpha then _state.ApplyFrameAlpha(frame, state, unit) end
             end
         end
     end
@@ -5107,6 +5191,7 @@ end
 
 local function RegisterEvents()
     eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+    eventFrame:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -5136,6 +5221,7 @@ local function RegisterEvents()
 end
 
 local function UnregisterEvents()
+    for frame in pairs(frameState) do _state.ResetAlpha(frame) end
     eventFrame:UnregisterAllEvents()
     _state.unitEventRegistrationEnabled = false
     _state.UnregisterAllUnitEventFrames()
@@ -5190,6 +5276,7 @@ function QUI_GF:RefreshAllFrames(_reason)
     local auraCacheAvailable = GFA and GFA.ScanUnitAuras and GFA.RenderFrame
 
     for unit, list in pairs(self.unitFrameMap) do
+        if rosterRefresh and self.UpdateFadeDispel then self.UpdateFadeDispel(list) end
         local auraScanned = false
         for i = 1, #list do
             local frame = list[i]
@@ -5239,7 +5326,29 @@ function QUI_GF:RefreshSettings()
         return
     end
 
-    if InCombatLockdown() and not _state.inInitSafeWindow then
+    if not _state.unitEventRegistrationEnabled then RegisterEvents() end
+
+    -- Repaint active bindings even if structural settings must wait for regen.
+    -- Otherwise invalidate the cached range answer for the normal refresh.
+    local deferred = InCombatLockdown() and not _state.inInitSafeWindow
+    for frame, state in pairs(frameState) do
+        local unit = state.groupUnit
+        state.alphaUnit = nil
+        if deferred and unit and UnitExists(unit) then
+            local health = GetHealthSettings(frame._isRaid)
+            local feeder = ns.QUI_GFDispelFeeder
+            if feeder then
+                ns.SafeCall("best-effort-style", feeder.SyncHealthReveal,
+                    frame, unit, health, GetHealerSettings(frame._isRaid))
+            end
+            _state.UpdateFrameAlpha(frame, unit, health, GetUnitLifeState(unit))
+        elseif state.fade or state.lifeAlpha or state.rangeAlpha then
+            _state.ResetAlpha(frame)
+        end
+    end
+    StartRangeCheck()
+
+    if deferred then
         _pending.refreshSettings = true
         return
     end
