@@ -3062,6 +3062,7 @@ local defaults = {
                         opacity = 0.8, fillOpacity = 0.18, borderSize = 3,
                         gradientStartOpacity = 1, gradientEndOpacity = 0,
                         showIcon = false, iconSize = 20, iconOpacity = 1,
+                        maxIcons = 1, iconSpacing = 2, iconGrowDirection = "LEFT",
                         iconAnchor = "TOPRIGHT", iconOffsetX = 0, iconOffsetY = 0,
                         colors = {
                             Magic   = { 0.2, 0.6, 1.0, 1 },
@@ -3227,6 +3228,7 @@ local defaults = {
                         opacity = 0.8, fillOpacity = 0.18, borderSize = 3,
                         gradientStartOpacity = 1, gradientEndOpacity = 0,
                         showIcon = false, iconSize = 20, iconOpacity = 1,
+                        maxIcons = 1, iconSpacing = 2, iconGrowDirection = "LEFT",
                         iconAnchor = "TOPRIGHT", iconOffsetX = 0, iconOffsetY = 0,
                         colors = {
                             Magic   = { 0.2, 0.6, 1.0, 1 },
