@@ -123,27 +123,82 @@ local function ModifiersToBindingPrefix(mods)
     return result
 end
 
+local isForever = ns.Client and ns.Client.isForever
 local RES_SPELLS = {
-    PRIEST      = 2006,
-    PALADIN     = 7328,
-    SHAMAN      = 2008,
-    DRUID       = 50769,
-    MONK        = 115178,
-    EVOKER      = 361227,
-    WARLOCK     = 20707,
-    DEATHKNIGHT = 61999,
+    PRIEST      = { normal = 2006,  mass = 212036 },
+    PALADIN     = { normal = 7328,  mass = 212056, combat = 391054 },
+    SHAMAN      = { normal = 2008,  mass = 212048 },
+    DRUID       = { normal = isForever and 437138 or 50769, mass = 212040, combat = 20484 },
+    MONK        = { normal = 115178, mass = 212051 },
+    EVOKER      = { normal = 361227, mass = 361178 },
+    WARLOCK     = { combat = 20707 },
+    DEATHKNIGHT = { combat = 61999 },
 }
+local HEALER_SPECS = {
+    [65] = true, [105] = true, [256] = true, [257] = true,
+    [264] = true, [270] = true, [1468] = true,
+}
+local RES_SPELL_IDS = {}
+for _, spells in pairs(RES_SPELLS) do
+    for _, id in pairs(spells) do RES_SPELL_IDS[id] = true end
+end
 
-local function GetResurrectionSpellName()
+local function KnownSpellName(id)
+    local isKnown = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsPlayerSpell or IsSpellKnown
+    if not id or not isKnown or not isKnown(id) then return nil end
+    local name = C_Spell.GetSpellName(id)
+    if type(name) == "string" and name ~= "" then return name end
+end
+
+-- Resolve once per binding refresh. The secure macro checks the mouseover and
+-- combat state at cast time, including when either changes during a hover.
+local function ResolveResurrection()
     local _, classToken = UnitClass("player")
     -- @secret-policy: collapse-only — no res spell resolved
-    if issecretvalue and issecretvalue(classToken) then classToken = nil end
-    local spellID = classToken and RES_SPELLS[classToken]
-    if spellID then
-        local name = C_Spell.GetSpellName(spellID)
-        return name
+    if issecretvalue and issecretvalue(classToken) then return nil end
+    local spells = RES_SPELLS[classToken]
+    if not spells then return nil end
+
+    local spec = not isForever and Helpers.GetCurrentSpecID and Helpers.GetCurrentSpecID()
+    local mass = HEALER_SPECS[spec] and KnownSpellName(spells.mass)
+    local normal = KnownSpellName(spells.normal)
+    local battle = KnownSpellName(spells.combat)
+    if not (normal or mass or battle) then return nil end
+
+    local clauses = ""
+    if battle then
+        local condition = (normal or mass) and "[@mouseover,help,dead,combat] " or "[@mouseover,help,dead] "
+        clauses = condition .. battle .. "; "
     end
-    return nil
+    if mass then
+        -- A friendly target/focus frame may be outside the player's group.
+        clauses = clauses .. "[@mouseover,help,dead,nocombat,party][@mouseover,help,dead,nocombat,raid] " .. mass .. "; "
+    end
+    if normal then clauses = clauses .. "[@mouseover,help,dead,nocombat] " .. normal .. "; " end
+    return { clauses = clauses, normal = normal, mass = mass, battle = battle }
+end
+
+local activeResClauses
+
+local function CanUseSmartRes(binding, spell, res)
+    if not res or binding.enemy or not C_Spell.IsSpellHelpful then return false end
+    -- Names also catch legacy bindings and higher ranks on Forever.
+    if spell == res.normal or spell == res.mass or spell == res.battle then return false end
+    local id = binding.spellID
+    if not id and C_Spell.GetSpellIDForSpellIdentifier then
+        id = C_Spell.GetSpellIDForSpellIdentifier(spell)
+    end
+    local override = id and C_Spell.GetOverrideSpell and C_Spell.GetOverrideSpell(id)
+    if RES_SPELL_IDS[id] or RES_SPELL_IDS[override] then return false end
+    return C_Spell.IsSpellHelpful(override or id or spell)
+end
+
+local function BuildSpellMacro(binding, spell, res)
+    if CanUseSmartRes(binding, spell, res) then
+        return "/cast " .. res.clauses .. "[@mouseover] " .. spell
+    end
+    if binding.friend or binding.enemy then return BuildPlainMouseoverCastMacro(spell) end
+    return BuildMouseoverCastMacro(spell)
 end
 
 local bindingHeader
@@ -229,8 +284,8 @@ local KeyboardContextUnresolved
 
 local function UpdateHeaderKeyAttributes()
     if ns.Client and ns.Client.restrictedExecutionUnavailable then return end
-    local header = GetBindingHeader()
     if InCombatLockdown() then return end
+    local header = GetBindingHeader()
 
     if #globalKeyBindings == 0 and #keyboardBindings == 0 and KeyboardContextUnresolved() then
         return
@@ -394,6 +449,20 @@ local function TeardownFrameRouting(frame)
     frame:SetAttribute("clickcast-proxyname", nil)
 end
 
+-- SecureButtons still look up modifier-prefixed attributes for virtual
+-- buttons dispatched by SetBindingClick, even when the name contains the mod.
+local function SetSpellAttributes(proxy, binding, button, prefix)
+    prefix = prefix or ModifiersToAttributePrefix(binding.modifiers)
+    if binding.friend or binding.enemy then
+        local remap = (binding.friend and "friend" or "enemy") .. button
+        local attr = binding.friend and "helpbutton" or "harmbutton"
+        RecordCastAttr(proxy, prefix .. ButtonAttrName(attr, button), remap)
+        button = remap
+    end
+    RecordCastAttr(proxy, prefix .. ButtonAttrName("type", button), "macro")
+    RecordCastAttr(proxy, prefix .. ButtonAttrName("macrotext", button), binding.macro)
+end
+
 local function SetFrameKeyAttributes(proxy, frame)
     if InCombatLockdown() then return end
     for _, binding in ipairs(keyboardBindings) do
@@ -401,30 +470,7 @@ local function SetFrameKeyAttributes(proxy, frame)
         local actionType = binding.actionType or "spell"
 
         if actionType == "spell" then
-            if binding.friend then
-                local remapped = "friend" .. vBtn
-                proxy:SetAttribute(ButtonAttrName("helpbutton", vBtn), remapped)
-                proxy:SetAttribute("type-" .. remapped, "macro")
-                proxy:SetAttribute("macrotext-" .. remapped, BuildPlainMouseoverCastMacro(binding.spell))
-                local remapSet = proxyRemapVBtns[proxy]
-                if not remapSet then remapSet = {}; proxyRemapVBtns[proxy] = remapSet end
-                remapSet[ButtonAttrName("helpbutton", vBtn)] = true
-                remapSet["type-" .. remapped] = true
-                remapSet["macrotext-" .. remapped] = true
-            elseif binding.enemy then
-                local remapped = "enemy" .. vBtn
-                proxy:SetAttribute(ButtonAttrName("harmbutton", vBtn), remapped)
-                proxy:SetAttribute("type-" .. remapped, "macro")
-                proxy:SetAttribute("macrotext-" .. remapped, BuildPlainMouseoverCastMacro(binding.spell))
-                local remapSet = proxyRemapVBtns[proxy]
-                if not remapSet then remapSet = {}; proxyRemapVBtns[proxy] = remapSet end
-                remapSet[ButtonAttrName("harmbutton", vBtn)] = true
-                remapSet["type-" .. remapped] = true
-                remapSet["macrotext-" .. remapped] = true
-            else
-                proxy:SetAttribute("type-" .. vBtn, "macro")
-                proxy:SetAttribute("macrotext-" .. vBtn, BuildMouseoverCastMacro(binding.spell))
-            end
+            SetSpellAttributes(proxy, binding, vBtn)
         elseif actionType == "macro" then
             if binding.friend then
                 local remapped = "friend" .. vBtn
@@ -552,6 +598,7 @@ local function ResolveBindings()
     wipe(activeBindings)
     wipe(keyboardBindings)
     wipe(globalKeyBindings)
+    activeResClauses = nil
 
     local db = GetDB()
     if not db or not db.clickCast or not db.clickCast.enabled then return end
@@ -559,56 +606,47 @@ local function ResolveBindings()
     local bindings = GetActiveBindingTable()
     if not bindings then return end
 
+    local res
+    if db.clickCast.smartRes and #bindings > 0 then
+        res = ResolveResurrection()
+        activeResClauses = res and res.clauses
+    end
+    local hoverKeysAvailable = not (ns.Client and ns.Client.restrictedExecutionUnavailable)
     for _, binding in ipairs(bindings) do
         local actionType = binding.actionType or "spell"
-        local hasAction
-        if actionType == "item" then
+        local spellName = binding.spell
+        local macro = binding.macro
+        local hasAction = true
+        if actionType == "spell" then
+            spellName = ResolveSpellName(binding)
+            hasAction = spellName and spellName ~= ""
+            if hasAction then macro = BuildSpellMacro(binding, spellName, res) end
+        elseif actionType == "item" then
             hasAction = binding.itemID or binding.item
-        else
-            hasAction = binding.spell or binding.macro or actionType ~= "spell"
         end
-        local spellName = (actionType == "spell") and ResolveSpellName(binding) or binding.spell
 
-        local hoverKeysAvailable = not (ns.Client and ns.Client.restrictedExecutionUnavailable)
-        if binding.key and hasAction and hoverKeysAvailable then
-            table_insert(globalKeyBindings, {
-                key = binding.key,
+        local scrollKey = SCROLL_WHEEL_KEYS[binding.button]
+        local destination
+        if binding.key and hoverKeysAvailable then
+            destination = globalKeyBindings
+        elseif scrollKey then
+            if hoverKeysAvailable then destination = keyboardBindings end
+        elseif binding.button then
+            destination = activeBindings
+        end
+        if destination and hasAction then
+            table_insert(destination, {
+                key = binding.key or scrollKey,
+                button = binding.button,
                 modifiers = binding.modifiers or "",
                 spell = spellName,
-                macro = binding.macro,
+                macro = macro,
                 item = binding.item,
                 itemID = binding.itemID,
                 actionType = actionType,
                 friend = binding.friend,
                 enemy = binding.enemy,
             })
-        elseif binding.button and hasAction then
-            local scrollKey = SCROLL_WHEEL_KEYS[binding.button]
-            if scrollKey and hoverKeysAvailable then
-                table_insert(keyboardBindings, {
-                    key = scrollKey,
-                    modifiers = binding.modifiers or "",
-                    spell = spellName,
-                    macro = binding.macro,
-                    item = binding.item,
-                    itemID = binding.itemID,
-                    actionType = actionType,
-                    friend = binding.friend,
-                    enemy = binding.enemy,
-                })
-            elseif not scrollKey then
-                table_insert(activeBindings, {
-                    button = binding.button,
-                    modifiers = binding.modifiers or "",
-                    spell = spellName,
-                    macro = binding.macro,
-                    item = binding.item,
-                    itemID = binding.itemID,
-                    actionType = actionType,
-                    friend = binding.friend,
-                    enemy = binding.enemy,
-                })
-            end
         end
     end
 end
@@ -625,9 +663,7 @@ end
 
 local function BuildKeyMacro(binding)
     local actionType = binding.actionType or "spell"
-    if actionType == "spell" then
-        return BuildMouseoverCastMacro(binding.spell)
-    elseif actionType == "macro" then
+    if actionType == "macro" then
         return binding.macro or ""
     elseif actionType == "target" then
         return "/target [@mouseover]"
@@ -682,26 +718,8 @@ local function ApplyKeyboardAttrsToProxy(proxy, frame)
             if actionType2 == "item" then
                 proxy:SetAttribute("type-" .. vBtn, "item")
                 proxy:SetAttribute("item-" .. vBtn, GetItemAttributeValue(b))
-            elseif actionType2 == "spell" and b.friend then
-                local remapped = "friend" .. vBtn
-                proxy:SetAttribute(ButtonAttrName("helpbutton", vBtn), remapped)
-                proxy:SetAttribute("type-" .. remapped, "macro")
-                proxy:SetAttribute("macrotext-" .. remapped, BuildPlainMouseoverCastMacro(b.spell))
-                local remapSet = proxyRemapVBtns[proxy]
-                if not remapSet then remapSet = {}; proxyRemapVBtns[proxy] = remapSet end
-                remapSet[ButtonAttrName("helpbutton", vBtn)] = true
-                remapSet["type-" .. remapped] = true
-                remapSet["macrotext-" .. remapped] = true
-            elseif actionType2 == "spell" and b.enemy then
-                local remapped = "enemy" .. vBtn
-                proxy:SetAttribute(ButtonAttrName("harmbutton", vBtn), remapped)
-                proxy:SetAttribute("type-" .. remapped, "macro")
-                proxy:SetAttribute("macrotext-" .. remapped, BuildPlainMouseoverCastMacro(b.spell))
-                local remapSet = proxyRemapVBtns[proxy]
-                if not remapSet then remapSet = {}; proxyRemapVBtns[proxy] = remapSet end
-                remapSet[ButtonAttrName("harmbutton", vBtn)] = true
-                remapSet["type-" .. remapped] = true
-                remapSet["macrotext-" .. remapped] = true
+            elseif actionType2 == "spell" then
+                SetSpellAttributes(proxy, b, vBtn)
             elseif actionType2 == "macro" and b.friend then
                 local remapped = "friend" .. vBtn
                 proxy:SetAttribute(ButtonAttrName("helpbutton", vBtn), remapped)
@@ -814,44 +832,7 @@ local function SetupFrameClickCast(frame)
         local actionType = binding.actionType or "spell"
 
         if actionType == "spell" then
-            if binding.friend then
-                local helpAttr = prefix .. "helpbutton" .. btnNum
-                local remapped = "friend" .. btnNum
-                local typeAttr = prefix .. "type-friend" .. btnNum
-                local textAttr = prefix .. "macrotext-friend" .. btnNum
-                RecordCastAttr(proxy, helpAttr, remapped)
-                local macro
-                if db.clickCast.smartRes and prefix == "" and btnNum == "1" then
-                    local resSpell = GetResurrectionSpellName()
-                    if resSpell then
-                        macro = "/cast [@mouseover,help,dead] " .. resSpell
-                            .. "; [@mouseover] " .. binding.spell
-                    end
-                end
-                RecordCastAttr(proxy, typeAttr, "macro")
-                RecordCastAttr(proxy, textAttr, macro or BuildPlainMouseoverCastMacro(binding.spell))
-            elseif binding.enemy then
-                local harmAttr = prefix .. "harmbutton" .. btnNum
-                local remapped = "enemy" .. btnNum
-                local typeAttr = prefix .. "type-enemy" .. btnNum
-                local textAttr = prefix .. "macrotext-enemy" .. btnNum
-                RecordCastAttr(proxy, harmAttr, remapped)
-                RecordCastAttr(proxy, typeAttr, "macro")
-                RecordCastAttr(proxy, textAttr, BuildPlainMouseoverCastMacro(binding.spell))
-            else
-                local macro
-                if db.clickCast.smartRes and prefix == "" and btnNum == "1" then
-                    local resSpell = GetResurrectionSpellName()
-                    if resSpell then
-                        macro = "/cast [@mouseover,help,dead] " .. resSpell
-                            .. "; [@mouseover,help,nodead] " .. binding.spell
-                            .. "; [@mouseover,harm,nodead] " .. binding.spell
-                            .. "; [@mouseover] " .. binding.spell
-                    end
-                end
-                RecordCastAttr(proxy, prefix .. "type" .. btnNum, "macro")
-                RecordCastAttr(proxy, prefix .. "macrotext" .. btnNum, macro or BuildMouseoverCastMacro(binding.spell))
-            end
+            SetSpellAttributes(proxy, binding, btnNum, prefix)
         elseif actionType == "macro" then
             if binding.friend then
                 local helpAttr = prefix .. "helpbutton" .. btnNum
@@ -1122,7 +1103,10 @@ function QUI_GFCC:RegisterUnitFrames()
 end
 
 function QUI_GFCC:RefreshBindings()
-    if InCombatLockdown() then return end
+    if InCombatLockdown() then
+        self.pendingRefresh = true
+        return
+    end
 
     local db = GetDB()
     local enabled = db and db.clickCast and db.clickCast.enabled
@@ -1415,6 +1399,7 @@ end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+eventFrame:RegisterEvent("SPELLS_CHANGED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("TRAIT_CONFIG_UPDATED")
@@ -1509,9 +1494,16 @@ eventFrame:SetScript("OnEvent", function(self, event)
         return
     end
 
-    if not isEnabled then return end
+    if not isEnabled and not (event == "PLAYER_REGEN_ENABLED" and QUI_GFCC.pendingRefresh) then return end
 
-    if event == "PLAYER_SPECIALIZATION_CHANGED" then
+    if event == "SPELLS_CHANGED" then
+        local db = GetDB()
+        if not db or not db.clickCast or not db.clickCast.smartRes then return end
+        if #activeBindings + #keyboardBindings + #globalKeyBindings == 0 then return end
+        -- Avoid rewriting every frame on unrelated spellbook changes.
+        local res = ResolveResurrection()
+        if (res and res.clauses) ~= activeResClauses then QUI_GFCC:RefreshBindings() end
+    elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
         C_Timer.After(0.5, function()
             if not InCombatLockdown() then
                 QUI_GFCC:RefreshBindings()
