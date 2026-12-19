@@ -562,15 +562,8 @@ local function StartCooldown(cooldown, durationObject, startMS, endMS)
         return
     end
 
-    local start = startMS
-    local duration = endMS - startMS
-    if start > 100000 then
-        start = start / 1000
-        duration = duration / 1000
-    end
-
     if cooldown.SetCooldown then
-        cooldown:SetCooldown(start, duration)
+        cooldown:SetCooldown(startMS / 1000, (endMS - startMS) / 1000)
         cooldown:SetAlpha(1)
         cooldown:Show()
     else
