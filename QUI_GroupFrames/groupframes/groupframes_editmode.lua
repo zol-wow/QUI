@@ -919,23 +919,26 @@ function QUI_GFEM:EnableTestMode(previewType)
     else frameW, frameH = dims and dims.largeRaidWidth or 140, dims and dims.largeRaidHeight or 24
     end
 
+    local roster = {}
+    local roles = isRaid and FAKE_RAID_ROLES or FAKE_ROLES
+    for i = 1, count do
+        roster[i] = {
+            name = FAKE_NAMES[((i - 1) % #FAKE_NAMES) + 1],
+            class = FAKE_CLASSES[((i - 1) % #FAKE_CLASSES) + 1],
+            role = roles[((i - 1) % #roles) + 1],
+            sourceIndex = i, isSelf = i == 1, group = math.ceil(i / 5),
+        }
+    end
+    ns.QUI_GroupFrameOrder.SortPreview(roster, layout or {}, isRaid, db, false)
+
     for g = 1, numGroups do
         for i = 1, framesPerGroup do
             local index = (g - 1) * framesPerGroup + i
             if index > count then break end
 
-            local classIdx = ((index - 1) % #FAKE_CLASSES) + 1
-            local classToken = FAKE_CLASSES[classIdx]
-            local name = FAKE_NAMES[((index - 1) % #FAKE_NAMES) + 1]
-            local role
-            if count <= 5 then
-                role = FAKE_ROLES[((index - 1) % #FAKE_ROLES) + 1]
-            else
-                role = FAKE_RAID_ROLES[((index - 1) % #FAKE_RAID_ROLES) + 1]
-            end
-            local healthPct = GetFakeHealthPct(index)
-
-            local testFrame = CreateTestFrame(container, index, count, classToken, name, role, healthPct, previewType)
+            local member = roster[index]
+            local healthPct = GetFakeHealthPct(member.sourceIndex)
+            local testFrame = CreateTestFrame(container, index, count, member.class, member.name, member.role, healthPct, previewType)
             if testFrame then
                 local col = g - 1
                 local row = i - 1
