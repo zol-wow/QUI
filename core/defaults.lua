@@ -2938,6 +2938,14 @@ local defaults = {
 
             position = { offsetX = -400, offsetY = 0 },
             raidPosition = { offsetX = -400, offsetY = 0 },
+            friendlyBosses = {
+                enabled = false,
+                width = 180, height = 36,
+                growDirection = "DOWN", spacing = 2,
+                position = { offsetX = -280, offsetY = 180 },
+                healthBarColor = { 0.1, 0.65, 0.45, 1 },
+                fontSize = 12,
+            },
             raidPerSizePositions = false,
             raidSizeOffsets = {
                 small  = { offsetX = 0, offsetY = 0 },

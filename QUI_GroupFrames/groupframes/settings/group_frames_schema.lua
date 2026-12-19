@@ -1206,6 +1206,71 @@ local function RenderPartyTargetsSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function RenderFriendlyBossesSection(sectionHost, ctx)
+    local gui = GetGUI()
+    local optionsAPI = GetOptionsAPI()
+    local groupFrames = ResolveGroupFramesDB(GetRenderContextMode(ctx))
+    if not gui or not optionsAPI or not groupFrames then return end
+    local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("general", groupFrames.contextMode))
+    if not builder then return end
+
+    local cfg = EnsureSubTable(groupFrames.gfdb, "friendlyBosses")
+    local position = EnsureSubTable(cfg, "position")
+    builder.Header(ns.L["Friendly Boss NPCs"])
+    builder.Description(ns.L["Show living encounter NPCs you can help. Each boss slot keeps its position when other slots are empty or hostile. Party and raid share these settings."])
+    local card = builder.Card()
+    local preview
+    local function Refresh()
+        local bosses = ns.QUI_GroupFrameFriendlyBosses
+        if bosses and ns.QUI_GroupFrames.initialized then bosses:Configure() end
+        if preview:GetValue() then
+            ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(preview, cfg)
+        end
+    end
+    local function Slider(label, key, min, max, db)
+        local control = gui:CreateFormSlider(card.frame, nil, min, max, 1, key, db or cfg, Refresh, { deferOnDrag = true })
+        return optionsAPI.BuildSettingRow(card.frame, label, control)
+    end
+
+    local enabled = gui:CreateFormToggle(card.frame, nil, "enabled", cfg, Refresh, {
+        description = ns.L["Target and click-cast on friendly bosses while QUI Group Frames is enabled."],
+    })
+    preview = gui:CreateFormToggle(card.frame, nil, nil, nil, function(show)
+        ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(preview, show and cfg or nil)
+    end, {
+        description = ns.L["Show sample NPCs at their screen positions until you leave this tab or enter combat."],
+    })
+    preview:HookScript("OnHide", function(self)
+        if self:GetValue() then ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(self, nil) end
+    end)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Friendly Boss NPCs"], enabled),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Preview on Screen"], preview)
+    )
+    card.AddRow(Slider(ns.L["Width"], "width", 90, 300), Slider(ns.L["Height"], "height", 18, 80))
+    local color = gui:CreateFormColorPicker(card.frame, nil, "healthBarColor", cfg, Refresh)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Health Bar Color"], color),
+        Slider(ns.L["Font Size"], "fontSize", 8, 18)
+    )
+    local direction = gui:CreateFormDropdown(card.frame, nil, {
+        { value = "DOWN", text = ns.L["Down"] },
+        { value = "UP", text = ns.L["Up"] },
+        { value = "RIGHT", text = ns.L["Right"] },
+        { value = "LEFT", text = ns.L["Left"] },
+    }, "growDirection", cfg, Refresh)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Grow Direction"], direction),
+        Slider(ns.L["Spacing"], "spacing", 0, 20)
+    )
+    card.AddRow(
+        Slider(ns.L["X Offset"], "offsetX", -2000, 2000, position),
+        Slider(ns.L["Y Offset"], "offsetY", -1200, 1200, position)
+    )
+    builder.CloseCard(card)
+    return builder.Height()
+end
+
 local function RenderSpotlightSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -3007,6 +3072,7 @@ end
 local GENERAL_TAB_FEATURE = CreateMultiSectionTabFeature("groupFramesGeneralTab", {
     { id = "enable", minHeight = 42, render = RenderGeneralEnableSection },
     { id = "rangepet", minHeight = 140, render = RenderRangePetSection },
+    { id = "friendlyBosses", minHeight = 200, render = RenderFriendlyBossesSection },
     { id = "healer", minHeight = 140, render = RenderHealerSection },
     { id = "copySettings", minHeight = 164, render = RenderGeneralCopySettingsSection },
 })
@@ -3015,6 +3081,7 @@ local GENERAL_PARTY_TAB_FEATURE = CreateMultiSectionTabFeature("groupFramesGener
     { id = "enable", minHeight = 42, render = RenderGeneralEnableSection },
     { id = "rangepet", minHeight = 140, render = RenderRangePetSection },
     { id = "partyTargets", minHeight = 200, render = RenderPartyTargetsSection },
+    { id = "friendlyBosses", minHeight = 200, render = RenderFriendlyBossesSection },
     { id = "healer", minHeight = 140, render = RenderHealerSection },
     { id = "copySettings", minHeight = 164, render = RenderGeneralCopySettingsSection },
 })

@@ -5345,6 +5345,7 @@ function QUI_GF:RefreshSettings()
 
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Configure(self) end
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
 end
 
 function _state.ApplyHUDLayering()
@@ -5392,6 +5393,7 @@ function QUI_GF:Initialize()
     self.initialized = true
     RefreshCachedEnabled()
 
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
     local GFCC = ns.QUI_GroupFrameClickCast
     if GFCC then
         GFCC:Initialize()
@@ -5426,6 +5428,7 @@ function QUI_GF:Disable()
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Teardown() end
     if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Teardown() end
 
     if InCombatLockdown() then return end
 
