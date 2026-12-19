@@ -28,6 +28,7 @@ local LEVELS = (Chrome and Chrome.LEVELS) or { DISPEL = 8 }
 local DISPEL_STYLES = Enum and Enum.CustomAuraButtonDispelTypeTextureStyle
 local STYLE_PRESERVE_ASSET = (DISPEL_STYLES and DISPEL_STYLES.PreserveAsset) or 3
 local STYLE_ICON = (DISPEL_STYLES and DISPEL_STYLES.Icon) or 2
+local STYLE_CUSTOM_ASSET = (DISPEL_STYLES and DISPEL_STYLES.CustomAsset) or 4
 
 -- An aura can never have a max duration of 0, so this candidate filter keeps
 -- an unwanted slot permanently empty (slots are add-only; same trick as
@@ -49,7 +50,13 @@ local ALL_TYPED_CF = {
     },
 }
 
-local DISPEL_TYPES = { "Magic", "Curse", "Disease", "Poison", "Bleed" }
+local DISPEL_TYPES = Chrome.DISPEL_ICON_TYPES
+local SYMBOL_KEYS = { "symbol1", "symbol2", "symbol3", "symbol4", "symbol5" }
+local SYMBOL_ASSETS = {}
+for _, typeName in ipairs(DISPEL_TYPES) do
+    SYMBOL_ASSETS[typeName] = { asset = Chrome.DISPEL_ICON_ATLASES[typeName] }
+end
+SYMBOL_ASSETS.Enrage = SYMBOL_ASSETS.Bleed
 
 -- One awareness slot per dispel type: the engine hands each slot a single
 -- aura, so a shared slot would let an actionable Magic debuff crowd out a
@@ -128,6 +135,21 @@ end
 
 local BORDER_EDGES = { "top", "bottom", "left", "right" }
 
+local function BindIcon(slot, art, host, settings, index, slots)
+    local icon = EnsureArtTexture(slot, art, "icon", "ARTWORK")
+    -- SetAlpha survives the engine's asset swap and vertex color reset.
+    Chrome.LayoutDispelIcon(icon, host, settings, index, slots)
+    if slot.AddDispelTypeTexture then
+        slot:AddDispelTypeTexture(icon, {
+            style = slots and STYLE_CUSTOM_ASSET or STYLE_ICON,
+            customDispelAssetMap = slots and SYMBOL_ASSETS or nil,
+            showWhenHarmful = true,
+            showWhenHelpful = false,
+        })
+    end
+    icon:Show()
+end
+
 -- Build/refresh the overlay art inside the visual slot and (re)bind it to the
 -- engine's dispel-type tinting. Must only run while auras are not secret.
 local function StyleVisualSlot(slot, host, dispelCfg, borderOn, iconOn)
@@ -179,31 +201,11 @@ local function StyleVisualSlot(slot, host, dispelCfg, borderOn, iconOn)
     end
     fill:Show()
 
-    local icon = EnsureArtTexture(slot, art, "icon", "ARTWORK")
     if iconOn then
-        local size = tonumber(dispelCfg and dispelCfg.iconSize) or 20
-        local anchor = (dispelCfg and dispelCfg.iconAnchor) or "TOPRIGHT"
-        icon:ClearAllPoints()
-        icon:SetPoint(anchor, host, anchor,
-            tonumber(dispelCfg and dispelCfg.iconOffsetX) or 0,
-            tonumber(dispelCfg and dispelCfg.iconOffsetY) or 0)
-        icon:SetSize(size, size)
-        -- STYLE_ICON swaps the asset, so opacity cannot ride the asset alpha
-        -- like the border/fill. Vertex alpha is no carrier either: the
-        -- STYLE_ICON update resets vertex color to opaque white on every aura
-        -- refresh. SetAlpha is the one channel that path never touches.
-        icon:SetAlpha(tonumber(dispelCfg and dispelCfg.iconOpacity) or 1)
-        if slot.AddDispelTypeTexture then
-            slot:AddDispelTypeTexture(icon, {
-                style = STYLE_ICON,
-                showWhenHarmful = true,
-                showWhenHelpful = false,
-            })
-        end
-        icon:Show()
-    else
-        icon:SetAlpha(0)
-        icon:Hide()
+        BindIcon(slot, art, host, dispelCfg, 1)
+    elseif art.icon then
+        art.icon:SetAlpha(0)
+        art.icon:Hide()
     end
 end
 
@@ -322,10 +324,11 @@ local function SetSlotFilters(state, container, key, filter, cf)
     return true
 end
 
-local function EnsureSlot(state, container, key, filter, cf)
+local function EnsureSlot(state, container, key, filter, cf, canCreate)
     if state.slots[key] then
         return SetSlotFilters(state, container, key, filter, cf)
     end
+    if not canCreate then return false end
     local frame = container:AddAuraSlot(key, filter, {
         candidateFilters = cf or nil,
         initializeFrame = PrepareSlot,
@@ -333,6 +336,30 @@ local function EnsureSlot(state, container, key, filter, cf)
     if not frame then return false end
     state.slots[key] = { frame = frame, filter = filter, parked = (cf == PARK_FILTER) }
     return true
+end
+
+local function SyncSymbols(state, host, settings, slots, filter, canCreate, secret)
+    -- The single icon uses the visual slot. Only allocate separate buttons
+    -- for a multi-icon strip, parking surplus buttons on a later reduction.
+    if not slots and not state.iconSlots then return true end
+    local complete = true
+    local container = state.container
+    for i, key in ipairs(SYMBOL_KEYS) do
+        if slots and slots[i] then
+            if not EnsureSlot(state, container, key, filter, slots[i], canCreate) then
+                complete = false
+            elseif not secret then
+                local slot = state.slots[key].frame
+                slot._quiDispelArt = slot._quiDispelArt or {}
+                if slot.ClearDispelTypeTextures then slot:ClearDispelTypeTextures() end
+                BindIcon(slot, slot._quiDispelArt, host, settings, i, slots)
+            end
+        elseif state.slots[key] and not state.slots[key].parked then
+            SetSlotFilters(state, container, key, BY_ME_FILTER, PARK_FILTER)
+        end
+    end
+    state.iconSlots = slots
+    return complete
 end
 
 -- Container visibility = configured AND alive. Aura presence stays fully
@@ -373,14 +400,16 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
     local iconOn = dispelCfg ~= nil and dispelCfg.showIcon == true
     local glowOn = glowCfg ~= nil and glowCfg.enabled == true
     local anyOn = borderOn or iconOn or glowOn
-
     local state = frame._quiDispelFeeder
+    if not state and not anyOn then
+        frame._quiDispelFeederActive = nil
+        return true
+    end
+
+    local secret = AurasAreSecret()
+    local canCreate = allowCreate and not InCombat() and not secret
     if not state then
-        if not anyOn then
-            frame._quiDispelFeederActive = nil
-            return true
-        end
-        if not allowCreate or InCombat() or not CreateFrame then return false end
+        if not canCreate or not CreateFrame then return false end
         local container = CreateFrame("AuraContainer", nil, frame, "CustomAuraContainerTemplate")
         if not container then return false end
         container:SetSize(1, 1)
@@ -394,19 +423,17 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
 
     if not anyOn then
         -- Feature off: park everything and let the (hidden) legacy path rest.
-        SetSlotFilters(state, container, "visual", BY_ME_FILTER, PARK_FILTER)
-        for i = 1, #GRADIENT_SLOTS do
-            SetSlotFilters(state, container, GRADIENT_SLOTS[i].key,
-                BY_ME_FILTER, PARK_FILTER)
+        for key in pairs(state.slots) do
+            SetSlotFilters(state, container, key, BY_ME_FILTER, PARK_FILTER)
         end
-        SetSlotFilters(state, container, "glow", BY_ME_FILTER, PARK_FILTER)
         container:SetEnabled(false)
         state.configShown = false
         ApplyShown(state)
         frame._quiDispelFeederActive = true
+        -- Defer even inspecting animation state on a restricted button.
+        if secret then return false end
         local glowSlot = state.slots.glow
         if glowSlot and glowSlot.frame and glowSlot.frame._quiGlowAnimation then
-            if AurasAreSecret() then return false end
             Chrome.ConfigureCleanseGlowAnimation(glowSlot.frame, glowSlot.frame._quiDispelArt, { enabled = false })
         end
         return true
@@ -423,7 +450,15 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
         -- filter; the broader typed presence rides the gradient slot below.
         visualFilter, visualCF = BY_ME_FILTER, nil
     end
-    local wantVisual = borderOn or iconOn
+    local iconSlots = iconOn and Chrome.GetDispelIconSlots(dispelCfg) or nil
+    -- Never unpark a second set of symbols while the old icon cannot be
+    -- unbound. Keep the last layout until the queued safe pass can restyle.
+    if iconOn and not canCreate and iconSlots ~= state.iconSlots then
+        iconSlots = state.iconSlots
+        complete = false
+    end
+    local singleIcon = iconOn and not iconSlots
+    local wantVisual = borderOn or singleIcon
     local wantGradient = borderOn and scope == "BY_ME_PLUS_TYPED"
 
     -- Explicit branches: a live slot's candidate-filter set may legitimately
@@ -432,7 +467,7 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
     if wantVisual then
         slotFilter, slotCF = visualFilter, visualCF
     end
-    if not EnsureSlot(state, container, "visual", slotFilter, slotCF) then
+    if not EnsureSlot(state, container, "visual", slotFilter, slotCF, canCreate) then
         complete = false
     end
     -- Typed slots are created lazily: most profiles never use the gradient
@@ -444,7 +479,7 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
             if wantGradient then
                 typedFilter, typedCF = ALL_TYPED_FILTER, spec.cf
             end
-            if not EnsureSlot(state, container, spec.key, typedFilter, typedCF) then
+            if not EnsureSlot(state, container, spec.key, typedFilter, typedCF, canCreate) then
                 complete = false
             end
         end
@@ -454,18 +489,18 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
         glowFilter, glowSlotCF = ALL_TYPED_FILTER, ALL_TYPED_CF
     end
     if not glowOn then glowSlotCF = PARK_FILTER end
-    if not EnsureSlot(state, container, "glow", glowFilter, glowSlotCF) then
+    if not EnsureSlot(state, container, "glow", glowFilter, glowSlotCF, canCreate) then
         complete = false
     end
 
     -- Styling writes into the slot subtree, which the engine refuses while
     -- auras are secret; report incomplete so the caller retries at regen.
-    if AurasAreSecret() then
+    if secret then
         complete = false
     else
         local visualSlot = state.slots.visual
-        if wantVisual and visualSlot and visualSlot.frame then
-            StyleVisualSlot(visualSlot.frame, frame, dispelCfg, borderOn, iconOn)
+        if (wantVisual or iconSlots) and visualSlot and visualSlot.frame then
+            StyleVisualSlot(visualSlot.frame, frame, dispelCfg, borderOn, singleIcon)
         end
         if wantGradient then
             for i = 1, #GRADIENT_SLOTS do
@@ -484,6 +519,10 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
                 Chrome.ConfigureCleanseGlowAnimation(glowSlot.frame, glowSlot.frame._quiDispelArt, { enabled = false })
             end
         end
+    end
+
+    if not SyncSymbols(state, frame, dispelCfg, iconSlots, visualFilter, canCreate, secret) then
+        complete = false
     end
 
     if not InCombat() then

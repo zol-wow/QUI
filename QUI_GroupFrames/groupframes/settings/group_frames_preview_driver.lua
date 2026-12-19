@@ -643,7 +643,12 @@ local function ApplyDispelOverlay(f, healer, dispelType)
     end
 
     if cfg.showIcon == true then
-        C.ShowDispelTypeIcon(f, dispelType)
+        local slots = C.GetDispelIconSlots(cfg)
+        if slots then
+            C.ShowDispelIconSamples(f, cfg, slots)
+        else
+            C.ShowDispelTypeIcon(f, dispelType)
+        end
     else
         C.HideDispelTypeIcons(f)
     end

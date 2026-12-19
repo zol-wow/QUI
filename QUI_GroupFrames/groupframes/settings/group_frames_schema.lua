@@ -2158,6 +2158,9 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
         return nil
     end
     EnsureDispelColors(dispel)
+    if type(dispel.maxIcons) ~= "number" then dispel.maxIcons = 1 end
+    if type(dispel.iconSpacing) ~= "number" then dispel.iconSpacing = 2 end
+    if type(dispel.iconGrowDirection) ~= "string" then dispel.iconGrowDirection = "LEFT" end
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("appearance"))
     if not builder then
@@ -2173,6 +2176,7 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
 
     local dispelCard = builder.Card()
     local borderRows, iconRows, gradientRows = {}, {}, {}
+    local iconGrowRow, iconSpacingRow
     local scopeRow
     local function UpdateDispelRows()
         local borderAlpha = dispel.enabled ~= false and 1.0 or 0.4
@@ -2183,6 +2187,9 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
         for _, row in ipairs(iconRows) do
             row:SetAlpha(iconAlpha)
         end
+        local stripAlpha = dispel.maxIcons > 1 and iconAlpha or 0.4
+        if iconGrowRow then iconGrowRow:SetAlpha(stripAlpha) end
+        if iconSpacingRow then iconSpacingRow:SetAlpha(stripAlpha) end
         if scopeRow then
             scopeRow:SetAlpha((dispel.enabled ~= false or dispel.showIcon == true) and 1.0 or 0.4)
         end
@@ -2268,7 +2275,25 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     })
     local iconYRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Icon Y Offset"], iconYSlider)
     iconRows[#iconRows + 1] = iconYRow
-    dispelCard.AddRow(iconYRow)
+    local maxIconsSlider = gui:CreateFormSlider(dispelCard.frame, nil, 1, 5, 1, "maxIcons", dispel, function()
+        refresh()
+        UpdateDispelRows()
+    end, { deferOnDrag = true }, {
+        description = ns.L["One icon follows the border's selection. More icons use fixed positions that stay empty when no matching debuff is active. With two, Magic has its own position and all other types share one. With three, Curse shares with Disease and Poison shares with Bleed. With four, only Curse and Disease share. Five gives each type its own position."],
+    })
+    local maxIconsRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Max Dispel Icons"], maxIconsSlider)
+    iconRows[#iconRows + 1] = maxIconsRow
+    dispelCard.AddRow(iconYRow, maxIconsRow)
+
+    local iconGrow = gui:CreateFormDropdown(dispelCard.frame, nil, AURA_GROW_OPTIONS, "iconGrowDirection", dispel, refresh, {
+        description = ns.L["Choose the direction of the dispel icons or center the full row on the anchor."],
+    })
+    iconGrowRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Grow Direction"], iconGrow)
+    local iconSpacing = gui:CreateFormSlider(dispelCard.frame, nil, 0, 16, 1, "iconSpacing", dispel, refresh, { deferOnDrag = true }, {
+        description = ns.L["Pixel gap between adjacent dispel icons."],
+    })
+    iconSpacingRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Icon Spacing"], iconSpacing)
+    dispelCard.AddRow(iconGrowRow, iconSpacingRow)
 
     local gradientStartSlider = gui:CreateFormSlider(dispelCard.frame, nil, 0, 1, 0.05, "gradientStartOpacity", dispel, refresh, { deferOnDrag = true }, {
         description = ns.L["Opacity of the awareness gradient at the health bar's fill origin (bottom or left). Mine + Others as Gradient only."],

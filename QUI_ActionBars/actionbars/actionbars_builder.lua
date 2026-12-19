@@ -90,6 +90,16 @@ function EnsureOwnedActionButton(container, barKey, btnName, index)
                 self:ClearTypeOverlay()
             end
         end
+        -- OnEnter forces UpdateAction(true), re-registering the button for range
+        -- events. The template uses this event only to recolor HotKey. QUI
+        -- handles it separately in UsabilityCheckFrameOnEvent to tint the icon.
+        local blizzardOnEvent = btn.OnEvent
+        if type(blizzardOnEvent) == "function" then
+            btn.OnEvent = function(self, event, ...)
+                if event == "ACTION_RANGE_CHECK_UPDATE" then return end
+                return blizzardOnEvent(self, event, ...)
+            end
+        end
         local blizzardPingUpdate = btn.UpdatePingAttributes
         if type(blizzardPingUpdate) == "function" then
             btn.UpdatePingAttributes = function(self)

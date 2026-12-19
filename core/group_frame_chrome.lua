@@ -356,6 +356,61 @@ local DISPEL_ICON_ATLASES = Chrome.DISPEL_ICON_ATLASES or {
 Chrome.DISPEL_ICON_TYPES = DISPEL_ICON_TYPES
 Chrome.DISPEL_ICON_ATLASES = DISPEL_ICON_ATLASES
 
+-- Native slots have fixed positions, each showing one matching aura. Use
+-- disjoint filters so every type remains eligible even on a short strip and
+-- two auras of the same type can never occupy different positions. Keep the
+-- same positions for the readable fallback and both previews.
+local magic = { includeDispelTypes = { Magic = true } }
+local curse = { includeDispelTypes = { Curse = true } }
+local disease = { includeDispelTypes = { Disease = true } }
+local poison = { includeDispelTypes = { Poison = true } }
+local bleed = { includeDispelTypes = { Bleed = true, Enrage = true } }
+local curseDisease = { includeDispelTypes = { Curse = true, Disease = true } }
+local DISPEL_ICON_SLOTS = {
+    [2] = { magic, { includeDispelTypes = {
+        Curse = true, Disease = true, Poison = true, Bleed = true, Enrage = true,
+    } } },
+    [3] = { magic, curseDisease, { includeDispelTypes = { Poison = true, Bleed = true, Enrage = true } } },
+    [4] = { magic, curseDisease, poison, bleed },
+    [5] = { magic, curse, disease, poison, bleed },
+}
+
+function Chrome.GetDispelIconSlots(settings)
+    -- One icon shares the border's selection and needs no extra slot.
+    local count = math.floor(tonumber(settings and settings.maxIcons) or 1)
+    return DISPEL_ICON_SLOTS[math.min(count, #DISPEL_ICON_TYPES)]
+end
+
+function Chrome.DispelIconIndex(slots, typeName)
+    if slots then
+        for i, filter in ipairs(slots) do
+            if filter.includeDispelTypes[typeName] then return i end
+        end
+    end
+    return 1
+end
+
+function Chrome.LayoutDispelIcon(icon, host, settings, index, slots)
+    local size = tonumber(settings.iconSize) or 20
+    local anchor = settings.iconAnchor or "TOPRIGHT"
+    local x = tonumber(settings.iconOffsetX) or 0
+    local y = tonumber(settings.iconOffsetY) or 0
+    if slots then
+        local grow = settings.iconGrowDirection
+        local step = size + (tonumber(settings.iconSpacing) or 2)
+        local distance = (index - 1) * step
+        if grow == "UP" then y = y + distance
+        elseif grow == "DOWN" then y = y - distance
+        elseif grow == "RIGHT" then x = x + distance
+        elseif grow == "CENTER" then x = x + distance - (#slots - 1) * step / 2
+        else x = x - distance end
+    end
+    icon:ClearAllPoints()
+    icon:SetPoint(anchor, host, anchor, x, y)
+    icon:SetSize(size, size)
+    icon:SetAlpha(tonumber(settings.iconOpacity) or 1)
+end
+
 function Chrome.HideDispelTypeIcons(frame)
     local icons = frame and frame.dispelTypeIcons
     if not icons then return end
@@ -365,19 +420,34 @@ function Chrome.HideDispelTypeIcons(frame)
     end
 end
 
-function Chrome.ShowDispelTypeIcon(frame, typeName)
+function Chrome.ShowDispelTypeIcon(frame, typeName, additional)
     local icons = frame and frame.dispelTypeIcons
     if not icons then return false end
     local selected = icons[typeName]
-    for _, name in ipairs(DISPEL_ICON_TYPES) do
-        local icon = icons[name]
-        if icon then icon:Hide() end
-    end
+    if not additional then Chrome.HideDispelTypeIcons(frame) end
     if not selected then return false end
     local texture = selected:GetStatusBarTexture()
     if texture then texture:SetVertexColor(1, 1, 1, 1) end
     selected:Show()
     return true
+end
+
+function Chrome.ShowDispelIconSamples(frame, settings, slots)
+    Chrome.HideDispelTypeIcons(frame)
+    for _, filter in ipairs(slots) do
+        local types = filter.includeDispelTypes
+        if settings.scope == "ALL_TYPED" and types.Bleed then
+            Chrome.ShowDispelTypeIcon(frame, "Bleed", true)
+        else
+            -- In the gradient sample Bleed is awareness-only.
+            for _, name in ipairs(DISPEL_ICON_TYPES) do
+                if name ~= "Bleed" and types[name] then
+                    Chrome.ShowDispelTypeIcon(frame, name, true)
+                    break
+                end
+            end
+        end
+    end
 end
 
 function Chrome.ApplyDispelIconLayout(frame, settings)
@@ -389,11 +459,7 @@ function Chrome.ApplyDispelIconLayout(frame, settings)
 
     local icons = frame.dispelTypeIcons or {}
     frame.dispelTypeIcons = icons
-    local size = tonumber(settings.iconSize) or 20
-    local alpha = tonumber(settings.iconOpacity) or 1
-    local anchor = settings.iconAnchor or "TOPRIGHT"
-    local offsetX = tonumber(settings.iconOffsetX) or 0
-    local offsetY = tonumber(settings.iconOffsetY) or 0
+    local slots = Chrome.GetDispelIconSlots(settings)
 
     for _, typeName in ipairs(DISPEL_ICON_TYPES) do
         local icon = icons[typeName]
@@ -409,10 +475,7 @@ function Chrome.ApplyDispelIconLayout(frame, settings)
             texture:SetAtlas(DISPEL_ICON_ATLASES[typeName])
             texture:SetVertexColor(1, 1, 1, 1)
         end
-        icon:ClearAllPoints()
-        icon:SetPoint(anchor, frame, anchor, offsetX, offsetY)
-        icon:SetSize(size, size)
-        icon:SetAlpha(alpha)
+        Chrome.LayoutDispelIcon(icon, frame, settings, Chrome.DispelIconIndex(slots, typeName), slots)
         icon:SetFrameLevel(frame:GetFrameLevel() + LEVELS.DISPEL_ICON)
         icon:Hide()
     end
