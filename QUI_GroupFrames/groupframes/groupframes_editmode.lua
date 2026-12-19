@@ -831,6 +831,7 @@ local function DestroyTestFrames(onlyType)
 end
 
 function QUI_GFEM:EnableTestMode(previewType)
+    if not ns.QUI_GroupFrames:IsScopeEnabled(previewType or "party") then return end
     if testContainers[previewType] then return end
 
     if testFramesByType[previewType] then DestroyTestFrames(previewType) end
@@ -1048,7 +1049,7 @@ function QUI_GFEM:RefreshTestMode()
         if #rebuildTypes == 0 then rebuildTypes = { self._lastTestPreviewType or "party" } end
 
         for _, pt in ipairs(rebuildTypes) do
-            DestroyTestFrames(pt)
+            self:DisableTestMode(true, pt)
             self:EnableTestMode(pt)
             local syncKey = pt == "raid" and "raidFrames" or "partyFrames"
             if _G.QUI_LayoutModeSyncHandle then
@@ -1459,6 +1460,7 @@ function QUI_GFEM:EnableEditMode(previewType)
     if InCombatLockdown() then return end
 
     local wantType = previewType or "party"
+    if not ns.QUI_GroupFrames:IsScopeEnabled(wantType) then return end
 
     if isEditMode then
         if self._lastTestPreviewType ~= wantType then
@@ -1670,6 +1672,7 @@ function QUI_GFEM:NudgeHeader(headerKey, dx, dy)
 end
 
 function QUI_GFEM:CreateSpotlightHeader()
+    if not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return end
     local db = GetDB()
     local spot = db and db.raid and db.raid.spotlight
     if not spot or not spot.enabled then return end
@@ -1719,7 +1722,7 @@ function QUI_GFEM:CreateSpotlightHeader()
         spotlightHeader:SetAttribute("template", "SecureUnitButtonTemplate, BackdropTemplate")
         ns.QUI_GroupFrameIconLayout.ConfigureHeaderInitialization(spotlightHeader, initConfigFunc)
         spotlightHeader:SetAttribute("showRaid", true)
-        spotlightHeader:SetAttribute("showParty", true)
+        spotlightHeader:SetAttribute("showParty", false)
         spotlightHeader:SetPoint("TOPLEFT")
 
         if GF then
@@ -1837,6 +1840,7 @@ do
             group = ns.L["Group Frames"],
             order = 1,
             isOwned = true,
+            isEnabled = function() return ns.QUI_GroupFrames:IsScopeEnabled("party") end,
             getFrame = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
                 if GFEM then
@@ -1879,6 +1883,7 @@ do
             group = ns.L["Group Frames"],
             order = 2,
             isOwned = true,
+            isEnabled = function() return ns.QUI_GroupFrames:IsScopeEnabled("raid") end,
             setGameplayHidden = function(hide)
                 local GF = ns.QUI_GroupFrames
                 local root = GF and GF.anchorFrames and GF.anchorFrames.raid
@@ -1923,31 +1928,18 @@ do
             isOwned = true,
             isEnabled = function()
                 local db = GetGFDB()
-                if not db or db.enabled == false then return false end
+                if not db or not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return false end
                 local spot = db.raid and db.raid.spotlight
                 return spot and spot.enabled == true
             end,
             setEnabled = function(val)
                 local db = GetGFDB()
-                if not db then return end
+                if not db or not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return end
                 if not db.raid then db.raid = {} end
                 if not db.raid.spotlight then db.raid.spotlight = {} end
                 db.raid.spotlight.enabled = val
                 local GF = ns.QUI_GroupFrames
-                if GF then
-                    if val then
-                        if GF.RecreateSpotlightHeader then
-                            GF:RecreateSpotlightHeader()
-                        end
-                    else
-                        if GF.spotlightHeader and not InCombatLockdown() then
-                            GF.spotlightHeader:Hide()
-                        end
-                        if GF.spotlightContainer then
-                            GF.spotlightContainer:Hide()
-                        end
-                    end
-                end
+                if GF then GF:RecreateSpotlightHeader() end
             end,
             setGameplayHidden = function(hide)
                 local container = spotlightContainer

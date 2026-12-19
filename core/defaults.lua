@@ -2955,6 +2955,7 @@ local defaults = {
             iconSkin = "Default",
 
             party = {
+                enabled = true,
                 general = {
                     useClassColor = true,
                     healthBarColor = { 0.2, 0.8, 0.2, 1 },
@@ -3110,6 +3111,7 @@ local defaults = {
             },
 
             raid = {
+                enabled = true,
                 general = {
                     useClassColor = true,
                     healthBarColor = { 0.2, 0.8, 0.2, 1 },

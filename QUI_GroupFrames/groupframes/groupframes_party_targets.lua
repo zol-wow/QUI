@@ -35,9 +35,9 @@ local SetTargetWatch
 
 local function GetConfig()
     local db = GetDB()
-    if not db or not db.enabled then return nil end
+    if not db or not db.enabled or not db.party or db.party.enabled == false then return nil end
     local party = db.party
-    return party and party.targetFrames, party
+    return party.targetFrames, party
 end
 
 local function ResolveFont(general)
@@ -50,8 +50,8 @@ local function ResolveTexture(general)
     return LSM:Fetch("statusbar", texName)
 end
 
-local function CreateCompanion(index)
-    local frame = CreateFrame("Button", nil, UIParent,
+local function CreateCompanion(index, parent)
+    local frame = CreateFrame("Button", nil, parent,
         "SecureUnitButtonTemplate, BackdropTemplate")
     frame:Hide()
 
@@ -95,6 +95,14 @@ local function EnsureWatched(frame)
         RegisterUnitWatch(frame)
         frame._ptWatched = true
     end
+end
+
+local function HideCompanion(frame)
+    if frame._ptWatched then
+        UnregisterUnitWatch(frame)
+        frame._ptWatched = false
+    end
+    frame:Hide()
 end
 
 local function StyleCompanion(frame, cfg, general)
@@ -185,6 +193,15 @@ function PT:Reanchor(QUI_GF)
     end
     self.pendingAnchor = false
 
+    if IsInRaid() or not IsInGroup() then
+        self:Teardown()
+        return
+    end
+    if not self.targetWatch then
+        self:Configure(QUI_GF)
+        return
+    end
+
     local map = QUI_GF.unitFrameMap
     for i = 1, MAX_PARTY do
         local frame = self.frames[i]
@@ -193,9 +210,9 @@ function PT:Reanchor(QUI_GF)
             local memberFrame = list and list[1]
             if memberFrame then
                 ApplyAnchor(frame, memberFrame, cfg)
+                EnsureWatched(frame)
             else
-                frame:ClearAllPoints()
-                frame:SetPoint("CENTER", UIParent, "CENTER")
+                HideCompanion(frame)
             end
         end
     end
@@ -203,10 +220,11 @@ end
 
 function PT:Configure(QUI_GF)
     if QUI_GF then self.lastGF = QUI_GF end
+    QUI_GF = QUI_GF or self.lastGF
     local cfg, party = GetConfig()
     local general = party and party.general
 
-    if not cfg or not cfg.enabled then
+    if not cfg or not cfg.enabled or not QUI_GF or IsInRaid() or not IsInGroup() then
         self:Teardown()
         return
     end
@@ -219,18 +237,15 @@ function PT:Configure(QUI_GF)
     for i = 1, MAX_PARTY do
         local frame = self.frames[i]
         if not frame then
-            frame = CreateCompanion(i)
+            frame = CreateCompanion(i, QUI_GF.anchorFrames.party or UIParent)
             self.frames[i] = frame
         end
         StyleCompanion(frame, cfg, general)
     end
 
-    self:Reanchor(QUI_GF)
-    for i = 1, MAX_PARTY do
-        EnsureWatched(self.frames[i])
-    end
     SetTargetWatch(true)
     StartTicker()
+    self:Reanchor(QUI_GF)
 end
 
 function PT:Teardown()
@@ -242,13 +257,7 @@ function PT:Teardown()
     end
     for i = 1, MAX_PARTY do
         local frame = self.frames[i]
-        if frame then
-            if frame._ptWatched then
-                UnregisterUnitWatch(frame)
-                frame._ptWatched = false
-            end
-            frame:Hide()
-        end
+        if frame then HideCompanion(frame) end
     end
 end
 

@@ -395,8 +395,22 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
                 end,
             })
         end,
-        { description = ns.L["Replace Blizzard's party and raid frames with QUI group frames. Requires a UI reload to take effect."] }
+        { description = ns.L["Master switch for both groups. Turning it off keeps your party and raid choices."] }
     )
+
+    local function RefreshScopes()
+        RefreshGroupFrames(groupFrames.contextMode)
+        if _G.QUI_LayoutModeSyncHandle then
+            _G.QUI_LayoutModeSyncHandle(groupFrames.targetMode == "raid" and "raidFrames" or "partyFrames")
+            _G.QUI_LayoutModeSyncHandle("spotlightFrames")
+        end
+    end
+    local partyCheck = gui:CreateFormCheckbox(card.frame, nil, "enabled", groupFrames.gfdb.party, RefreshScopes, {
+        description = ns.L["Replace Blizzard's party frames, including raid-style party frames. Also controls solo display, party pets and party targets."],
+    })
+    local raidCheck = gui:CreateFormCheckbox(card.frame, nil, "enabled", groupFrames.gfdb.raid, RefreshScopes, {
+        description = ns.L["Replace Blizzard's raid frames. Also controls raid pets and Spotlight."],
+    })
 
     local externalSkinCheck = gui:CreateFormCheckbox(
         card.frame,
@@ -428,11 +442,15 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
         end,
         { description = "In-house skin preset (gloss + backdrop) for group-frame aura icons. Default keeps QUI's original look." }
     )
+    card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Enable QUI Group Frames (Req. Reload)"], enableCheck))
     card.AddRow(
-        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable QUI Group Frames (Req. Reload)"], enableCheck),
-        optionsAPI.BuildSettingRow(card.frame, "External Skinning", externalSkinCheck)
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Party Frames"], partyCheck),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Raid Frames"], raidCheck)
     )
-    card.AddRow(optionsAPI.BuildSettingRow(card.frame, "Button Skin", iconSkinDropdown))
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, "External Skinning", externalSkinCheck),
+        optionsAPI.BuildSettingRow(card.frame, "Button Skin", iconSkinDropdown)
+    )
     builder.CloseCard(card)
     return builder.Height()
 end
