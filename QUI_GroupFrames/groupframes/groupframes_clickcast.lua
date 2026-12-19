@@ -166,7 +166,10 @@ local function ResolveResurrection()
     if not (normal or mass or battle) then return nil end
 
     local clauses = ""
-    if battle then clauses = "[@mouseover,help,dead,combat] " .. battle .. "; " end
+    if battle then
+        local condition = (normal or mass) and "[@mouseover,help,dead,combat] " or "[@mouseover,help,dead] "
+        clauses = condition .. battle .. "; "
+    end
     if mass then
         -- A friendly target/focus frame may be outside the player's group.
         clauses = clauses .. "[@mouseover,help,dead,nocombat,party][@mouseover,help,dead,nocombat,raid] " .. mass .. "; "
