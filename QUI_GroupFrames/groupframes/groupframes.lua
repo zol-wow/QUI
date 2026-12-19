@@ -4522,11 +4522,7 @@ local function GRU_DeferredWork()
     wipe(_range.cache)
     wipe(_range.cacheTime)
     wipe(_state.cachedMarkers)
-    wipe(powerThrottle)
-    wipe(absorbThrottle)
-    wipe(_state.healAbsorbThrottle)
-    wipe(_state.healthThrottle)
-    wipe(healPredThrottle)
+    _state.ResetUnitThrottles()
     local GFA = ns.QUI_GroupFrameAuras
     if GFA and GFA.PruneAuraCache then GFA.PruneAuraCache() end
     UpdateHeaderSizes()
@@ -4554,56 +4550,80 @@ local function RefreshCachedEnabled()
     _state.cachedModuleEnabled = db and db.enabled or false
 end
 
-local trailingPending = { health = {}, power = {}, absorb = {}, healAbsorb = {}, healPred = {} }
-local trailingScheduled = { health = false, power = false, absorb = false, healAbsorb = false, healPred = false }
+-- One reusable driver sleeps when idle. Only scan a family's units once its
+-- earliest deadline arrives, even if another family is updating every frame.
+local trailingQueues = {
+    health = { throttle = _state.healthThrottle, update = UpdateHealth, pending = {} },
+    power = { throttle = powerThrottle, update = UpdatePower, pending = {} },
+    absorb = { throttle = absorbThrottle, update = UpdateAbsorbs, pending = {} },
+    healAbsorb = { throttle = _state.healAbsorbThrottle, update = UpdateHealAbsorb, pending = {} },
+    healPred = { throttle = healPredThrottle, update = UpdateHealPrediction, pending = {} },
+}
+local trailingDeadlines = {}
 local trailingDrainers = {}
+local trailingFrame = CreateFrame("Frame")
+trailingFrame:Hide()
 
-local function RunTrailingUpdate(family, frames)
-    local n = #frames
-    if family == "health" then
-        for i = 1, n do UpdateHealth(frames[i]) end
-    elseif family == "power" then
-        for i = 1, n do UpdatePower(frames[i]) end
-    elseif family == "absorb" then
-        for i = 1, n do UpdateAbsorbs(frames[i]) end
-    elseif family == "healAbsorb" then
-        for i = 1, n do UpdateHealAbsorb(frames[i]) end
-    else
-        for i = 1, n do UpdateHealPrediction(frames[i]) end
+function _state.ResetUnitThrottles(unit)
+    for family, queue in pairs(trailingQueues) do
+        if unit then
+            queue.throttle[unit] = nil
+            queue.pending[unit] = nil
+        else
+            wipe(queue.throttle)
+            wipe(queue.pending)
+        end
+        if not next(queue.pending) then trailingDeadlines[family] = nil end
     end
+    if not next(trailingDeadlines) then trailingFrame:Hide() end
 end
 
-local function TrailingThrottleTable(family)
-    if family == "health" then return _state.healthThrottle
-    elseif family == "power" then return powerThrottle
-    elseif family == "absorb" then return absorbThrottle
-    elseif family == "healAbsorb" then return _state.healAbsorbThrottle
-    else return healPredThrottle end
-end
-
-for _, family in ipairs({ "health", "power", "absorb", "healAbsorb", "healPred" }) do
+for family, queue in pairs(trailingQueues) do
+    local throttle, pending, update = queue.throttle, queue.pending, queue.update
     trailingDrainers[family] = function()
-        trailingScheduled[family] = false
-        local pending = trailingPending[family]
-        if not _state.cachedModuleEnabled then wipe(pending) return end
-        local throttle = TrailingThrottleTable(family)
         local now = GetTime()
-        for unit in pairs(pending) do
-            pending[unit] = nil
-            local frames = QUI_GF.unitFrameMap[unit]
-            if frames and UnitExists(unit) then
-                throttle[unit] = now
-                RunTrailingUpdate(family, frames)
+        local nextDue
+        for unit, last in pairs(pending) do
+            local due = last + THROTTLE_INTERVAL
+            if throttle[unit] ~= last then
+                -- An immediate event beat the drain and already rendered this unit.
+                pending[unit] = nil
+            elseif now < due then
+                if not nextDue or due < nextDue then nextDue = due end
+            else
+                pending[unit] = nil
+                local frames = QUI_GF.unitFrameMap[unit]
+                if frames and UnitExists(unit) then
+                    throttle[unit] = now
+                    for i = 1, #frames do update(frames[i]) end
+                end
             end
         end
+        trailingDeadlines[family] = nextDue
     end
 end
 
-local function ScheduleTrailingDrain(family, unit)
-    trailingPending[family][unit] = true
-    if trailingScheduled[family] then return end
-    trailingScheduled[family] = true
-    C_Timer.After(THROTTLE_INTERVAL, trailingDrainers[family])
+trailingFrame:SetScript("OnUpdate", function(self)
+    if not _state.cachedModuleEnabled or not QUI_GF.initialized then
+        _state.ResetUnitThrottles()
+        return
+    end
+    local now = GetTime()
+    for family, due in pairs(trailingDeadlines) do
+        if now >= due then trailingDrainers[family]() end
+    end
+    if not next(trailingDeadlines) then self:Hide() end
+end)
+
+local function ScheduleTrailingDrain(family, unit, last)
+    -- Keep the render timestamp, never a snapshot of the unit's values.
+    local pending = trailingQueues[family].pending
+    if pending[unit] == last then return end
+    pending[unit] = last
+    local due = last + THROTTLE_INTERVAL
+    local earliest = trailingDeadlines[family]
+    if not earliest or due < earliest then trailingDeadlines[family] = due end
+    if not earliest then trailingFrame:Show() end
 end
 
 local function OnEvent(self, event, arg1, ...)
@@ -4647,8 +4667,9 @@ local function OnEvent(self, event, arg1, ...)
             if pf and pf.disabled and pf.disabled.health then return end
             if not UnitExists(arg1) then return end
             local now = GetTime()
-            if (now - (_state.healthThrottle[arg1] or 0)) < THROTTLE_INTERVAL then
-                ScheduleTrailingDrain("health", arg1)
+            local last = _state.healthThrottle[arg1]
+            if last and now < last + THROTTLE_INTERVAL then
+                ScheduleTrailingDrain("health", arg1, last)
                 return
             end
             _state.healthThrottle[arg1] = now
@@ -4656,15 +4677,17 @@ local function OnEvent(self, event, arg1, ...)
 
         elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_POWER_FREQUENT" then
             local now = GetTime()
-            local last = powerThrottle[arg1] or 0
-            if (now - last) < THROTTLE_INTERVAL then
-                ScheduleTrailingDrain("power", arg1)
+            local last = powerThrottle[arg1]
+            if last and now < last + THROTTLE_INTERVAL then
+                ScheduleTrailingDrain("power", arg1, last)
                 return
             end
             powerThrottle[arg1] = now
             for i = 1, nFrames do UpdatePower(frames[i]) end
 
         elseif event == "UNIT_MAXPOWER" then
+            trailingQueues.power.pending[arg1] = nil
+            powerThrottle[arg1] = GetTime()
             for i = 1, nFrames do
                 local frame = frames[i]
                 frame._lastMaxPower = nil
@@ -4681,14 +4704,14 @@ local function OnEvent(self, event, arg1, ...)
             elseif event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then
                 tbl = _state.healAbsorbThrottle
             end
-            local last = tbl[arg1] or 0
-            if (now - last) < THROTTLE_INTERVAL then
+            local last = tbl[arg1]
+            if last and now < last + THROTTLE_INTERVAL then
                 if event == "UNIT_HEAL_PREDICTION" then
-                    ScheduleTrailingDrain("healPred", arg1)
+                    ScheduleTrailingDrain("healPred", arg1, last)
                 elseif event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then
-                    ScheduleTrailingDrain("healAbsorb", arg1)
+                    ScheduleTrailingDrain("healAbsorb", arg1, last)
                 else
-                    ScheduleTrailingDrain("absorb", arg1)
+                    ScheduleTrailingDrain("absorb", arg1, last)
                 end
                 return
             end
@@ -4984,6 +5007,7 @@ function _state.RegisterUnitEventsForUnit(unit)
 end
 
 function _state.UnregisterUnitEventsForUnit(unit)
+    _state.ResetUnitThrottles(unit)
     local frame = unit and _state.unitEventFrames[unit]
     local rangeListener = unit and _state.rangeListenerFrames[unit]
     if rangeListener then
@@ -5379,6 +5403,7 @@ end
 
 function QUI_GF:Disable()
     _state.cachedModuleEnabled = false
+    _state.ResetUnitThrottles()
     UnregisterEvents()
     -- slot — see QUI_TEST_EXTRACT ApplyOverlayBar note in task-2-report.md)
     if _state.rangeCheckTicker then
