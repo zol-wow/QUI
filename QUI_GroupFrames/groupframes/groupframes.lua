@@ -106,7 +106,6 @@ _G.QUI_GroupFrames = QUI_GF
 QUI_GF.headers = {}
 QUI_GF.raidGroupHeaders = {}
 QUI_GF.anchorFrames = {}
-QUI_GF.petHeader = nil
 QUI_GF.spotlightHeader = nil
 QUI_GF.spotlightContainer = nil
 QUI_GF.allFrames = {}
@@ -3956,6 +3955,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
 
     local db = GetSettings()
     if not db or not db.enabled then
+        if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
         if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
         if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
         if QUI_GF.headers.self then QUI_GF.headers.self:Hide() end
@@ -3964,6 +3964,12 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         HideRaidGroupHeaders()
         UpdateAnchorFrames()
         return
+    end
+
+    -- Native pet headers handle roster changes, including in combat.
+    if ns.QUI_GroupFramePets and not skipDeferredRefresh then
+        local raidFilter = _state.GetRaidGroupFilterString(GetLayoutSettings(true))
+        ns.QUI_GroupFramePets:Configure(QUI_GF, GetPartySelfFirst(db), raidFilter)
     end
 
     if QUI_GF.testMode then
@@ -5394,6 +5400,7 @@ function QUI_GF:Disable()
 
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Teardown() end
+    if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
 
     if InCombatLockdown() then return end
 

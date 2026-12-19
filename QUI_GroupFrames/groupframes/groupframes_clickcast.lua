@@ -1079,6 +1079,10 @@ function QUI_GFCC:RegisterFrame(frame)
     SetupFrameClickCast(frame)
 end
 
+function QUI_GFCC:UnregisterFrame(frame)
+    ClearFrameClickCast(frame)
+end
+
 function QUI_GFCC:RegisterAllFrames()
     if not isEnabled then return end
     local GF = ns.QUI_GroupFrames
@@ -1095,6 +1099,12 @@ function QUI_GFCC:RegisterAllFrames()
     end
 
     RegisterHeaderChildren(GF.spotlightHeader)
+    local pets = ns.QUI_GroupFramePets
+    if pets then
+        for _, header in pairs(pets.headers) do
+            RegisterHeaderChildren(header)
+        end
+    end
 
     ReassertAllFrameClickRouting()
 end
