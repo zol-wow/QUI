@@ -31,22 +31,26 @@ local table_remove = table.remove
 local QUI_GFA = {}
 ns.QUI_GroupFrameAuras = QUI_GFA
 
+local C_Secrets = C_Secrets
+local function AurasAreSecret()
+    return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
+end
+
 local function EngineRendersElement(element)
     if not element then return false end
     local mode = element.mode
     if mode == "missingRaidBuff" then return true end
-    -- healthTint left the engine path: its Lua aura cache freezes whenever
-    -- ShouldAurasBeSecret (instanced combat), so presence now comes from a
-    -- secure feeder slot (see FeederRendersElement + aura_slots feeder wiring).
+    -- Readable matches retain the single winning outline for overlapping
+    -- borders and support debuffs that the client can't filter on allies.
     if mode == "tracked" and element.displayType == "border" then return true end
     return false
 end
 QUI_GFA.EngineRendersElement = EngineRendersElement
 
--- Tracked displays whose presence signal is a hidden secure aura slot
--- (OnShow/OnHide relay) instead of the Lua aura cache.
+-- Passive art on a secure slot. No visibility callbacks or presence reads.
 local function FeederRendersElement(element)
-    return element ~= nil and element.mode == "tracked" and element.displayType == "healthTint"
+    return element ~= nil and element.mode == "tracked"
+        and (element.displayType == "healthTint" or element.displayType == "border")
 end
 QUI_GFA.FeederRendersElement = FeederRendersElement
 
@@ -92,7 +96,7 @@ local function BuildElementRenderList(auras, specID, cache, frame)
     for _, element in ipairs(elements) do
         if EngineRendersElement(element) then
             local matches
-            if element.mode == "tracked" then
+            if element.mode == "tracked" and not AurasAreSecret() then
                 matches = AuraModel.PopulateElementMatches(element, cache)
             end
             work[#work + 1] = { element = element, matches = matches }
@@ -207,11 +211,6 @@ local MAX_SCAN_AURAS = 40
 local IsAuraFilteredOut = C_UnitAuras and C_UnitAuras.IsAuraFilteredOutByInstanceID
 local GetAuraSlots = C_UnitAuras and C_UnitAuras.GetAuraSlots
 local GetAuraDataBySlot = C_UnitAuras and C_UnitAuras.GetAuraDataBySlot
-
-local C_Secrets = C_Secrets
-local function AurasAreSecret()
-    return C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
-end
 
 local function ClassifyDispellable(unit, instID)
     if not instID or IsSecretValue(instID) then return nil end
@@ -1010,14 +1009,16 @@ local function GetAuraRelevance(auras, specID)
         return rel
     end
     if not rel then
-        rel = { trackedSpells = {} }
+        rel = { trackedSpells = {}, candidates = {} }
         _relCache[auras] = rel
     end
     rel.gen = _relGeneration
     rel.specID = specID
     rel.hasMissingRaidBuff = false
     rel.hasTracked = false
+    rel.needsReadableBorder = false
     wipe(rel.trackedSpells)
+    wipe(rel.candidates)
     local elements = AuraModel.ActiveElementsForSpec(auras, specID)
     for i = 1, #elements do
         local e = elements[i]
@@ -1025,10 +1026,17 @@ local function GetAuraRelevance(auras, specID)
             if e.mode == "missingRaidBuff" then
                 rel.hasMissingRaidBuff = true
             elseif e.mode == "tracked" then
+                rel.needsReadableBorder = rel.hasTracked or e.auraType == "HARMFUL"
+                    or (e.onlyMineSpells and next(e.onlyMineSpells) ~= nil)
                 rel.hasTracked = true
                 local spells = e.spells
                 if spells then
-                    for j = 1, #spells do rel.trackedSpells[spells[j]] = true end
+                    for j = 1, #spells do
+                        local sid = spells[j]
+                        local ids = AuraModel.TrackedSpellCandidates(sid)
+                        rel.candidates[sid] = ids
+                        for id in pairs(ids) do rel.trackedSpells[id] = true end
+                    end
                 end
             end
         end
@@ -1059,6 +1067,7 @@ local function RenderFrameElements(frame, cache, dirty)
     local auras = GetFrameAuraSettings(frame)
 
     if not auras or auras.enabled == false then
+        if ns.QUI_GFBorderFeeder then ns.QUI_GFBorderFeeder.Clear(frame) end
         ReleaseAllRenderedElements(frame, Render)
         return
     end
@@ -1067,6 +1076,10 @@ local function RenderFrameElements(frame, cache, dirty)
     if AuraModel.EnsureSeeded then AuraModel.EnsureSeeded(auras, BucketFnFor(frame)) end
 
     local rel = GetAuraRelevance(auras, specID)
+    local borders = ns.QUI_GFBorderFeeder
+    local readableBorder = rel.needsReadableBorder and not AurasAreSecret()
+        and cache and cache.hasFullScan ~= false and SafeValue(UnitIsConnected(unit), false)
+    if borders and not readableBorder then borders.UpdateSource(frame, false) end
     if dirty and not DeltaTouchesFrame(rel, dirty) then
         if auraStats then auraStats.frameSkips = auraStats.frameSkips + 1 end
         return
@@ -1083,55 +1096,15 @@ local function RenderFrameElements(frame, cache, dirty)
     local current = _renderCurrentIDs
     wipe(current)
     local frameRole, frameIsSelf = FrameRoleGate(frame)
-    local borderFamilyDirty, tintFamilyDirty = false, false
-    if dirty then
-        if dirty.spellsUncertain then
-            borderFamilyDirty, tintFamilyDirty = true, true
-        else
-            for i = 1, #elements do
-                local e = elements[i]
-                if e.mode == "tracked"
-                    and (e.displayType == "border" or e.displayType == "healthTint")
-                    and type(e.spells) == "table" then
-                    for j = 1, #e.spells do
-                        if dirty.spells[e.spells[j]] then
-                            if e.displayType == "border" then
-                                borderFamilyDirty = true
-                            else
-                                tintFamilyDirty = true
-                            end
-                            break
-                        end
-                    end
-                end
-            end
-        end
-    end
     for i = 1, #elements do
         local element = elements[i]
         if EngineRendersElement(element)
+            and (element.mode ~= "tracked" or readableBorder)
             and AuraModel.ElementAppliesToRole(element, frameRole, frameIsSelf) then
-            local elementDirty = (dirty == nil)
-            if not elementDirty then
-                if element.mode == "missingRaidBuff" then
-                    elementDirty = dirty.helpful or dirty.spellsUncertain
-                elseif element.mode == "tracked" then
-                    if dirty.spellsUncertain then
-                        elementDirty = true
-                    elseif element.displayType == "border" then
-                        elementDirty = borderFamilyDirty
-                    elseif element.displayType == "healthTint" then
-                        elementDirty = tintFamilyDirty
-                    else
-                        local spells = element.spells
-                        if spells then
-                            for j = 1, #spells do
-                                if dirty.spells[spells[j]] then elementDirty = true; break end
-                            end
-                        end
-                    end
-                end
-            end
+            -- All eligible borders compete for one readable overlay. If any
+            -- tracked spell changed, dispatch the full family in list order.
+            local elementDirty = not dirty or dirty.spellsUncertain
+                or element.mode == "tracked" or dirty.helpful
             current[element.id] = true
             if elementDirty then
                 if auraStats then auraStats.elementsDispatched = auraStats.elementsDispatched + 1 end
@@ -1142,7 +1115,7 @@ local function RenderFrameElements(frame, cache, dirty)
                         matches = MRB:BuildMatches(unit, element, _missingRaidBuffMatchesScratch)
                     end
                 elseif element.mode == "tracked" then
-                    matches = AuraModel.PopulateElementMatches(element, cache, _trackedMatchesScratch)
+                    matches = AuraModel.PopulateElementMatches(element, cache, _trackedMatchesScratch, rel.candidates)
                 end
                 Render:Dispatch(frame, element, matches)
             elseif auraStats then
@@ -1150,9 +1123,7 @@ local function RenderFrameElements(frame, cache, dirty)
             end
         elseif FeederRendersElement(element)
             and AuraModel.ElementAppliesToRole(element, frameRole, frameIsSelf) then
-            -- Feeder-driven tint: the overlay lives inside the secure slot and
-            -- the engine renders it; nothing to dispatch here. Marking current
-            -- keeps the tint-owner reap below away while the element is live.
+            -- Blizzard owns visibility of the art inside the aura button.
             current[element.id] = true
         end
     end
@@ -1172,6 +1143,7 @@ local function RenderFrameElements(frame, cache, dirty)
     if borderOwner and not current[borderOwner] then
         Render:Release(frame, borderOwner)
     end
+    if borders and readableBorder then borders.UpdateSource(frame, true) end
 end
 QUI_GFA.RenderFrameElements = RenderFrameElements
 
@@ -1276,24 +1248,26 @@ QueueContainerCombatWork = function(frame)
     AuraGlue.QueueRegenWork(frame, ReplayContainerCombatWork)
 end
 
-local _activeElems = {}
+local _activeElems, _activeBorders = {}, {}
 local function ResolveContainerElements(frame)
-    for i = #_activeElems, 1, -1 do _activeElems[i] = nil end
+    wipe(_activeElems)
+    wipe(_activeBorders)
     local auras = GetFrameAuraSettings(frame)
-    if not auras or auras.enabled == false then return _activeElems end
+    if not auras or auras.enabled == false then return _activeElems, _activeBorders end
     AuraModel.EnsureSeeded(auras, BucketFnFor(frame))
     local specID = GetPlayerSpecID()
     local elements = AuraModel.ActiveElementsForSpec(auras, specID)
     local role, isSelf = FrameRoleGate(frame)
     for i = 1, #elements do
         local e = elements[i]
-        if (e.mode == "filterStrip"
-            or (e.mode == "tracked" and e.displayType ~= "border"))
+        if e.mode == "tracked" and e.displayType == "border" then
+            _activeBorders[#_activeBorders + 1] = e
+        elseif (e.mode == "filterStrip" or e.mode == "tracked")
             and AuraModel.ElementAppliesToRole(e, role, isSelf) then
             _activeElems[#_activeElems + 1] = e
         end
     end
-    return _activeElems
+    return _activeElems, _activeBorders, role, isSelf
 end
 
 local function AnchorElementContainer(container, frame, element)
@@ -1315,7 +1289,11 @@ local function ApplyElementPass(frame, allowCreate)
     local curve = ns.QUI_GroupFrameAuraBorderCurve
         and ns.QUI_GroupFrameAuraBorderCurve(frame._isRaid) or nil
     local profileOverrides = QUI_GFA.ProfileOverrides(auras, GetDB(), "groupauras", curve)
-    local elems = ResolveContainerElements(frame)
+    local elems, borders, role, isSelf = ResolveContainerElements(frame)
+    local BorderFeeder = ns.QUI_GFBorderFeeder
+    if BorderFeeder and not BorderFeeder.Sync(frame, unit, borders, role, isSelf) then
+        QueueContainerCombatWork(frame)
+    end
 
     AuraSurface.ApplyElementPass(frame, elems, {
         unit = unit,
@@ -1414,6 +1392,7 @@ end
 
 local function DisableStripContainers(frame)
     if not frame then return end
+    if ns.QUI_GFBorderFeeder then ns.QUI_GFBorderFeeder.Clear(frame) end
     local pool = frame._quiAuraContainers
     if not pool or #pool == 0 then return end
     if not ResolveAuraDeps() then return end
@@ -1645,6 +1624,8 @@ if ns.AuraEvents then
 end
 
 function QUI_GFA:InvalidateLayout()
+    -- The shared spec-change refresh may run before our own event handler.
+    QUI_GFA._cachedSpecID = nil
     _relGeneration = _relGeneration + 1
     QUI_GFA._configGeneration = _relGeneration
 end
@@ -1681,6 +1662,47 @@ end
 function QUI_GFA:RenderFrame(frame)
     local unit = GetFrameUnit(frame)
     RenderFrameElements(frame, unit and unitAuraCache[unit] or nil)
+end
+
+-- A role change can leave a secure button assigned to the very same unit.
+-- Rebind only changed gates. Restriction entry may take effect after event
+-- dispatch, and need not produce a readable UNIT_AURA. The shared router
+-- requests fresh scans on lift.
+do
+    local pending = false
+    local function RefreshBorderContext()
+        pending = false
+        local GF = ns.QUI_GroupFrames
+        local borders = ns.QUI_GFBorderFeeder
+        if not (borders and GF and GF.unitFrameMap) then return end
+        local restricted = AurasAreSecret()
+        for unit, frames in pairs(GF.unitFrameMap) do
+            for _, frame in ipairs(frames) do
+                local state = frame._quiBorderFeeder
+                if state and state.unit == unit then
+                    if restricted then
+                        local cache = unitAuraCache[unit]
+                        if cache then cache.hasFullScan = false end
+                        borders.UpdateSource(frame, false)
+                    end
+                    local role, isSelf = FrameRoleGate(frame)
+                    if state.role ~= role or state.isSelf ~= isSelf then
+                        UpdateStripContainers(frame)
+                        if not restricted then QUI_GFA:RefreshFrame(frame) end
+                    end
+                end
+            end
+        end
+    end
+    local events = CreateFrame("Frame")
+    events:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
+    events:RegisterEvent("GROUP_ROSTER_UPDATE")
+    events:RegisterEvent("PLAYER_ROLES_ASSIGNED")
+    events:SetScript("OnEvent", function()
+        if pending then return end
+        pending = true
+        C_Timer.After(0, RefreshBorderContext)
+    end)
 end
 
 -- /run QUI.DebugTintFeeders() — dump feeder slot + tint overlay state.
