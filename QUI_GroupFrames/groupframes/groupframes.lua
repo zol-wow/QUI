@@ -1777,7 +1777,7 @@ function _dispel.ReadableType(auraData)
     return _dispel.enumNames[dispelEnum]
 end
 
-function _dispel.SelectCachedAura(cache, unit, orderKey, setKey, excludeSet)
+function _dispel.SelectCachedAura(cache, unit, orderKey, setKey, excludeSet, iconSlots)
     local order = cache and cache[orderKey]
     local set = cache and cache[setKey]
     if not order or not set then return nil, nil end
@@ -1787,6 +1787,10 @@ function _dispel.SelectCachedAura(cache, unit, orderKey, setKey, excludeSet)
         and C_Secrets.ShouldAurasBeSecret() then
         GetAuraByInstanceID = nil
     end
+    -- Preserve the first live aura for the border. Only a multi-icon
+    -- request needs to keep scanning for other occupied positions.
+    local firstID, firstType, symbols
+    local filled = 0
     for i = 1, #order do
         local instID = order[i]
         if instID and set[instID] and not (excludeSet and excludeSet[instID]) then
@@ -1799,11 +1803,22 @@ function _dispel.SelectCachedAura(cache, unit, orderKey, setKey, excludeSet)
             end
             if stillLive then
                 local auraData = cache.debuffsByID and cache.debuffsByID[instID]
-                return instID, _dispel.ReadableType(auraData)
+                local name = _dispel.ReadableType(auraData)
+                if not iconSlots then return instID, name end
+                if not firstID then firstID, firstType = instID, name end
+                if name then
+                    local index = Chrome.DispelIconIndex(iconSlots, name)
+                    symbols = symbols or {}
+                    if not symbols[index] then
+                        symbols[index] = name
+                        filled = filled + 1
+                        if filled == #iconSlots then break end
+                    end
+                end
             end
         end
     end
-    return nil, nil
+    return firstID, firstType, symbols
 end
 
 function _dispel.GetIconCurve(typeName)
@@ -1825,9 +1840,9 @@ end
 function _dispel.ShowIconWithCurves(frame, unit, auraInstanceID)
     local icons = frame and frame.dispelTypeIcons
     local GetTypeColor = C_UnitAuras and C_UnitAuras.GetAuraDispelTypeColor
+    Chrome.HideDispelTypeIcons(frame)
     if not icons or not GetTypeColor or not auraInstanceID then return false end
 
-    Chrome.HideDispelTypeIcons(frame)
     local showed = false
     for _, typeName in ipairs(Chrome.DISPEL_ICON_TYPES) do
         local icon = icons[typeName]
@@ -1939,20 +1954,17 @@ local function UpdateDispelOverlay(frame)
 
     local GFA = ns.QUI_GroupFrameAuras
     local cache = GFA and GFA.unitAuraCache and GFA.unitAuraCache[unit]
-    local playerInstID = _dispel.SelectCachedAura(
-        cache, unit, "playerDispellableOrder", "playerDispellable"
-    )
-
-    local visualInstID, visualType
+    local iconSlots = iconOn and Chrome.GetDispelIconSlots(dispelCfg)
+    local visualInstID, visualType, symbols
     local typedInstID, typedType
     local scope = dispelCfg and dispelCfg.scope
     if scope == "ALL_TYPED" then
-        visualInstID, visualType = _dispel.SelectCachedAura(
-            cache, unit, "typedDebuffOrder", "typedDebuffs"
+        visualInstID, visualType, symbols = _dispel.SelectCachedAura(
+            cache, unit, "typedDebuffOrder", "typedDebuffs", nil, iconSlots
         )
     else
-        visualInstID, visualType = _dispel.SelectCachedAura(
-            cache, unit, "playerDispellableOrder", "playerDispellable"
+        visualInstID, visualType, symbols = _dispel.SelectCachedAura(
+            cache, unit, "playerDispellableOrder", "playerDispellable", nil, iconSlots
         )
         if scope == "BY_ME_PLUS_TYPED" then
             -- Awareness only: auras the player could dispel already carry the
@@ -1966,7 +1978,7 @@ local function UpdateDispelOverlay(frame)
 
     local glowFrame = frame.cleanseGlow
     if glowFrame then
-        local glowInstID, glowType = playerInstID, nil
+        local glowInstID, glowType
         if glowOn then
             glowInstID, glowType = _dispel.SelectGlowAura(cache, unit, glowCfg)
         end
@@ -1997,7 +2009,12 @@ local function UpdateDispelOverlay(frame)
     end
     Chrome.SetDispelBordersShown(frame.dispelOverlay, true)
 
-    if iconOn then
+    if symbols then
+        Chrome.HideDispelTypeIcons(frame)
+        for i = 1, #iconSlots do
+            if symbols[i] then Chrome.ShowDispelTypeIcon(frame, symbols[i], true) end
+        end
+    elseif iconOn then
         local shown = visualType and Chrome.ShowDispelTypeIcon(frame, visualType)
         if not shown then
             _dispel.ShowIconWithCurves(frame, unit, visualInstID)

@@ -724,7 +724,12 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
                 local Chrome = ns.QUI_GroupFrameChrome
                 if dsp.showIcon == true and Chrome and Chrome.ApplyDispelIconLayout then
                     Chrome.ApplyDispelIconLayout(frame, dsp)
-                    Chrome.ShowDispelTypeIcon(frame, sampleType)
+                    local slots = Chrome.GetDispelIconSlots(dsp)
+                    if slots then
+                        Chrome.ShowDispelIconSamples(frame, dsp, slots)
+                    else
+                        Chrome.ShowDispelTypeIcon(frame, sampleType)
+                    end
                 end
             end
         end
