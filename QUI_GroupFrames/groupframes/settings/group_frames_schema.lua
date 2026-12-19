@@ -2914,6 +2914,7 @@ local function RenderAurasSection(sectionHost, ctx)
             capabilities = {
                 elementTypes        = { filterStrip = true, tracked = true, missingRaidBuff = true },
                 trackedDisplayTypes = { icon = true, square = true, bar = true, healthTint = true, border = true },
+                showWhenMissing     = true,
                 cancelEligible      = false,
                 maxStripElements    = 4,
                 allowSpecOverride   = true,
