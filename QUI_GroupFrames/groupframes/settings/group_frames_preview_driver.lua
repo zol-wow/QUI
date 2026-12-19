@@ -492,7 +492,11 @@ local function ApplyTextContent(f, member, nameCfg)
                 label = label .. Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR .. member.surname
             end
             local maxLen = tonumber(nameCfg.maxNameLength) or 0
-            if maxLen > 0 then label = label:sub(1, maxLen) end
+            if ns.QUI_GroupFrameNicknames then
+                label = ns.QUI_GroupFrameNicknames.Preview(label, member.isSelf, maxLen)
+            elseif maxLen > 0 then
+                label = label:sub(1, maxLen)
+            end
             nt:SetText(label)
             if nameCfg.nameTextUseClassColor then
                 nt:SetTextColor(ClassColor(member.class))

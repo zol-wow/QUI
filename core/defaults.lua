@@ -4576,6 +4576,13 @@ local defaults = {
     },
     char = {
         keybindOverrides = {},
+        -- Personal names and sharing consent stay out of profile exports and imports.
+        groupFrameNicknames = {
+            personal = "",
+            overrides = "",
+            showShared = false,
+            share = false,
+        },
         clickCast = {
             enabled = true,
             bindings = {},

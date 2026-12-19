@@ -493,7 +493,9 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
             displayName = displayName .. Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR .. "Stormwind"
         end
         local maxLen = nameSettings and nameSettings.maxNameLength or 10
-        if maxLen > 0 and #displayName > maxLen then
+        if ns.QUI_GroupFrameNicknames then
+            displayName = ns.QUI_GroupFrameNicknames.Preview(displayName, index == 1, maxLen)
+        elseif maxLen > 0 and #displayName > maxLen then
             displayName = displayName:sub(1, maxLen)
         end
         nameText:SetText("")

@@ -1763,6 +1763,62 @@ local function RenderPowerSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function RenderNicknames(builder, gui, optionsAPI, contextMode)
+    local settings = EnsureSubTable(QUI.db and QUI.db.char, "groupFrameNicknames")
+    if not settings then return end
+
+    builder.Header(ns.L["Nicknames"])
+    builder.Description(ns.L["These settings apply to this character's party and raid frames across profiles. Nicknames change only the displayed name."])
+    local card = builder.Card()
+    local function refresh()
+        local frames = ns.QUI_GroupFrames
+        if frames and frames.initialized and frames.Nicknames then frames.Nicknames.Configure() end
+        local edit = ns.QUI_GroupFrameEditMode
+        if edit and edit.RefreshTestMode then edit:RefreshTestMode() end
+        if _G.QUI_RefreshGroupFramePreview then _G.QUI_RefreshGroupFramePreview(contextMode) end
+    end
+    local function editor(key, description, errorMessage)
+        local previous = settings[key]
+        local field
+        field = gui:CreateFormEditBox(card.frame, nil, key, settings, function(value)
+            local names = ns.QUI_GroupFrameNicknames
+            if value ~= "" and names and not (key == "personal" and names.Validate(value)
+                or key == "overrides" and names.ParseOverrides(value)) then
+                field:SetValue(previous, true)
+                print(errorMessage)
+                return
+            end
+            previous = value
+            refresh()
+        end, {
+            onEditFocusGained = function() previous = settings[key] end,
+            onEscapePressed = function(box)
+                box:SetText(previous or "")
+                box:ClearFocus()
+            end,
+        }, { description = description })
+        return field
+    end
+    local personal = editor("personal",
+        ns.L["Show this nickname on your own frame. Use up to 16 letters, numbers, spaces, apostrophes, hyphens or underscores. Leave it blank to use your character name."],
+        ns.L["Invalid nickname. Use 1 to 16 characters without markup or leading, trailing or repeated spaces."])
+    local share = gui:CreateFormCheckbox(card.frame, nil, "share", settings, refresh, {
+        description = ns.L["Send only your personal nickname to your current group, including instance groups. Other players may see it for up to three minutes after you stop sharing."],
+    })
+    card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["My Nickname"], personal),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Share My Nickname"], share))
+
+    local overrides = editor("overrides",
+        ns.L["Enter comma-separated Name-Realm=Nickname pairs. Use the full character name, including any surname. Omit the realm only for your own realm. These names take priority and are never sent."],
+        ns.L["Invalid local nicknames. Enter comma-separated Name-Realm=Nickname pairs with up to 16 characters per nickname."])
+    local receive = gui:CreateFormCheckbox(card.frame, nil, "showShared", settings, refresh, {
+        description = ns.L["Receive and display nicknames shared by other group members. You can keep your own nickname private."],
+    })
+    card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Local Nicknames"], overrides),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Show Shared Nicknames"], receive))
+    builder.CloseCard(card)
+end
+
 local function RenderNameSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -1871,6 +1927,7 @@ local function RenderNameSection(sectionHost, ctx)
 
     UpdateNameRows()
     builder.CloseCard(card)
+    RenderNicknames(builder, gui, optionsAPI, groupFrames.contextMode)
     return builder.Height()
 end
 
