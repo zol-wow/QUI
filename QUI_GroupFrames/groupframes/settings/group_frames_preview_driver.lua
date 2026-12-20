@@ -254,8 +254,6 @@ function Driver._BuildRoster(contextMode, count)
     return out
 end
 
-local ROLE_ORDER = { TANK = 1, HEALER = 2, DAMAGER = 3 }
-
 function Driver._PrepareRoster(contextMode, count, layout, gfdb)
     layout = layout or {}
     gfdb = gfdb or {}
@@ -276,34 +274,7 @@ function Driver._PrepareRoster(contextMode, count, layout, gfdb)
         if keep then out[#out + 1] = member end
     end
 
-    local groupBy = contextMode == "raid" and (layout.groupBy or "GROUP") or "NONE"
-    local byName = layout.sortMethod == "NAME"
-    local byRole = layout.sortByRole == true or groupBy == "ROLE"
-    table.sort(out, function(a, b)
-        if groupBy == "GROUP" and a.group ~= b.group then return a.group < b.group end
-        if groupBy == "CLASS" and a.class ~= b.class then return a.class < b.class end
-        if byRole and a.role ~= b.role then
-            return (ROLE_ORDER[a.role] or 9) < (ROLE_ORDER[b.role] or 9)
-        end
-        if byName and a.name ~= b.name then return a.name < b.name end
-        return a.sourceIndex < b.sourceIndex
-    end)
-
-    local selfFirst
-    if contextMode == "raid" then
-        selfFirst = gfdb.raidSelfFirst
-    else
-        selfFirst = gfdb.partySelfFirst
-    end
-    if selfFirst then
-        for i = 2, #out do
-            if out[i].isSelf then
-                local member = table.remove(out, i)
-                table.insert(out, 1, member)
-                break
-            end
-        end
-    end
+    ns.QUI_GroupFrameOrder.SortPreview(out, layout, contextMode == "raid", gfdb, hiddenSet ~= nil)
     return out
 end
 
@@ -674,7 +645,12 @@ local function ApplyDispelOverlay(f, healer, dispelType)
     end
 
     if cfg.showIcon == true then
-        C.ShowDispelTypeIcon(f, dispelType)
+        local slots = C.GetDispelIconSlots(cfg)
+        if slots then
+            C.ShowDispelIconSamples(f, cfg, slots)
+        else
+            C.ShowDispelTypeIcon(f, dispelType)
+        end
     else
         C.HideDispelTypeIcons(f)
     end
