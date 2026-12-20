@@ -1044,7 +1044,14 @@ local function RenderFrameAuras(f, member, auras, now)
             local pin = options.resolve
             options.resolve = function(element)
                 local profile, anchor, x, y, corner = pin(element)
-                if profile and assigned[element] then profile.maxIcons = #assigned[element] end
+                if profile and assigned[element] then
+                    profile.maxIcons = #assigned[element]
+                    if profile.maxIcons > 0 then
+                        corner, x, y = ns.QUI_GroupFrameIconLayout.StripSlot(profile, 1, profile.maxIcons)
+                        -- The pinned first slot already includes block centering.
+                        if profile.grow == "CENTER" then profile.grow = "RIGHT" end
+                    end
+                end
                 return profile, anchor, x, y, corner
             end
             options.icon = function(element, index)

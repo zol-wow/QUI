@@ -263,7 +263,12 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
             count = math.min(count, #sampleIcons)
             if count < 1 then count = 1 end
             local selected = assigned and assigned[element]
-            if selected then count = #selected end
+            local stripProfile
+            if selected then
+                count = #selected
+                stripProfile = ns.AuraGlue.ElementProfile(element)
+                iconSize = stripProfile.iconSize
+            end
 
             local iconAnchor = (IconLayout and IconLayout.GetIconAnchorForGrow
                 and IconLayout.GetIconAnchorForGrow(anchor, growDir)) or anchor
@@ -279,14 +284,17 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
                 local iconFrame = RecycledFrame(frame, "BackdropTemplate")
                 iconFrame:SetSize(iconSize, iconSize)
                 iconFrame:SetFrameLevel(auraLevel)
-                local slotX, slotY = 0, 0
-                if IconLayout and IconLayout.CalculateSlotOffset then
-                    slotX, slotY = IconLayout.CalculateSlotOffset(i, iconSize, spacing, growDir, count, perRow, rowDir)
-                else
-                    slotX = (i - 1) * (iconSize + spacing)
-                end
                 iconFrame:ClearAllPoints()
-                iconFrame:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
+                if stripProfile then
+                    local corner, x, y = IconLayout.StripSlot(stripProfile, i, count)
+                    iconFrame:SetPoint(corner, frame, anchor, x, y)
+                else
+                    local slotX, slotY = (i - 1) * (iconSize + spacing), 0
+                    if IconLayout and IconLayout.CalculateSlotOffset then
+                        slotX, slotY = IconLayout.CalculateSlotOffset(i, iconSize, spacing, growDir, count, perRow, rowDir)
+                    end
+                    iconFrame:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
+                end
                 local iconPx = QUICore.GetPixelSize and QUICore:GetPixelSize(iconFrame) or px
                 ns.SkinBase.ApplyPixelBackdrop(iconFrame, 1, true, false, { borderR, borderG, borderB, 1 }, { 0, 0, 0, 1 })
                 local tex = RecycledTexture(iconFrame, "ARTWORK")

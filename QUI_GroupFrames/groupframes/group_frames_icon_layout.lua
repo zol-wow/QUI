@@ -60,6 +60,28 @@ function IconLayout.CalculateSlotOffset(index, iconSize, spacing, direction, tot
     return x, y
 end
 
+-- CustomAuraContainer pins the finished block to the host. A centered
+-- block still flows from the left corner, even on a short final line.
+function IconLayout.StripSlot(profile, index, count)
+    local grow, size, gap = profile.grow, profile.iconSize, profile.spacing
+    local column = grow == "UP" or grow == "DOWN"
+    local left = grow == "LEFT"
+    local up = grow == "UP" or (not column and profile.wrap == "UP")
+    local perRow = profile.maxPerRow > 0 and profile.maxPerRow or math.max(count, index)
+    local slot, line = (index - 1) % perRow, math.floor((index - 1) / perRow)
+    local step = size + gap
+    local cross = size + (profile.rowSpacing > 0 and profile.rowSpacing or gap)
+    local x = (column and line * cross or slot * step) * (left and -1 or 1)
+    local y = (column and slot * step or line * cross) * (up and 1 or -1)
+    if grow == "CENTER" then
+        local width = size + (math.min(perRow, count) - 1) * step
+        local height = size + math.floor((count - 1) / perRow) * cross
+        x, y = x - width / 2, y + (up and -height or height) / 2
+    end
+    local corner = (up and "BOTTOM" or "TOP") .. (left and "RIGHT" or "LEFT")
+    return corner, profile.offsetX + x, profile.offsetY + y
+end
+
 local function ComposeAnchor(horizontal, vertical)
     if vertical == "TOP" then
         if horizontal == "LEFT" then return "TOPLEFT" end

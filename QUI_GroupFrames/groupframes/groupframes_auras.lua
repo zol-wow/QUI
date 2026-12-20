@@ -214,10 +214,10 @@ local GetAuraSlots = C_UnitAuras and C_UnitAuras.GetAuraSlots
 local GetAuraDataBySlot = C_UnitAuras and C_UnitAuras.GetAuraDataBySlot
 
 local function ClassifyDispellable(unit, instID)
-    if not instID or IsSecretValue(instID) then return nil end
+    if IsSecretValue(instID) or not instID then return nil end
     if not IsAuraFilteredOut then return nil end
     local filteredOut = IsAuraFilteredOut(unit, instID, DISPEL_FILTER) -- @secret-safe: caller-gated: ClassifyDispellable runs only from the full-scan (703) / delta (766) paths behind AurasAreSecret
-    if filteredOut == nil or IsSecretValue(filteredOut) then return nil end
+    if IsSecretValue(filteredOut) or filteredOut == nil then return nil end
     return filteredOut == false
 end
 
@@ -395,17 +395,19 @@ end
 -- <<< QUI_TEST_EXTRACT RebuildDebuffMaps
 
 local function ResolveAuraBucket(unit, auraData)
-    if not auraData then return nil end
+    if IsSecretValue(auraData) or not auraData
+        or (Helpers.CanAccessTable and not Helpers.CanAccessTable(auraData)) then return nil end
 
     local instID = auraData.auraInstanceID
+    if IsSecretValue(instID) then return nil end -- @secret-policy: reject-secret-ids — rescan instead of probing
     if instID and IsAuraFilteredOut then
         local buffFiltered = IsAuraFilteredOut(unit, instID, "HELPFUL") -- @secret-safe: caller-gated: ResolveAuraBucket runs only from the delta path behind the 766 AurasAreSecret gate
-        if buffFiltered ~= nil and not IsSecretValue(buffFiltered) then
+        if not IsSecretValue(buffFiltered) and buffFiltered ~= nil then
             if buffFiltered == false then
                 return "buffs"
             end
             local debuffFiltered = IsAuraFilteredOut(unit, instID, "HARMFUL") -- @secret-safe: caller-gated: same delta-path AurasAreSecret gate as the HELPFUL probe above
-            if debuffFiltered ~= nil and not IsSecretValue(debuffFiltered) then
+            if not IsSecretValue(debuffFiltered) and debuffFiltered ~= nil then
                 if debuffFiltered == false then
                     return "debuffs"
                 end
@@ -773,7 +775,7 @@ local function ScanUnitAurasLegacy(unit, cache)
     end
 
     local buffs = GetUnitAuras(unit, "HELPFUL") -- @secret-safe: caller-gated: same ScanUnitAuras AurasAreSecret gate as the HARMFUL scan above
-    if buffs then
+    if not IsSecretValue(buffs) and buffs and (not Helpers.CanAccessTable or Helpers.CanAccessTable(buffs)) then
         CopyReadableAuras(buffs, cache.buffs)
     end
     return true
@@ -878,6 +880,7 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
 
             for i = 1, #updateInfo.updatedAuraInstanceIDs do
                 local instID = updateInfo.updatedAuraInstanceIDs[i]
+                if IsSecretValue(instID) then return false end -- @secret-policy: reject-secret-ids — rescan
                 local bucketName = nil
                 if cache.buffsByID[instID] then
                     bucketName = "buffs"
@@ -918,6 +921,7 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
     if updateInfo.removedAuraInstanceIDs then
         for i = 1, #updateInfo.removedAuraInstanceIDs do
             local instID = updateInfo.removedAuraInstanceIDs[i]
+            if IsSecretValue(instID) then return false end -- @secret-policy: reject-secret-ids — rescan
             local rb = cache.buffsByID[instID]
             if rb then
                 local removed = RemoveAuraFromBucket(cache, "buffs", instID)
@@ -1772,7 +1776,30 @@ do
     events:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     events:RegisterEvent("GROUP_ROSTER_UPDATE")
     events:RegisterEvent("PLAYER_ROLES_ASSIGNED")
-    events:SetScript("OnEvent", function()
+    -- Spell lists also depend on reaction, which can change without UNIT_AURA.
+    local function RefreshIdentity(unit, frames)
+        if not frames then return end
+        for _, frame in ipairs(frames) do
+            local plan = frame._quiDebuffPriority
+            if plan and plan.identity and #plan > 1 and plan.unit == unit and frame:IsShown() then
+                Priority.Update(frame, unit, unitAuraCache[unit], true)
+            end
+        end
+    end
+    events:RegisterEvent("UNIT_FLAGS")
+    events:RegisterEvent("UNIT_FACTION")
+    events:SetScript("OnEvent", function(_, event, unit)
+        if event == "UNIT_FLAGS" or event == "UNIT_FACTION" then
+            local GF = ns.QUI_GroupFrames
+            local map = GF and GF.unitFrameMap
+            if not map or IsSecretValue(unit) then return end
+            if unit == "player" then
+                for token, frames in pairs(map) do RefreshIdentity(token, frames) end
+            else
+                RefreshIdentity(unit, map[unit])
+            end
+            return
+        end
         if pending then return end
         pending = true
         C_Timer.After(0, RefreshAuraContext)

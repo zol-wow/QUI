@@ -982,8 +982,8 @@ function R.RenderIcon(self, frame, element, matches)
         container:Show()
     end
 
-    local iconSize = SafeToNumber(element.iconSize, 14)
-    if iconSize <= 0 then iconSize = 14 end
+    local iconSize = SafeToNumber(element.iconSize, strip and 22 or 14)
+    if iconSize <= 0 then iconSize = strip and 22 or 14 end
     local growDir = element.growDirection or "RIGHT"
     local spacing = SafeToNumber(element.spacing, 2)
     local anchor = element.anchor or "TOPLEFT"
@@ -1018,12 +1018,8 @@ function R.RenderIcon(self, frame, element, matches)
         or state._offY ~= offY
         or state._bottomPad ~= bottomPad
         or state._perRow ~= perRow
-    if strip then
-        if layoutChanged then
-            state._stripAnchor = growDir == "CENTER" and "LEFT" or ns.AuraSkin.LayoutAnchor(ns.AuraGlue.ElementProfile(element))
-        end
-        iconAnchor = state._stripAnchor
-        if growDir == "UP" or growDir == "DOWN" then rowDir = "RIGHT" end
+    if strip and layoutChanged then
+        state._stripProfile = ns.AuraGlue.ElementProfile(element)
     end
     state._count = count
     state._rowGap = rowGap
@@ -1052,21 +1048,16 @@ function R.RenderIcon(self, frame, element, matches)
 
         if layoutChanged then
             icon:ClearAllPoints()
-            local slotX, slotY = 0, 0
-            if IL and IL.CalculateSlotOffset then
-                slotX, slotY = IL.CalculateSlotOffset(idx, iconSize, spacing, growDir, count, perRow, rowDir)
+            if strip then
+                local corner, x, y = IL.StripSlot(state._stripProfile, idx, count)
+                icon:SetPoint(corner, frame, anchor, x, y)
             else
-                slotX = (idx - 1) * (iconSize + spacing)
-            end
-            if strip and perRow > 0 and rowGap > 0 then
-                local gap = math.floor((idx - 1) / perRow) * (rowGap - spacing)
-                if growDir == "UP" or growDir == "DOWN" then
-                    slotX = slotX + gap
-                else
-                    slotY = slotY + (rowDir == "UP" and gap or -gap)
+                local slotX, slotY = (idx - 1) * (iconSize + spacing), 0
+                if IL and IL.CalculateSlotOffset then
+                    slotX, slotY = IL.CalculateSlotOffset(idx, iconSize, spacing, growDir, count, perRow, rowDir)
                 end
+                icon:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
             end
-            icon:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
         end
 
         ApplyIconData(icon, unit, element, ordered[idx], cfgGen, br, bg, bb, ba, borderCurve)
