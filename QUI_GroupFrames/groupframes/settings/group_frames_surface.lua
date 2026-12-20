@@ -368,6 +368,54 @@ local function BindPreviewBody(body, getContextMode)
     end
 end
 
+local function BuildHistoryControls(contextDropdown)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not contextDropdown then return end
+    local row = contextDropdown.row
+    local function Replay(forward)
+        -- Commit a focused form before replay can hide it and trigger a late edit.
+        local focus = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+        local parent = focus and focus.GetParent and focus:GetParent()
+        if parent and not parent._quiBeginFormEdit and parent.GetParent then parent = parent:GetParent() end
+        if parent and parent._quiBeginFormEdit and focus.ClearFocus then focus:ClearFocus() end
+        local mode, sections = history.Replay(forward)
+        if not mode then return end
+        State.invalidateTabBodies()
+        contextDropdown.dropdown:SetValue(mode, true)
+        if mode ~= State.contextMode then
+            SetContextMode(mode)
+        else
+            State.repaintTabs(false)
+        end
+        ns.QUI_GroupFramesSettingsSchema.RefreshHistory(mode, sections)
+    end
+    local undo = GUI:CreateButton(row, ns.L["Undo"], 72, 24, function() Replay(false) end,
+        "ghost", ns.L["Undo the last Party or Raid settings change in this profile."])
+    local redo = GUI:CreateButton(row, ns.L["Redo"], 72, 24, function() Replay(true) end,
+        "ghost", ns.L["Reapply the last Group Frames change you undid."])
+    redo:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    undo:SetPoint("RIGHT", redo, "LEFT", -6, 0)
+
+    local function Update()
+        local canUndo, canRedo = history.Available()
+        undo:SetEnabled(canUndo)
+        redo:SetEnabled(canRedo)
+    end
+    local function Activate()
+        history.onChanged = Update
+        row:RegisterEvent("PLAYER_REGEN_DISABLED")
+        row:RegisterEvent("PLAYER_REGEN_ENABLED")
+        Update()
+    end
+    row:SetScript("OnEvent", Update)
+    row:HookScript("OnShow", Activate)
+    row:HookScript("OnHide", function()
+        if history.onChanged == Update then history.onChanged = nil end
+        row:UnregisterAllEvents()
+    end)
+    if row:IsVisible() then Activate() end
+end
+
 local function BuildTileBody(body, _, _, feature)
     local tabModel = EnsureTabModel(feature)
     local DROPDOWN_ROW_H = 30
@@ -395,10 +443,13 @@ local function BuildTileBody(body, _, _, feature)
                     description = ns.L["Switch between Party and Raid frame settings. Spotlight is only available for Raid frames."],
                 },
                 height = DROPDOWN_ROW_H,
+                width = 300,
+                config = { labelWidth = 120 },
                 onChanged = function(value)
                     SetContextMode(value)
                 end,
             })
+            BuildHistoryControls(contextDropdown)
         end,
         getTabs = function()
             return tabModel:GetTabs()
@@ -553,10 +604,11 @@ local function HidePreview()
     if State.previewPanel then State.previewPanel.Hide() end
 end
 
-local function InvalidateTabBodies()
+local function InvalidateTabBodies(rebind)
     if State.invalidateTabBodies then
         State.invalidateTabBodies()
     end
+    if rebind and State.repaintTabs then State.repaintTabs(false) end
 end
 
 ns.QUI_GroupFramesSettingsSurface = {

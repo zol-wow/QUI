@@ -178,7 +178,10 @@ Registry:RegisterFeature(Schema.Feature({
             minHeight = 80,
             getContextKey = function()
                 local surface = ns.QUI_GroupFramesSettingsSurface
-                return surface and surface.GetContextMode() or "party"
+                local mode = surface and surface.GetContextMode() or "party"
+                -- Undo can change a cached editor's bindings without switching groups.
+                local history = ns.QUI_GroupFramesHistory
+                return mode .. "/" .. (history and history.auraRevision or 0)
             end,
             build = BuildAurasGroupContent,
         }),

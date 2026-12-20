@@ -3,6 +3,7 @@ local QUICore = ns.Addon
 local LSM = ns.LSM
 local Helpers = ns.Helpers
 local Chrome = ns.QUI_GroupFrameChrome
+local Order = ns.QUI_GroupFrameOrder
 local IsSecretValue = Helpers.IsSecretValue
 local SafeValue = Helpers.SafeValue
 local SafeToNumber = Helpers.SafeToNumber
@@ -94,6 +95,8 @@ local _state = {
         "UNIT_NAME_UPDATE",
         "UNIT_LEVEL",
         "UNIT_CONNECTION",
+        "PLAYER_FLAGS_CHANGED",
+        "UNIT_CLASSIFICATION_CHANGED",
     },
     defaultColors = ns.QUI_GroupFrameChrome.DEFAULT_COLORS,
     backdropReapplyInterval = 0.5,
@@ -165,23 +168,13 @@ end
 
 function QUI_GF.SetFrameUnit(frame, unit)
     if not frame then return end
-    GetFrameState(frame).groupUnit = unit
+    local state = GetFrameState(frame)
+    if QUI_GF.Status and state.groupUnit ~= unit then QUI_GF.Status.Clear(frame) end
+    state.groupUnit = unit
 end
 
-local RAID_SECTION_ROLE_ORDER = { "TANK", "HEALER", "DAMAGER", "NONE" }
-local RAID_SECTION_CLASS_ORDER = {
-    "WARRIOR", "DEATHKNIGHT", "PALADIN", "MONK", "PRIEST", "SHAMAN", "DRUID",
-    "ROGUE", "MAGE", "WARLOCK", "HUNTER", "DEMONHUNTER", "EVOKER",
-}
-local RAID_SECTION_ROLE_PRIORITY = {}
-local RAID_SECTION_CLASS_PRIORITY = {}
-for i, role in ipairs(RAID_SECTION_ROLE_ORDER) do
-    RAID_SECTION_ROLE_PRIORITY[role] = i
-end
-for i, classFile in ipairs(RAID_SECTION_CLASS_ORDER) do
-    RAID_SECTION_CLASS_PRIORITY[classFile] = i
-end
-local MAX_RAID_SECTION_HEADERS = #RAID_SECTION_CLASS_ORDER
+local RAID_SECTION_ROLE_ORDER = Order.roles.tokens
+local MAX_RAID_SECTION_HEADERS = #Order.classes.tokens + 1 -- one section for unknown classes
 local GetRaidDisplaySections
 local GetRaidSectionUnitsPerColumn
 local CalculateRaidSectionHeaderSize
@@ -336,8 +329,6 @@ local POWER_COLORS = {
     [17] = { 0.79, 0.26, 0.99 },
     [18] = { 1, 0.61, 0 },
 }
-
-local ROLE_SORT_ORDER = { TANK = 1, HEALER = 2, DAMAGER = 3, NONE = 4 }
 
 local function IsNPCPartyMember(unit)
     return UnitExists(unit) and not UnitIsPlayer(unit)
@@ -662,6 +653,7 @@ local function InvalidateCache()
     Chrome.InvalidateAssetCache()
     _state.cachedVDB_party = nil
     _state.cachedVDB_raid = nil
+    _state.partyFade, _state.raidFade = nil, nil
     InvalidateDispelColors()
 end
 
@@ -884,6 +876,7 @@ local function UpdateHealth(frame)
     local Feeder = ns.QUI_GFDispelFeeder
 
     if not UnitExists(unit) then
+        _state.ResetAlpha(frame, true)
         if frame.healthBar then frame.healthBar:SetValue(0) end
         local Render = ns.QUI_GroupFrameAuraRender
         if Render and Render.SyncHealthBarTint then
@@ -904,8 +897,8 @@ local function UpdateHealth(frame)
         Feeder.SetLifeGate(frame, not isDeadOrGhost)
     end
 
+    local healthPct = 0
     if frame.healthBar then
-        local healthPct = 0
         if isDeadOrGhost then
             frame.healthBar:SetValue(0)
         else
@@ -947,29 +940,25 @@ local function UpdateHealth(frame)
 
         if statusKey ~= frame._lastStatusKey then
             frame._lastStatusKey = statusKey
-            local state = GetFrameState(frame)
             if statusKey == 1 then
                 frame.statusText:SetText(ns.L["OFFLINE"])
                 frame.statusText:SetTextColor(COLORS.OFFLINE[1], COLORS.OFFLINE[2], COLORS.OFFLINE[3])
                 frame.statusText:Show()
-                state.lifeFaded = true
             elseif statusKey == 2 or statusKey == 3 then
                 frame.statusText:SetText(statusKey == 3 and ns.L["GHOST"] or ns.L["DEAD"])
                 frame.statusText:SetTextColor(COLORS.DEAD[1], COLORS.DEAD[2], COLORS.DEAD[3])
                 frame.statusText:Show()
-                state.lifeFaded = true
-                frame:SetAlpha(0.65)
             else
                 frame.statusText:Hide()
-                if state.lifeFaded then
-                    _state.ReleaseLifeFade(frame, unit)
-                end
             end
         end
     end
 
     local isRaid = frame._isRaid
     local healthSettings = GetHealthSettings(isRaid)
+    if frame.statusText or (healthSettings and healthSettings.fadeHealthy) then
+        _state.UpdateFrameAlpha(frame, unit, healthSettings, isConnected, isDeadOrGhost)
+    end
     if frame.healthText and healthSettings and healthSettings.showHealthText ~= false then
         if not isConnected then
             frame.healthText:SetText("")
@@ -979,10 +968,13 @@ local function UpdateHealth(frame)
             local style = healthSettings.healthDisplayStyle or "percent"
             local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
             local pctFmt = healthSettings.hideHealthPercentSymbol and "%.0f" or "%.0f%%"
+            -- Reuse the bar's opaque percentage for its label.
+            if not frame.healthBar and style ~= "absolute" and style ~= "deficit" then
+                healthPct = GetHealthPct(unit)
+            end
             local ok
             if style == "percent" then
-                local pct = GetHealthPct(unit)
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, pct)
+                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
             elseif style == "absolute" then
                 local hp = UnitHealth(unit, true)
                 if abbr then
@@ -992,12 +984,11 @@ local function UpdateHealth(frame)
                 end
             elseif style == "both" then
                 local hp = UnitHealth(unit, true)
-                local pct = GetHealthPct(unit)
                 local bothFmt = healthSettings.hideHealthPercentSymbol and "%s | %.0f" or "%s | %.0f%%"
                 if abbr then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), pct)
+                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), healthPct)
                 else
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, pct)
+                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, healthPct)
                 end
             elseif style == "deficit" then
                 local miss = UnitHealthMissing(unit, true)
@@ -1013,8 +1004,7 @@ local function UpdateHealth(frame)
                     ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "-%s", miss)
                 end
             else
-                local pct = GetHealthPct(unit)
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, pct)
+                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
             end
             if not ok then
                 frame.healthText:SetText("")
@@ -1104,21 +1094,7 @@ local function UpdateName(frame)
     local isRaid = frame._isRaid
     local nameSettings = GetNameSettings(isRaid)
     Chrome.AnchorBottomPadded(frame, GetVisualDB(isRaid), frame._bottomPad)
-    if nameSettings and nameSettings.showName == false then
-        frame.nameText:SetText("")
-        return
-    end
-
-    if not UnitExists(unit) then return end
-
-    local name = Helpers.GetUnitDisplayName(unit, nameSettings and nameSettings.showLastName)
-    if not IsSecretValue(name) and not name then return end
-
-    local maxLen = nameSettings and nameSettings.maxNameLength or 10
-    if maxLen > 0 then
-        name = Helpers.TruncateUTF8(name, maxLen)
-    end
-    frame.nameText:SetText(name)
+    if not QUI_GF.SetNameText(frame, unit, nameSettings) then return end
 
     if nameSettings and nameSettings.nameTextUseClassColor then
         local _, class = UnitClass(unit)
@@ -1134,6 +1110,40 @@ local function UpdateName(frame)
     end
     local tc = nameSettings and nameSettings.nameTextColor or COLORS.WHITE
     frame.nameText:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
+end
+
+function QUI_GF.SetNameText(frame, unit, nameSettings)
+    if (nameSettings and nameSettings.showName == false) or not UnitExists(unit) then
+        frame.nameText:SetText("")
+        return false
+    end
+
+    local name = Helpers.GetUnitDisplayName(unit, nameSettings and nameSettings.showLastName)
+    if not IsSecretValue(name) then
+        if not name then
+            frame.nameText:SetText("")
+            return false
+        end
+        if QUI_GF.Nicknames then name = QUI_GF.Nicknames.ForUnit(unit) or name end
+    end
+    local maxLen = nameSettings and nameSettings.maxNameLength or 10
+    if maxLen > 0 then name = Helpers.TruncateUTF8(name, maxLen) end
+    frame.nameText:SetText(name)
+    return true
+end
+
+-- A nickname update only changes text, even during combat.
+function QUI_GF:RefreshNameText(changedUnit)
+    for unit, list in pairs(self.unitFrameMap) do
+        if not changedUnit or changedUnit == unit then
+            for i = 1, #list do
+                local frame = list[i]
+                if frame.nameText and self.GetFrameUnit(frame) == unit then
+                    self.SetNameText(frame, unit, GetNameSettings(frame._isRaid))
+                end
+            end
+        end
+    end
 end
 
 local function UpdateAbsorbs(frame, _unit, _maxHP)
@@ -1679,27 +1689,6 @@ local function UpdatePhaseIcon(frame)
     end
 end
 
-local function UpdateConnection(frame)
-    if not frame then return end
-    local unit = QUI_GF.GetFrameUnit(frame)
-    if not unit then return end
-
-    local isConnected, isDead = GetUnitLifeState(unit)
-    local state = GetFrameState(frame)
-
-    if not isConnected and UnitExists(unit) then
-        state.lifeFaded = true
-        frame:SetAlpha(0.5)
-    elseif isDead then
-        state.lifeFaded = true
-        frame:SetAlpha(0.65)
-    elseif state.lifeFaded then
-        _state.ReleaseLifeFade(frame, unit)
-    elseif state.outOfRange == nil then
-        frame:SetAlpha(1)
-    end
-end
-
 local function UpdateTargetHighlight(frame)
     if not frame or not frame.targetHighlight then return end
     local unit = QUI_GF.GetFrameUnit(frame)
@@ -2150,7 +2139,7 @@ local function UpdateFrame(frame)
     UpdateTargetMarker(frame)
     UpdateLeaderIcon(frame)
     UpdatePhaseIcon(frame)
-    UpdateConnection(frame)
+    if QUI_GF.Status then QUI_GF.Status.Update(frame) end
     UpdateTargetHighlight(frame)
     UpdateDispelOverlay(frame)
     UpdatePortrait(frame)
@@ -2199,6 +2188,7 @@ local function DecorateGroupFrame(frame)
 
         frame:HookScript("OnAttributeChanged", function(self, key, value)
             if key ~= "unit" then return end
+            if IsSecretValue(value) then value = nil end
             local oldUnit = QUI_GF.GetFrameUnit(self)
             if not oldUnit and not value then return end
 
@@ -2209,6 +2199,7 @@ local function DecorateGroupFrame(frame)
             end
 
             if not value then
+                _state.ResetAlpha(self)
                 _state.unitGuidCache[self] = nil
                 if self.summonIcon then self.summonIcon:Hide() end
                 local GFADisable = ns.QUI_GroupFrameAuras
@@ -2233,8 +2224,12 @@ local function DecorateGroupFrame(frame)
                 _state.unitGuidCache[self] = newGuid
             end
 
-            if oldGuid and newGuid and oldGuid == newGuid then return end
+            if oldUnit == value and oldGuid and newGuid and oldGuid == newGuid then
+                if QUI_GF.Status then QUI_GF.Status.Update(self) end
+                return
+            end
 
+            if oldUnit == value and QUI_GF.Status then QUI_GF.Status.Clear(self) end
             self._quiRosterAuraDirty = true
             UpdateFrame(self)
         end)
@@ -2677,7 +2672,8 @@ local PARTY_NAMELIST_UNITS = { "player", "party1", "party2", "party3", "party4" 
 
 local function BuildPartyNameListEntries(layout, hiddenSet)
     local entries = {}
-    local needRole = layout.hideDPS == true or layout.sortByRole == true
+    local plan = Order.Resolve(layout, false, true)
+    local needRole = layout.hideDPS == true or plan.byRole
     for i = 1, #PARTY_NAMELIST_UNITS do
         local unit = PARTY_NAMELIST_UNITS[i]
         if UnitExists(unit) then
@@ -2693,7 +2689,7 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
                 local role = "NONE"
                 if needRole then
                     role = UnitGroupRolesAssigned(unit)
-                    if IsSecretValue(role) or not role then role = "NONE" end
+                    role = IsSecretValue(role) and "NONE" or Order.Role(role)
                 end
                 local keep = not Helpers.NameListContains(hiddenSet, name)
                 if keep and layout.hideDPS == true then
@@ -2702,26 +2698,20 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
                     keep = role == "TANK" or role == "HEALER"
                 end
                 if keep then
-                    entries[#entries + 1] = { name = name, role = role, index = i }
+                    local classFile
+                    if plan.byClass then
+                        local _, token = UnitClass(unit)
+                        if not IsSecretValue(token) then classFile = Order.Class(token) end
+                    end
+                    entries[#entries + 1] = {
+                        name = name, role = role, index = i, classFile = classFile or "UNKNOWN", sortName = name,
+                    }
                 end
             end
         end
     end
 
-    if layout.sortByRole == true then
-        table_sort(entries, function(a, b)
-            local pa = RAID_SECTION_ROLE_PRIORITY[a.role] or 99
-            local pb = RAID_SECTION_ROLE_PRIORITY[b.role] or 99
-            if pa ~= pb then return pa < pb end
-            return a.index < b.index
-        end)
-    elseif layout.sortMethod == "NAME" then
-        table_sort(entries, function(a, b)
-            if a.name ~= b.name then return a.name < b.name end
-            return a.index < b.index
-        end)
-    end
-
+    table_sort(entries, function(a, b) return Order.Less(plan, a, b) end)
     return entries
 end
 
@@ -2838,23 +2828,14 @@ local function ConfigurePartyHeader(header)
         -- section path — set nameList/sortMethod FIRST so no intermediate
         -- state leaves the header filterless, then clear roleFilter/groupBy
         -- (a set roleFilter would make the header ignore nameList entirely).
+        header._quiSecondaryOrder = nil
         _state.SetHeaderAttributeIfChanged(header, "nameList", nameListInfo.nameList)
         _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAMELIST")
         _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
         _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
         _state.SetHeaderAttributeIfChanged(header, "roleFilter", nil)
     else
-        if layout.sortByRole then
-            _state.SetHeaderAttributeIfChanged(header, "groupBy", "ASSIGNEDROLE")
-            _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "TANK,HEALER,DAMAGER,NONE")
-        else
-            _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
-            _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
-        end
-        -- NAMELIST sorting only exists in include-list mode; restore the
-        -- layout sort when leaving it (change-guard no-ops otherwise).
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", layout.sortMethod or "INDEX")
-
+        _state.ConfigureMemberOrder(header, Order.Resolve(layout, false))
         _state.SetHeaderAttributeIfChanged(header, "roleFilter", layout.hideDPS and "TANK,HEALER" or nil)
         -- Cleared LAST when leaving include-list mode: while roleFilter/groupBy
         -- are being restored above, a still-set nameList keeps the header in a
@@ -2927,33 +2908,121 @@ local function ConfigureRaidHeader(header)
         end
     end
 
-    if groupBy == "NONE" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
-        _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupLimit < 8 and groupFilter or nil)
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", nil)
-    elseif groupBy == "GROUP" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "GROUP")
-        _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupFilter)
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", groupFilter)
-    elseif groupBy == "ROLE" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "ASSIGNEDROLE")
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "TANK,HEALER,DAMAGER,NONE")
-    elseif groupBy == "CLASS" then
-        _state.SetHeaderAttributeIfChanged(header, "groupBy", "CLASS")
-        _state.SetHeaderAttributeIfChanged(header, "groupingOrder", "WARRIOR,DEATHKNIGHT,PALADIN,MONK,PRIEST,SHAMAN,DRUID,ROGUE,MAGE,WARLOCK,HUNTER,DEMONHUNTER,EVOKER")
-    end
-
-    if layout.sortByRole and groupBy ~= "ROLE" then
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAME")
-    else
-        _state.SetHeaderAttributeIfChanged(header, "sortMethod", layout.sortMethod or "INDEX")
-    end
+    _state.SetHeaderAttributeIfChanged(header, "groupFilter", groupLimit < 8 and groupFilter or nil)
+    _state.ConfigureMemberOrder(header, Order.Resolve(layout, true))
 end
 
 _state.SetHeaderAttributeIfChanged = function(header, name, value)
     if header:GetAttribute(name) ~= value then
         header:SetAttribute(name, value)
     end
+end
+
+-- SecureGroupHeaderTemplate supports one grouping key. For two keys, ask it
+-- to display a permutation of its current members once, outside combat. Restore
+-- its live filters synchronously without triggering another layout. The next
+-- secure roster event can immediately admit newcomers with the primary order.
+do
+local function ReadMember(unit, slot)
+    local name, classFile, role
+    local raidIndex = unit:match("^raid(%d+)$")
+    if raidIndex then
+        local _
+        name, _, _, _, _, classFile, _, _, _, _, _, role = GetRaidRosterInfo(tonumber(raidIndex))
+    else
+        local player, realm = UnitName(unit)
+        if IsSecretValue(player) or IsSecretValue(realm) or not player then return end
+        name = realm and realm ~= "" and (player .. "-" .. realm) or player
+        classFile = select(2, UnitClass(unit))
+        role = UnitGroupRolesAssigned(unit)
+    end
+    if IsSecretValue(name) or not name or IsSecretValue(classFile) or IsSecretValue(role) then return end
+    return { name = name, index = slot, classFile = Order.Class(classFile), role = Order.Role(role) }
+end
+
+local function ApplySecondaryOrder(header)
+    local plan = header._quiSecondaryOrder
+    if not plan or not header:IsVisible() or header:GetAttribute("nameList") then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+
+    local entries, seen = {}, {}
+    for i = 1, 40 do
+        local child = header:GetAttribute("child" .. i)
+        local unit = child and child:GetAttribute("unit")
+        if IsSecretValue(unit) then return end
+        if not unit then break end
+        local member = ReadMember(unit, i)
+        if not member or seen[member.name] then return end
+        seen[member.name] = true
+        entries[i] = member
+    end
+    table_sort(entries, function(a, b) return Order.Less(plan, a, b) end)
+    local names, changed = {}, false
+    for i, member in ipairs(entries) do
+        names[i] = member.name
+        if member.index ~= i then changed = true end
+    end
+    if not changed then return end
+
+    local groupFilter = header:GetAttribute("groupFilter")
+    local roleFilter = header:GetAttribute("roleFilter")
+    if groupFilter then header:SetAttributeNoHandler("groupFilter", nil) end
+    if roleFilter then header:SetAttributeNoHandler("roleFilter", nil) end
+    header:SetAttributeNoHandler("sortMethod", "NAMELIST")
+    ns.SafeCallMethod("report", header, "SetAttribute", "nameList", table_concat(names, ","))
+    header:SetAttributeNoHandler("nameList", nil)
+    header:SetAttributeNoHandler("sortMethod", plan.method)
+    if groupFilter then header:SetAttributeNoHandler("groupFilter", groupFilter) end
+    if roleFilter then header:SetAttributeNoHandler("roleFilter", roleFilter) end
+end
+
+-- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility. The secure
+-- header also rebinds on any UNIT_NAME_UPDATE, even for an unrelated unit.
+local function OnHeaderEvent(header, event)
+    if event ~= "UNIT_NAME_UPDATE" or _state.orderRefreshPending or not header._quiSecondaryOrder
+        or not header:IsVisible() then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+    _state.orderRefreshPending = true
+    C_Timer.After(0, function()
+        _state.orderRefreshPending = nil
+        _state.ApplyMemberOrder()
+    end)
+end
+
+function _state.ConfigureMemberOrder(header, plan, group)
+    local key = plan.primary or (group and "GROUP")
+    -- A visible header requires a groupingOrder at every update with groupBy set.
+    if not key then _state.SetHeaderAttributeIfChanged(header, "groupBy", nil) end
+    _state.SetHeaderAttributeIfChanged(header, "groupingOrder", plan.csv or group)
+    if key then _state.SetHeaderAttributeIfChanged(header, "groupBy", key) end
+    _state.SetHeaderAttributeIfChanged(header, "sortMethod", plan.method)
+
+    if plan.secondary then
+        header._quiSecondaryOrder = plan
+        if not header._quiOrderHook then
+            header._quiOrderHook = true
+            header:HookScript("OnEvent", OnHeaderEvent)
+        end
+    elseif header._quiSecondaryOrder then
+        header._quiSecondaryOrder = nil
+        _state.RefreshHeaderRoster(header)
+    end
+end
+
+function _state.ApplyMemberOrder()
+    if IsInRaid() then
+        if QUI_GF.headers.raid then ApplySecondaryOrder(QUI_GF.headers.raid) end
+        for _, header in ipairs(QUI_GF.raidGroupHeaders) do ApplySecondaryOrder(header) end
+    elseif QUI_GF.headers.party then
+        ApplySecondaryOrder(QUI_GF.headers.party)
+    end
+end
 end
 
 local function ConfigureRaidGroupHeaders()
@@ -2977,11 +3046,10 @@ local function ConfigureRaidGroupHeaders()
     end
     local columnAnchorPoint = GetRaidColumnAnchorPoint(layout, grow)
 
-    local sortMethod = layout.sortMethod or "INDEX"
-    local sortByRole = layout.sortByRole
     local db = GetSettings()
     local useNameListSections = _state.UseRaidNameListSections(db, layout)
     local sections = useNameListSections and GetRaidDisplaySections() or nil
+    local plan = not useNameListSections and Order.Resolve(layout, true)
     local groupLimit = _state.GetRaidGroupLimit(layout)
 
     for g, header in ipairs(QUI_GF.raidGroupHeaders) do
@@ -3000,6 +3068,7 @@ local function ConfigureRaidGroupHeaders()
             _state.SetHeaderAttributeIfChanged(header, "columnAnchorPoint", columnAnchorPoint)
             _state.SetHeaderAttributeIfChanged(header, "sortDir", "ASC")
 
+            if useNameListSections or g > groupLimit then header._quiSecondaryOrder = nil end
             if section then
                 local unitsPerColumn = math_max(1, math_min(section.memberCount, GetRaidSectionUnitsPerColumn(layout)))
                 _state.SetHeaderAttributeIfChanged(header, "maxColumns", math_max(1, math.ceil(section.memberCount / unitsPerColumn)))
@@ -3022,16 +3091,9 @@ local function ConfigureRaidGroupHeaders()
                 _state.SetHeaderAttributeIfChanged(header, "maxColumns", 1)
                 _state.SetHeaderAttributeIfChanged(header, "unitsPerColumn", 5)
                 if g <= groupLimit then
-                    _state.SetHeaderAttributeIfChanged(header, "groupBy", "GROUP")
                     _state.SetHeaderAttributeIfChanged(header, "groupFilter", tostring(g))
-                    _state.SetHeaderAttributeIfChanged(header, "groupingOrder", tostring(g))
+                    _state.ConfigureMemberOrder(header, plan, tostring(g))
                     _state.SetHeaderAttributeIfChanged(header, "nameList", nil)
-
-                    if sortByRole then
-                        _state.SetHeaderAttributeIfChanged(header, "sortMethod", "NAME")
-                    else
-                        _state.SetHeaderAttributeIfChanged(header, "sortMethod", sortMethod)
-                    end
                 else
                     _state.SetHeaderAttributeIfChanged(header, "groupBy", nil)
                     _state.SetHeaderAttributeIfChanged(header, "groupFilter", nil)
@@ -3569,7 +3631,7 @@ local function CreateSpotlightHeader()
         header:Show()
     else
         header:Hide()
-        if not QUI_GF.testMode then container:Hide() end
+        if not container._previewFrames then container:Hide() end
     end
 
     C_Timer.After(0, function()
@@ -3634,10 +3696,7 @@ _state.GetPopulatedRaidGroups = function()
 end
 
 local function NormalizeRaidRole(role)
-    if role == "TANK" or role == "HEALER" or role == "DAMAGER" then
-        return role
-    end
-    return "NONE"
+    return IsSecretValue(role) and "NONE" or Order.Role(role)
 end
 
 _state.GetRaidSortNameParts = function(name)
@@ -3715,34 +3774,6 @@ _state.GetStableRaidRosterRole = function(name, unit, rosterRole, unitMatchesRos
     return role
 end
 
-local function CompareRaidSectionMembers(a, b, sortMethod, sortByRole, playerFirst)
-    if playerFirst and a.isPlayer ~= b.isPlayer then
-        return a.isPlayer
-    end
-
-    if sortByRole and a.role ~= b.role then
-        return (RAID_SECTION_ROLE_PRIORITY[a.role] or 99) < (RAID_SECTION_ROLE_PRIORITY[b.role] or 99)
-    end
-
-    if sortMethod == "NAME" then
-        if a.sortName ~= b.sortName then
-            return a.sortName < b.sortName
-        end
-        if a.sortRealm ~= b.sortRealm then
-            return a.sortRealm < b.sortRealm
-        end
-        if a.name ~= b.name then
-            return a.name < b.name
-        end
-    else
-        if a.index ~= b.index then
-            return a.index < b.index
-        end
-    end
-
-    return a.index < b.index
-end
-
 GetRaidDisplaySections = function()
     if not IsInRaid() then
         wipe(_state.raidRosterSortCache)
@@ -3757,9 +3788,7 @@ GetRaidDisplaySections = function()
 
     local raidSelfFirst = GetRaidSelfFirst(db)
     local hiddenSet = _state.GetHiddenPlayerSet(db)
-    local groupBy = layout.groupBy or "GROUP"
-    local sortMethod = layout.sortMethod or "INDEX"
-    local sortByRole = layout.sortByRole == true and groupBy ~= "ROLE"
+    local plan = Order.Resolve(layout, true, true)
     local playerSectionKey
     local sectionsByKey = {}
     local sections = {}
@@ -3770,7 +3799,7 @@ GetRaidDisplaySections = function()
     for i = 1, GetNumGroupMembers() do
         local unit = "raid" .. i
         local name, _, subgroup, _, _, rosterClassFile, _, _, _, _, _, rosterRole = GetRaidRosterInfo(i)
-        if name and _state.IsRaidSubgroupAllowed(subgroup, layout)
+        if not IsSecretValue(name) and name and _state.IsRaidSubgroupAllowed(subgroup, layout)
             and not Helpers.NameListContains(hiddenSet, name) then
             seenRosterNames[name] = true
 
@@ -3783,24 +3812,11 @@ GetRaidDisplaySections = function()
                 if IsSecretValue(unitClassFile) then unitClassFile = nil end
                 classFile = unitClassFile
             end
-            classFile = classFile or "UNKNOWN"
+            classFile = Order.Class(classFile)
 
             local role = _state.GetStableRaidRosterRole(name, unit, rosterRole, unitMatchesRoster, now)
             local sortName, sortRealm = _state.GetRaidSortNameParts(name)
-            local sectionKey, sectionOrder
-
-            if groupBy == "NONE" then
-                sectionKey, sectionOrder = "ALL", 1
-            elseif groupBy == "ROLE" then
-                sectionKey = role
-                sectionOrder = RAID_SECTION_ROLE_PRIORITY[role] or 99
-            elseif groupBy == "CLASS" then
-                sectionKey = classFile or "UNKNOWN"
-                sectionOrder = RAID_SECTION_CLASS_PRIORITY[sectionKey] or 99
-            else
-                sectionKey = tostring(subgroup or 0)
-                sectionOrder = subgroup or 99
-            end
+            local sectionKey, sectionOrder = Order.Section(plan, role, classFile, subgroup)
 
             local section = sectionsByKey[sectionKey]
             if not section then
@@ -3840,7 +3856,7 @@ GetRaidDisplaySections = function()
 
     for _, section in ipairs(sections) do
         table_sort(section.members, function(a, b)
-            return CompareRaidSectionMembers(a, b, sortMethod, sortByRole, raidSelfFirst)
+            return Order.Less(plan, a, b, raidSelfFirst)
         end)
 
         local names = {}
@@ -4052,7 +4068,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         HideRaidGroupHeaders()
         if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Hide() end
         -- Layout Mode borrows the live container for its preview shells.
-        if QUI_GF.spotlightContainer and (not raid or not QUI_GF.testMode) then
+        if QUI_GF.spotlightContainer and (not raid or not QUI_GF.spotlightContainer._previewFrames) then
             QUI_GF.spotlightContainer:Hide()
         end
     end
@@ -4116,6 +4132,12 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
 
     UpdateHeaderSizes()
 
+    -- Hand off the native fallback with the layout, even when regen runs
+    -- before the delayed roster callback or the last preview just closed.
+    if party ~= raid and QUI_GF.initialized and ns.QUI_GroupFrameBlizzard then
+        ns.QUI_GroupFrameBlizzard:HideBlizzardFrames(true)
+    end
+
     if _pending.headerRosterRefresh then
         _pending.headerRosterRefresh = false
         for _, header in pairs(QUI_GF.headers) do
@@ -4126,6 +4148,8 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         end
         _state.RefreshHeaderRoster(QUI_GF.spotlightHeader)
     end
+
+    _state.ApplyMemberOrder()
 
     if skipDeferredRefresh then return end
 
@@ -4433,7 +4457,7 @@ local function CheckUnitRange(unit)
     if UnitCanAttack("player", unit) then
         if _range.hostileSpell then
             local inRangeH = C_Spell.IsSpellInRange(_range.hostileSpell, unit)
-            if inRangeH ~= nil then
+            if IsSecretValue(inRangeH) or inRangeH ~= nil then
                 return inRangeH
             end
         end
@@ -4442,6 +4466,7 @@ local function CheckUnitRange(unit)
 
     if _range.spell and not isDead then
         local result = C_Spell.IsSpellInRange(_range.spell, unit)
+        if IsSecretValue(result) then return result end
         if result == true then
             return true
         elseif result == false then
@@ -4456,7 +4481,7 @@ local function CheckUnitRange(unit)
 
     if isDead and _range.resSpell then
         local result = C_Spell.IsSpellInRange(_range.resSpell, unit)
-        if result ~= nil then return result end
+        if IsSecretValue(result) or result ~= nil then return result end
     end
 
     if not InCombatLockdown() then
@@ -4480,28 +4505,134 @@ end
 
 QUI_GF.CheckUnitRange = CheckUnitRange
 
--- Called when a frame leaves the dead/offline fade (rez, reconnect). The range
--- system only writes alpha on cached-answer transitions, so hand alpha back to
--- it explicitly: restore full alpha now, then forget the unit's cached answer
--- so the next tick re-applies the real range fade (<=1s) for every frame
--- showing this unit.
-function _state.ReleaseLifeFade(frame, unit)
-    local state = GetFrameState(frame)
-    state.lifeFaded = nil
-    state.outOfRange = nil
-    state.inRange = nil
-    if unit then
-        _range.cache[unit] = nil
-        _range.cacheTime[unit] = nil
+-- A step promotes at the exact threshold, including 100% for full-health only.
+-- Cache the curves per context. The results only travel to native alpha sinks.
+function _state.GetFadeCurves(isRaid, health)
+    local key = isRaid and "raidFade" or "partyFade"
+    local curves = _state[key]
+    if curves then return curves end
+    if not (C_CurveUtil and C_CurveUtil.CreateCurve and Enum and Enum.LuaCurveType) then return end
+    local threshold, alpha = Chrome.HealthFadeValues(health)
+    local function Step(low, high)
+        local curve = C_CurveUtil.CreateCurve()
+        curve:SetType(Enum.LuaCurveType.Step)
+        curve:AddPoint(0, low)
+        curve:AddPoint(threshold / 100, high)
+        return curve
     end
-    frame:SetAlpha(1)
+    curves = { frame = Step(1, alpha) }
+    if health.revealDispellable ~= false and alpha < 1 then
+        curves.reveal = Step(0, 1)
+    end
+    _state[key] = curves
+    return curves
 end
 
-local function ApplyRangeAlpha(frame, inRange, outAlpha)
+local function ApplyRangeAlpha(frame, inRange, outAlpha, alpha)
     if frame.SetAlphaFromBoolean then
-        frame:SetAlphaFromBoolean(inRange, 1, outAlpha)
+        frame:SetAlphaFromBoolean(inRange, alpha, outAlpha)
+    elseif not IsSecretValue(inRange) and not inRange then
+        frame:SetAlpha(outAlpha)
     else
-        frame:SetAlpha(inRange and 1 or outAlpha)
+        frame:SetAlpha(alpha)
+    end
+end
+
+-- Never derive presence from the feeder, whose slots are inaccessible under
+-- aura restrictions. Only cache the public answer, for the current binding.
+local function RefreshDispel(state, unit)
+    state.dispellable = nil
+    if not (state.fade and state.fade.reveal) then return end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret() then return end
+    if C_Secrets and C_Secrets.ShouldUnitAuraIndexBeSecret
+        and C_Secrets.ShouldUnitAuraIndexBeSecret(unit, 1, "HARMFUL|RAID") then return end
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return end
+    local ok, aura = ns.SafeCall("secret-probe", C_UnitAuras.GetAuraDataByIndex, unit, 1, "HARMFUL|RAID")
+    if not ok or IsSecretValue(aura) then return end
+    state.dispellable = aura ~= nil
+end
+
+function _state.ApplyFrameAlpha(frame, state, unit)
+    local reveal = frame._quiHealthReveal
+    if state.lifeAlpha then
+        frame:SetAlpha(state.lifeAlpha)
+        if reveal then reveal:SetAlpha(0) end
+        return
+    end
+    local alpha, revealAlpha = 1, 0
+    local fade = state.fade
+    if fade and not state.dispellable then
+        -- Leave the unit visible if a native warning is needed but not yet bound.
+        local native = fade.reveal and state.dispellable == nil
+        if not native or reveal then
+            alpha = UnitHealthPercent(unit, true, fade.frame)
+            if native then revealAlpha = UnitHealthPercent(unit, true, fade.reveal) end
+        end
+    end
+    if state.rangeAlpha then
+        ApplyRangeAlpha(frame, state.inRange, state.rangeAlpha, alpha)
+        if reveal then ApplyRangeAlpha(reveal, state.inRange, 0, revealAlpha) end
+    else
+        frame:SetAlpha(alpha)
+        if reveal then reveal:SetAlpha(revealAlpha) end
+    end
+end
+
+function _state.UpdateFrameAlpha(frame, unit, health, connected, dead)
+    local state = GetFrameState(frame)
+    local lifeAlpha = not connected and 0.5 or dead and 0.65 or nil
+    local fade
+    if health and health.fadeHealthy == true and _state.cachedModuleEnabled
+        and not QUI_GF.pendingDisable and QUI_GF:IsScopeEnabled(frame._isRaid and "raid" or "party") then
+        fade = _state.GetFadeCurves(frame._isRaid, health)
+    end
+    local changed = state.alphaUnit ~= unit or state.fade ~= fade or state.lifeAlpha ~= lifeAlpha
+    if changed then
+        state.alphaUnit, state.fade, state.lifeAlpha = unit, fade, lifeAlpha
+        local range = GetRangeSettings(frame._isRaid)
+        state.rangeAlpha = range and range.enabled ~= false and (range.outOfRangeAlpha or 0.4) or nil
+        if state.rangeAlpha and not lifeAlpha then
+            _range.cache[unit], _range.cacheTime[unit] = nil, nil
+            state.inRange = CheckUnitRange(unit)
+        end
+        if not lifeAlpha then RefreshDispel(state, unit) end
+    end
+    if changed or (fade and not lifeAlpha) then
+        _state.ApplyFrameAlpha(frame, state, unit)
+    end
+end
+
+function QUI_GF.UpdateFadeDispel(frames)
+    if not (_state.partyFade or _state.raidFade) then return end
+    for i = 1, #frames do
+        local frame = frames[i]
+        local state = frameState[frame]
+        if state and state.fade and state.fade.reveal and not state.lifeAlpha and state.alphaUnit then
+            local prior = state.dispellable
+            RefreshDispel(state, state.alphaUnit)
+            if prior ~= state.dispellable then
+                _state.ApplyFrameAlpha(frame, state, state.alphaUnit)
+            end
+        end
+    end
+end
+
+function _state.RefreshFadeDispels()
+    if not _state.cachedModuleEnabled or not (_state.partyFade or _state.raidFade) then return end
+    for _, frames in pairs(QUI_GF.unitFrameMap) do
+        QUI_GF.UpdateFadeDispel(frames)
+    end
+end
+
+function _state.ResetAlpha(frame, keepBinding)
+    local state = frameState[frame]
+    if not state then return end
+    state.fade, state.dispellable, state.alphaUnit = nil, nil, nil
+    state.rangeAlpha, state.inRange, state.lifeAlpha = nil, nil, nil
+    frame:SetAlpha(1)
+    if frame._quiHealthReveal then
+        frame._quiHealthReveal:SetAlpha(0)
+        if not keepBinding then frame._quiHealthReveal:SetEnabled(false) end
     end
 end
 
@@ -4532,13 +4663,10 @@ local function DoRangeCheck()
                     if rangeSettings and rangeSettings.enabled ~= false then
                         local outAlpha = rangeSettings.outOfRangeAlpha or 0.4
                         local state = GetFrameState(frame)
-                        if rangeChanged or state.outOfRange == nil then
-                            state.outOfRange = true
+                        if rangeChanged or state.rangeAlpha == nil then
+                            state.rangeAlpha = outAlpha
                             state.inRange = inRange
-                            -- Dead/offline fade owns alpha until ReleaseLifeFade
-                            if not state.lifeFaded then
-                                ApplyRangeAlpha(frame, inRange, outAlpha)
-                            end
+                            if not state.lifeAlpha then _state.ApplyFrameAlpha(frame, state, unit) end
                         end
                     end
                 end
@@ -4711,6 +4839,7 @@ local function OnEvent(self, event, arg1, ...)
     end
 
     if type(arg1) == "string" then
+        if issecretvalue and issecretvalue(arg1) then return end
         local frames = QUI_GF.unitFrameMap[arg1] -- @secret-safe: READY_CHECK terminated above; arg1 is a plain unit token here
 
         if not frames then
@@ -4803,11 +4932,15 @@ local function OnEvent(self, event, arg1, ...)
         elseif event == "UNIT_THREAT_SITUATION_UPDATE" then
             for i = 1, nFrames do UpdateThreat(frames[i]) end
 
+        elseif event == "PLAYER_FLAGS_CHANGED" or event == "UNIT_CLASSIFICATION_CHANGED" then
+            for i = 1, nFrames do QUI_GF.Status.Update(frames[i], event) end
+
         elseif event == "UNIT_CONNECTION" or event == "UNIT_FLAGS" then
             local GFA = ns.QUI_GroupFrameAuras
+            local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
             for i = 1, nFrames do
                 local frame = frames[i]
-                UpdateConnection(frame)
+                if status then status.Update(frame, event) end
                 UpdateHealth(frame)
                 UpdatePower(frame)
                 if event == "UNIT_CONNECTION" and GFA and GFA.UpdateStripContainers then
@@ -4839,8 +4972,12 @@ local function OnEvent(self, event, arg1, ...)
     if not _state.cachedModuleEnabled then return end
 
     if event == "GROUP_ROSTER_UPDATE" then
+        if QUI_GF.Status then QUI_GF.Status.ClearPings() end
         _state.lastGroupRosterUpdateTime = GetTime()
         gruCoalesceFrame:Show()
+
+    elseif event == "PLAYER_ROLES_ASSIGNED" or event == "RAID_ROSTER_UPDATE" then
+        QUI_GF.Status.UpdateAssignments()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         local prevList = QUI_GF._targetHighlightFrames
@@ -4924,7 +5061,14 @@ local function OnEvent(self, event, arg1, ...)
             end
         end
 
+    elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        -- Activating restrictions take effect after event dispatch.
+        if _state.partyFade or _state.raidFade then
+            C_Timer.After(0, _state.RefreshFadeDispels)
+        end
+
     elseif event == "PLAYER_REGEN_DISABLED" then
+        if QUI_GF.Status then QUI_GF.Status.UpdatePlayer() end
         _state.EnsureCombatVisibleRoots()
         wipe(_range.cache)
         wipe(_range.cacheTime)
@@ -4952,6 +5096,7 @@ local function OnEvent(self, event, arg1, ...)
                     UpdatePhaseIcon(frame)
                     UpdateResurrection(frame)
                     UpdateReadyCheck(frame)
+                    if QUI_GF.Status then QUI_GF.Status.Update(frame) end
                 end
             end
         end
@@ -4992,6 +5137,7 @@ local function OnEvent(self, event, arg1, ...)
             UpdateAnchorFrames()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if QUI_GF.Status then QUI_GF.Status.ClearPings() end
         C_Timer.After(0.5, function()
             if not QUI_GF.initialized then return end
             -- ADDON_LOADED may precede player/roster data on a cold login.
@@ -5008,6 +5154,7 @@ local function OnEvent(self, event, arg1, ...)
 
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED" then
         ResolveRangeSpells()
+        _state.RefreshFadeDispels()
     end
 end
 
@@ -5032,12 +5179,9 @@ function _state.HandleRangeUpdate(unit)
             if rangeSettings and rangeSettings.enabled ~= false then
                 local outAlpha = rangeSettings.outOfRangeAlpha or 0.4
                 local state = GetFrameState(frame)
-                state.outOfRange = true
+                state.rangeAlpha = outAlpha
                 state.inRange = inRange
-                -- Dead/offline fade owns alpha until ReleaseLifeFade
-                if not state.lifeFaded then
-                    ApplyRangeAlpha(frame, inRange, outAlpha)
-                end
+                if not state.lifeAlpha then _state.ApplyFrameAlpha(frame, state, unit) end
             end
         end
     end
@@ -5171,8 +5315,26 @@ else
 end
 end
 
+function _state.ConfigureStatusEvents()
+    if not QUI_GF.Status then return end
+    local party = QUI_GF:IsScopeEnabled("party") and GetIndicatorSettings(false)
+    local raid = QUI_GF:IsScopeEnabled("raid") and GetIndicatorSettings(true)
+    QUI_GF.Status.Configure(party, raid)
+    _state.SetUnitEventActive("PLAYER_FLAGS_CHANGED", (party and party.showAFK) or (raid and raid.showAFK))
+    _state.SetUnitEventActive("UNIT_CLASSIFICATION_CHANGED", (party and party.showPvPObjective) or (raid and raid.showPvPObjective))
+    if (party and (party.showMainTank or party.showMainAssist)) or (raid and (raid.showMainTank or raid.showMainAssist)) then
+        eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
+        eventFrame:RegisterEvent("RAID_ROSTER_UPDATE")
+    else
+        eventFrame:UnregisterEvent("PLAYER_ROLES_ASSIGNED")
+        eventFrame:UnregisterEvent("RAID_ROSTER_UPDATE")
+    end
+end
+
 local function RegisterEvents()
+    _state.ConfigureStatusEvents()
     eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+    eventFrame:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -5202,6 +5364,8 @@ local function RegisterEvents()
 end
 
 local function UnregisterEvents()
+    if QUI_GF.Status then QUI_GF.Status.Disable() end
+    for frame in pairs(frameState) do _state.ResetAlpha(frame) end
     eventFrame:UnregisterAllEvents()
     _state.unitEventRegistrationEnabled = false
     _state.UnregisterAllUnitEventFrames()
@@ -5256,6 +5420,7 @@ function QUI_GF:RefreshAllFrames(_reason)
     local auraCacheAvailable = GFA and GFA.ScanUnitAuras and GFA.RenderFrame
 
     for unit, list in pairs(self.unitFrameMap) do
+        if rosterRefresh and self.UpdateFadeDispel then self.UpdateFadeDispel(list) end
         local auraScanned = false
         for i = 1, #list do
             local frame = list[i]
@@ -5291,12 +5456,35 @@ function QUI_GF:RefreshAllFrames(_reason)
 
 end
 
+function _state.RefreshVisualSettings(deferred)
+    if QUI_GF.Nicknames then QUI_GF.Nicknames.Configure() end
+    for frame, state in pairs(frameState) do
+        local unit = state.groupUnit
+        state.alphaUnit = nil
+        if deferred and unit and UnitExists(unit)
+            and QUI_GF:IsScopeEnabled(frame._isRaid and "raid" or "party") then
+            local health = GetHealthSettings(frame._isRaid)
+            local feeder = ns.QUI_GFDispelFeeder
+            if feeder then
+                ns.SafeCall("best-effort-style", feeder.SyncHealthReveal,
+                    frame, unit, health, GetHealerSettings(frame._isRaid))
+            end
+            _state.UpdateFrameAlpha(frame, unit, health, GetUnitLifeState(unit))
+        elseif state.fade or state.lifeAlpha or state.rangeAlpha then
+            _state.ResetAlpha(frame)
+        end
+    end
+    StartRangeCheck()
+end
+
 function QUI_GF:RefreshSettings()
     self.pendingDisable = nil
     if InCombatLockdown() then
         -- Keep the current ownership and the regen listener until it is safe
         -- to change protected headers, including when both switches go off.
         if self.initialized then
+            InvalidateCache()
+            _state.RefreshVisualSettings(true)
             _pending.refreshSettings = true
         else
             _state.DeferInitialization()
@@ -5317,6 +5505,9 @@ function QUI_GF:RefreshSettings()
         self:Disable()
         return
     end
+
+    if not _state.unitEventRegistrationEnabled then RegisterEvents() end
+    _state.RefreshVisualSettings(false)
 
     local db = GetSettings()
     if self:IsScopeEnabled("party") then
@@ -5419,6 +5610,7 @@ function QUI_GF:RefreshSettings()
     UpdateFrameScaling(true)
     RebuildUnitFrameMap()
     UpdateSelectiveEvents()
+    _state.ConfigureStatusEvents()
 
     self:RefreshAllFrames()
 
@@ -5426,6 +5618,7 @@ function QUI_GF:RefreshSettings()
 
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Configure(self) end
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
     if ns.QUI_GroupFrameBlizzard then ns.QUI_GroupFrameBlizzard:HideBlizzardFrames() end
     if ns.QUI_GroupFrameTargetedSpells then ns.QUI_GroupFrameTargetedSpells:ApplySettings() end
 end
@@ -5476,7 +5669,9 @@ function QUI_GF:Initialize()
 
     self.initialized = true
     RefreshCachedEnabled()
+    if self.Nicknames then self.Nicknames.Configure() end
 
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
     local GFCC = ns.QUI_GroupFrameClickCast
     if GFCC then
         GFCC:Initialize()
@@ -5492,7 +5687,9 @@ end
 
 function QUI_GF:Disable()
     _state.ResetUnitThrottles()
+    if self.Nicknames then self.Nicknames.Disable() end
     if InCombatLockdown() then
+        for frame in pairs(frameState) do _state.ResetAlpha(frame) end
         self.pendingDisable = true
         return
     end
@@ -5515,6 +5712,7 @@ function QUI_GF:Disable()
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Teardown() end
     if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
+    if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Teardown() end
 
     for _, header in pairs(self.headers) do _state.DeactivateHeader(header) end
     for _, header in ipairs(self.raidGroupHeaders) do _state.DeactivateHeader(header) end
@@ -5581,7 +5779,8 @@ end
 function QUI_GF:IsEnabled()
     local db = GetSettings()
     return db and db.enabled and (not db.party or db.party.enabled ~= false
-        or not db.raid or db.raid.enabled ~= false)
+        or not db.raid or db.raid.enabled ~= false
+        or (db.friendlyBosses ~= nil and db.friendlyBosses.enabled == true))
 end
 
 _G.QUI_RefreshGroupFrames = function()

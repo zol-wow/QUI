@@ -141,6 +141,20 @@ end
 local questCache = {}
 local questCacheDirty = false
 
+-- Forever keeps finished objectives in the tooltip until turn-in. Return nil
+-- when there's no progress to read, since some objectives have only a label.
+local function QuestProgressOpen(line, playerName)
+    if NP.Plain(line.completed, "boolean") == true then return false end
+    local text = NP.Plain(line.leftText, "string")
+    if not text or text == playerName then return nil end
+
+    local have, need = text:match("(%d+)%s*/%s*(%d+)")
+    if have then return tonumber(have) < tonumber(need) end
+    local percent = text:match("(%d+)[.,]?%d*%s*%%")
+    if percent then return tonumber(percent) < 100 end
+    return nil
+end
+
 local function ScanQuestLines(unit)
     if not (C_TooltipInfo and C_TooltipInfo.GetUnit) then return false end
     local okData, data = pcall(C_TooltipInfo.GetUnit, unit)
@@ -152,17 +166,12 @@ local function ScanQuestLines(unit)
         local line = data.lines[i]
         if type(line) == "table" then
             local lineType = NP.Plain(line.type, "number")
-            if lineType == 8 or lineType == 17 then
-                return true
-            end
-            local okText, isQuest = pcall(function()
-                local text = line.leftText
-                if type(text) ~= "string" then return false end
-                if playerName and text == playerName then return false end
-                return text:find("%d+/%d+") ~= nil or text:find("%d+%%") ~= nil
-            end)
-            if okText and isQuest == true then
-                return true
+            if lineType ~= 17 then -- QuestTitle
+                local ok, open = pcall(QuestProgressOpen, line, playerName)
+                if not ok then open = nil end
+                if open == true or (lineType == 8 and open == nil) then -- QuestObjective
+                    return true
+                end
             end
         end
     end

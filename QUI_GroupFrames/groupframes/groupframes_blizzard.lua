@@ -105,6 +105,8 @@ local memberEvents = {
 
 local function PauseMemberEvents(frame, scope)
     if not frame or not frame.IsEventRegistered then return end
+    local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
+    if status and status.watchPings then status.ObserveCompactFrame(frame) end
     local saved = paused[frame]
     if not saved then
         saved = { scope = scope, events = {} }
@@ -118,6 +120,10 @@ local function PauseMemberEvents(frame, scope)
             ns.SafeCallMethod("best-effort-style", frame, "UnregisterEvent", event)
         end
     end
+end
+
+function QUI_GFB:ForEachSuppressedFrame(callback)
+    for frame in pairs(paused) do callback(frame) end
 end
 
 if CompactUnitFrame_UpdateUnitEvents then
@@ -239,13 +245,42 @@ end
 local function HideMember(frame, scope)
     if not frame then return end
     HideFrame(frame, scope)
-    if not paused[frame] then PauseMemberEvents(frame, scope) end
+    if not paused[frame] then
+        PauseMemberEvents(frame, scope)
+    else
+        -- A pooled member can have its events paused in combat, when
+        -- installing the ping hooks must wait for the next ownership pass.
+        local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
+        if status and status.watchPings then status.ObserveCompactFrame(frame) end
+    end
+end
+
+local function RefreshCompactHealth(frame)
+    local unit = frame.displayedUnit
+    if Helpers.IsSecretValue(unit) or not unit or not frame.healthBar or not frame.optionTable then return end
+    local exists = UnitExists(unit)
+    if Helpers.IsSecretValue(exists) or not exists then return end
+    if _G.CompactUnitFrame_UpdateMaxHealth then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateMaxHealth, frame)
+    end
+    if _G.CompactUnitFrame_UpdateHealth then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateHealth, frame)
+    end
+    if frame.statusText and _G.CompactUnitFrame_UpdateStatusText then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateStatusText, frame)
+    end
 end
 
 local function ReleaseUnownedFrames()
     -- Restore subscriptions before reparenting can trigger native OnShow.
+    local released = {}
     for frame, saved in pairs(paused) do
-        if not owned[saved.scope] then RestoreMemberEvents(frame, saved) end
+        if not owned[saved.scope] then
+            RestoreMemberEvents(frame, saved)
+            if saved.events.UNIT_HEALTH or saved.events.UNIT_MAXHEALTH then
+                released[#released + 1] = frame
+            end
+        end
     end
     -- Parent OnShow handlers can immediately recycle or lay out their members.
     for frame, state in pairs(hiddenFrames) do
@@ -259,22 +294,38 @@ local function ReleaseUnownedFrames()
         RestoreFrame(PartyFrame)
     end
     if not owned.raid then RestoreFrame(CompactRaidFrameContainer) end
+
+    -- OnShow updates event filters but misses health changes while paused.
+    -- Read the final displayed unit after the containers have recycled members.
+    for _, frame in ipairs(released) do RefreshCompactHealth(frame) end
 end
 
-function QUI_GFB:HideBlizzardFrames()
+function QUI_GFB:HideBlizzardFrames(onlyIfChanged)
     self.pendingRestore = false
     if InCombatLockdown() then
         self.pendingHide = true
         return
     end
 
-    self.pendingHide = false
-    owned.party, owned.raid = ShouldHide("party"), ShouldHide("raid")
+    local party, raid = ShouldHide("party"), ShouldHide("raid")
+    -- With only one replacement, leave the inactive container under native
+    -- control. A combat conversion can show it before we can lay out headers.
+    if party ~= raid then
+        local inRaid = IsInRaid()
+        -- A filtered raid can intentionally have no visible headers.
+        raid = raid and inRaid
+        local roots = ns.QUI_GroupFrames and ns.QUI_GroupFrames.anchorFrames
+        local root = roots and roots.party
+        party = party and not inRaid and (IsInGroup() or (root and root:IsShown()))
+    end
     -- In an arena Blizzard can put raid units in the party container. Use
     -- its visibility rule so brawls keep the usual split between containers.
     if _G.ShouldShowArenaParty and IsInRaid() and _G.ShouldShowArenaParty() then
-        owned.party = owned.raid
+        party = raid
     end
+    if onlyIfChanged and not self.pendingHide and owned.party == party and owned.raid == raid then return end
+    self.pendingHide = false
+    owned.party, owned.raid = party, raid
     ReleaseUnownedFrames()
     if owned.party then
         HideFrame(PartyFrame, "party")
@@ -333,9 +384,8 @@ blizzardEventFrame:SetScript("OnEvent", function(_, event, addonName)
         end
         return
     end
-    -- A party-only profile releases both containers in an arena raid. Keep
-    -- watching for the return to a regular party even while neither is owned.
-    if hideRefreshPending or not (owned.party or owned.raid or ShouldHide("party")) then return end
+    -- An inactive replacement can own neither container until the next roster.
+    if hideRefreshPending or not (owned.party or owned.raid or ShouldHide("party") or ShouldHide("raid")) then return end
     hideRefreshPending = true
     -- A roster change can re-arm pooled members even during combat.
     C_Timer.After(0, function() VisitMembers(PauseMemberEvents) end)
