@@ -110,6 +110,15 @@ function V2.Register(frame)
                     { tabIndex = 17, subTabIndex = 9 },
                 },
             },
+            {
+                id = "overrides",
+                name = ns.L["Overrides"],
+                featureId = "overridesPage",
+                searchAliases = {
+                    ns.L["Conditional Overrides"], ns.L["Specialization Groups"],
+                    ns.L["Activity Overrides"], ns.L["Layout Overrides"],
+                },
+            },
         },
     })
 end

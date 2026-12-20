@@ -158,6 +158,7 @@ core\settings\schema.lua
 core\settings\provider_features.lua
 core\settings\pins.lua
 core\settings\pins_lifecycle.lua
+core\settings\conditional_overrides.lua
 core\rangeutils.lua
 core\aura_theme.lua
 core\aura_skin.lua

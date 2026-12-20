@@ -68,6 +68,7 @@ tiles\help_content.lua
 ..\QUI\core\settings\content\help_page.lua
 ..\QUI\core\settings\content\troubleshooting_page.lua
 ..\QUI\core\settings\content\profiles_content.lua
+..\QUI\core\settings\content\overrides_content.lua
 ..\QUI\core\settings\content\import_export_content.lua
 ..\QUI_ActionBars\actionbars\settings\action_bars.lua
 ..\QUI_ActionBars\actionbars\settings\action_bars_per_bar.lua

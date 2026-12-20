@@ -831,6 +831,7 @@ function Pins:SetGlobalProfileFeatureSource(sourceProfile, categoryID, db, sourc
             end
         end
     end
+    if Settings.Overrides then Settings.Overrides:Request(true) end
     return true
 end
 
@@ -841,6 +842,7 @@ function Pins:ClearGlobalProfileFeatureSource(categoryID, db)
     end
     store.sources[categoryID] = nil
     ClearProfileFeaturePinOptOuts(store, categoryID)
+    if Settings.Overrides then Settings.Overrides:Request(true) end
     return true
 end
 
@@ -892,6 +894,7 @@ function Pins:SetProfileFeaturePinOptOut(categoryID, optedOut, db, targetProfile
             end
         end
     end
+    if Settings.Overrides then Settings.Overrides:Request(true) end
     return true
 end
 
@@ -967,6 +970,7 @@ function Pins:SetProfileFeatureSource(sourceProfile, categoryID, db, targetProfi
         store.profiles[targetProfile] = profilePins
     end
     profilePins[categoryID] = sourceProfile
+    if Settings.Overrides then Settings.Overrides:Request(true) end
     return true
 end
 
@@ -983,6 +987,7 @@ function Pins:ClearProfileFeatureSource(categoryID, db, targetProfile)
     if next(profilePins) == nil then
         store.profiles[targetProfile] = nil
     end
+    if Settings.Overrides then Settings.Overrides:Request(true) end
     return true
 end
 
@@ -1565,6 +1570,7 @@ function Pins:DropProfile(profileName, db)
             end
         end
     end
+    if Settings.Overrides then Settings.Overrides:Request(true) end
 end
 
 function Pins:Snapshot(profileName, sourceProfile, specificPath, db)

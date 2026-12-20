@@ -8,7 +8,7 @@ local IsSecretValue = Helpers.IsSecretValue
 local SafeValue = Helpers.SafeValue
 local SafeToNumber = Helpers.SafeToNumber
 local issecretvalue = _G.issecretvalue
-local GetDB = Helpers.CreateDBGetter("quiGroupFrames")
+local GetDB = Helpers.CreateDBGetter("quiGroupFrames", true)
 
 local GetCore = Helpers.GetCore
 
@@ -2350,16 +2350,18 @@ function QUI_GF:ApplyRaidAnchorWithSizeOffset(db)
         return true
     end
 
+    local overrides = ns.Settings and ns.Settings.Overrides
+    local anchor = overrides and overrides:Anchor("raidFrames", settings) or settings
     local offX, offY = self:GetRaidSizeOffset(db)
     if offX == 0 and offY == 0 then
-        anchoring:ApplyFrameAnchor("raidFrames", settings)
+        anchoring:ApplyFrameAnchor("raidFrames", anchor)
         return true
     end
 
     local effective = {}
     for k, v in pairs(settings) do effective[k] = v end
-    effective.offsetX = (effective.offsetX or 0) + offX
-    effective.offsetY = (effective.offsetY or 0) + offY
+    effective.offsetX = (anchor.offsetX or 0) + offX
+    effective.offsetY = (anchor.offsetY or 0) + offY
     anchoring:ApplyFrameAnchor("raidFrames", effective)
     return true
 end

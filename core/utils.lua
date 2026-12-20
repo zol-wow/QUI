@@ -416,7 +416,18 @@ function Helpers.GetProfile()
     return nil
 end
 
-function Helpers.CreateDBGetter(moduleName)
+function Helpers.CreateDBGetter(moduleName, useOverrides)
+    if useOverrides then
+        return function()
+            local profile = Helpers.GetProfile()
+            local base = profile and profile[moduleName]
+            local overrides = ns.Settings and ns.Settings.Overrides
+            if overrides and overrides.tree and overrides.profile == profile then
+                return overrides:Runtime(moduleName, base)
+            end
+            return base
+        end
+    end
     return function()
         local profile = Helpers.GetProfile()
         if profile then

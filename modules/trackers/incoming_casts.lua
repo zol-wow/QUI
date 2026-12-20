@@ -10,7 +10,7 @@ local pairs = pairs
 local tonumber = tonumber
 local type = type
 
-local GetSettings = Helpers.CreateDBGetter("incomingCasts")
+local GetSettings = Helpers.CreateDBGetter("incomingCasts", true)
 local IsSecretValue = Helpers.IsSecretValue
 
 -- Personal incoming-cast display: a row of icons anchored to the screen that

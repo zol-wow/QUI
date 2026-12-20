@@ -13,7 +13,8 @@ end
 
 local IsSecretValue = Helpers.IsSecretValue
 local SafeValue = Helpers.SafeValue
-local GetDB = Helpers.CreateDBGetter("quiUnitFrames")
+local GetDB = Helpers.CreateDBGetter("quiUnitFrames", true)
+local GetBaseDB = Helpers.CreateDBGetter("quiUnitFrames")
 
 local GetCore = ns.Helpers.GetCore
 
@@ -200,7 +201,11 @@ local VALID_BOSS_GROW_DIRECTION = {
     RIGHT = true,
 }
 
-local function GetBossLayoutSettings(settings)
+local function GetBossLayoutSettings()
+    -- Legacy spacing fallback depends on raw saved keys, which are absent
+    -- from the runtime view when a boss frame setting is overridden.
+    local db = GetBaseDB()
+    local settings = db and db.boss
     if not settings then return "DOWN", 35, 35 end
 
     local direction = rawget(settings, "growDirection") or settings.growDirection or "DOWN"
@@ -2832,7 +2837,7 @@ function QUI_UF:RefreshFrame(unitKey)
     if unitKey == "boss" then
         local settings = GetUnitSettings("boss")
         local general = GetGeneralSettings()
-        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings(settings)
+        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings()
 
         if not settings or (InCombatLockdown() and not inInitSafeWindow) then
             for i = 1, 5 do
@@ -3498,7 +3503,7 @@ function QUI_UF:UpdateBossFrameLayout()
     local settings = GetUnitSettings("boss")
     if not settings or (InCombatLockdown() and not inInitSafeWindow) then return end
 
-    local direction, xSpacing, ySpacing = GetBossLayoutSettings(settings)
+    local direction, xSpacing, ySpacing = GetBossLayoutSettings()
     for i = 2, 5 do
         local frame = self.frames and self.frames["boss" .. i]
         local previousFrame = self.frames and self.frames["boss" .. (i - 1)]
@@ -3594,7 +3599,7 @@ function QUI_UF:Initialize()
     end
 
     if db.boss and db.boss.enabled then
-        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings(db.boss)
+        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings()
         for i = 1, 5 do
             local bossUnit = "boss" .. i
             local bossKey = "boss" .. i

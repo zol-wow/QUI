@@ -36,7 +36,7 @@ local BrezState = {
     inEncounter = false,
 }
 
-local GetSettings = Helpers.CreateDBGetter("brzCounter")
+local GetSettings = Helpers.CreateDBGetter("brzCounter", true)
 
 local function GetClassColor()
     local r, g, b = Helpers.GetPlayerClassColor()

@@ -324,6 +324,10 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         end
     end
 
+    if ns.Settings and ns.Settings.Overrides then
+        ns.Settings.Overrides:Refresh(true)
+    end
+
     if self.CleanupFontRegistry then
         self:CleanupFontRegistry()
     end
