@@ -1151,7 +1151,6 @@ Chrome.FRIENDLY_BOSS_COUNT = _G.MAX_BOSS_FRAMES or 5
 function Chrome.CreateFriendlyBossBar(slot)
     local white = "Interface\\Buttons\\WHITE8X8"
     EnsureBackdrop(slot, GetCachedBackdrop(white, white, 1))
-    slot:SetBackdropBorderColor(0, 0, 0, 1)
     slot:SetBackdropColor(0.1, 0.1, 0.1, 0.95)
     local bar = CreateFrame("StatusBar", nil, slot)
     slot.healthBar = bar
@@ -1192,11 +1191,14 @@ function Chrome.LayoutFriendlyBosses(container, slots, cfg)
 
     local size = math.max(8, math.min(h - 4, 18, tonumber(cfg.fontSize) or 12))
     local color = cfg.healthBarColor or { 0.1, 0.65, 0.45, 1 }
+    local r, g, b, a = 0, 0, 0, 1
+    if ns.Helpers.GetSkinBorderColor then r, g, b, a = ns.Helpers.GetSkinBorderColor() end
     for i, slot in ipairs(slots) do
         local n = (grow == "UP" or grow == "LEFT") and count - i or i - 1
         slot:ClearAllPoints()
         slot:SetSize(w, h)
         slot:SetPoint("TOPLEFT", container, "TOPLEFT", n * dx, -n * dy)
+        slot:SetBackdropBorderColor(r, g, b, a)
         local bar = slot.healthBar
         ApplyStatusBarTexture(bar, nil, cfg)
         bar:SetStatusBarColor(color[1], color[2], color[3], color[4] or 1)
