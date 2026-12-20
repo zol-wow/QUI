@@ -1342,6 +1342,7 @@ local PROFILE_IMPORT_CATEGORIES = {
             "mplusTimer",
             "mplusProgress",
             "combatText",
+            "partyInterrupts",
             "brzCounter",
             "atonementCounter",
             "combatTimer",

@@ -995,6 +995,7 @@ local FRAME_RESOLVERS = {
     end,
     leaveVehicle = function() return _G["MainMenuBarVehicleLeaveButton"] end,
     equipmentDurability = function() return _G["DurabilityFrame"] end,
+    partyInterrupts = function() return _G.QUI_PartyInterrupts end,
     brezCounter = function() return _G["QUI_BrezCounter"] end,
     atonementCounter = function() return _G["QUI_AtonementCounter"] end,
     combatTimer = function() return _G["QUI_CombatTimer"] end,
@@ -1208,6 +1209,7 @@ local FRAME_ANCHOR_INFO = {
     zoneAbility     = { displayName = "Zone Ability Button",   category = "Action Bars",       order = 14 },
     leaveVehicle    = { displayName = "Leave Vehicle Button", category = "Action Bars",       order = 15 },
     equipmentDurability = { displayName = "Equipment Durability", category = "Display",        order = 10 },
+    partyInterrupts = { displayName = "Party Interrupts",     category = "QoL",               order = 1.5 },
     brezCounter     = { displayName = "Brez Counter",          category = "QoL",               order = 1 },
     atonementCounter = { displayName = "Atonement Counter",    category = "QoL",               order = 2 },
     combatTimer     = { displayName = "Combat Timer",          category = "QoL",               order = 3 },
@@ -2724,6 +2726,7 @@ HookRefreshGlobal("QUI_RefreshRaidBuffs")
 
 C_Timer.After(0, function()
     HookRefreshGlobal("QUI_RefreshCustomTrackers")
+    HookRefreshGlobal("QUI_RefreshPartyInterrupts")
     HookRefreshGlobal("QUI_RefreshBrezCounter")
     HookRefreshGlobal("QUI_RefreshAtonementCounter")
     HookRefreshGlobal("QUI_RefreshCombatTimer")

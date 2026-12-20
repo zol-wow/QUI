@@ -315,6 +315,9 @@ modules\dungeon\teleport.lua
 modules\dungeon\map_teleports.lua
 modules\dungeon\party_keystones.lua
 modules\dungeon\brez_counter.lua
+modules\dungeon\party_interrupt_spells.lua
+modules\dungeon\party_interrupt_view.lua
+modules\dungeon\party_interrupts.lua
 modules\alts\alts.lua
 modules\alts\alts_trigger.lua
 modules\alts\roster_data.lua

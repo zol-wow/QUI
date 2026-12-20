@@ -180,6 +180,11 @@ local VISUAL_MODULES = {
         combatLocked = true,
     },
     {
+        key = "partyInterrupts", group = ns.L["Instance"], label = ns.L["Party Interrupts"],
+        caption = ns.L["Track observed party interrupts with cooldown bars and optional nameplate indicators."],
+        combatLocked = true,
+    },
+    {
         key = "brezCounter", group = ns.L["Instance"], label = ns.L["Brez Counter"],
         caption = ns.L["Shows remaining battle-resurrection charges for the group."],
         combatLocked = true,
