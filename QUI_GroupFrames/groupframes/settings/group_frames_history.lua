@@ -163,6 +163,9 @@ function History.Bind(host, mode)
             return
         end
         local path = FindBinding(root[mode], target, { mode })
+        if not path and root.friendlyBosses then
+            path = FindBinding(root.friendlyBosses, target, { "friendlyBosses" })
+        end
         if not path and mode == "raid" and root.raidSizeOffsets then
             path = FindBinding(root.raidSizeOffsets, target, { "raidSizeOffsets" })
         end
@@ -205,6 +208,19 @@ local function Matches(value, stored)
     return true
 end
 
+-- A setting can be pinned after the edit. Color channels and other
+-- nested changes inherit the pin on their parent control.
+local function IsPinned(path)
+    local pins = ns.Settings.Pins
+    if not pins then return false end
+    local key = "quiGroupFrames"
+    for _, part in ipairs(path) do
+        key = key .. "." .. part
+        if pins:IsPinned(key) then return true end
+    end
+    return false
+end
+
 function History.Replay(forward)
     local canUndo, canRedo = History.Available()
     if (forward and not canRedo) or (not forward and not canUndo) then return end
@@ -223,7 +239,7 @@ function History.Replay(forward)
         local path = field.path
         local parent = At(root, path, #path - 1)
         local current = At(root, path)
-        if IsSecret(parent) or type(parent) ~= "table" or not IsData(current, {}) then
+        if IsPinned(path) or IsSecret(parent) or type(parent) ~= "table" or not IsData(current, {}) then
             Changed()
             return
         end
