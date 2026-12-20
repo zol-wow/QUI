@@ -1317,10 +1317,10 @@ end
 function AurasEditor.PrepareTrackedDisplay(element, groupFrames)
     local display = element.displayType
     if display ~= "healthTint" and display ~= "square" and display ~= "bar" and display ~= "border" then return end
-    -- Keep absent colors implicit for displays whose native fallback is white.
-    local implicitWhite = groupFrames and (display == "square" or element.showWhenMissing == true)
+    -- Keep the native color fallback for squares and missing indicators.
+    local implicitColor = groupFrames and (display == "square" or element.showWhenMissing == true)
     if type(element.color) ~= "table" then
-        if implicitWhite then element.color = nil else element.color = { 0.2, 0.8, 0.2, 1 } end
+        if implicitColor then element.color = nil else element.color = { 0.2, 0.8, 0.2, 1 } end
     end
     if display == "healthTint" and type(element.healthTint) ~= "table" then
         element.healthTint = {}
