@@ -129,8 +129,21 @@ end
 
 -- A single control can also change dependent fields, such as the two
 -- growth directions. Only independent sections of a copy can be split.
-local function CanSkipPinned(field, isCopy)
-    return isCopy and field.path[2] ~= "layout" and field.path[2] ~= "auras"
+local function ExcludePinned(changes, isCopy)
+    local excluded
+    for _, field in ipairs(changes) do
+        if IsPinned(field) then
+            if not isCopy then return {} end
+            excluded = excluded or {}
+            excluded[field.path[2]] = true
+        end
+    end
+    if not excluded then return changes end
+    local kept = {}
+    for _, field in ipairs(changes) do
+        if not excluded[field.path[2]] then kept[#kept + 1] = field end
+    end
+    return kept
 end
 
 local function Begin(mode, path, keys)
@@ -147,12 +160,7 @@ local function Begin(mode, path, keys)
         local changes = {}
         Diff(changes, path, before, after)
         local isCopy = keys ~= nil
-        for i = #changes, 1, -1 do
-            if IsPinned(changes[i]) then
-                if not CanSkipPinned(changes[i], isCopy) then return end
-                table.remove(changes, i)
-            end
-        end
+        changes = ExcludePinned(changes, isCopy)
         if #changes == 0 then return end
         undo[#undo + 1] = { mode = mode, changes = changes, isCopy = isCopy }
         if #undo > LIMIT then table.remove(undo, 1) end
@@ -264,7 +272,7 @@ function History.Replay(forward)
     -- Validate the whole step before writing. A newer change made outside
     -- this editor takes precedence over stale history.
     local pending = {}
-    for _, field in ipairs(entry.changes) do
+    for _, field in ipairs(ExcludePinned(entry.changes, entry.isCopy)) do
         local path = field.path
         local parent = At(root, path, #path - 1)
         local current = At(root, path)
@@ -272,18 +280,11 @@ function History.Replay(forward)
             Changed()
             return
         end
-        if IsPinned(field) then
-            if not CanSkipPinned(field, entry.isCopy) then
-                Changed()
-                return
-            end
-        else
-            if Matches(current, field[expected]) then
-                pending[#pending + 1] = field
-            elseif not Matches(current, field[desired]) then
-                Changed()
-                return
-            end
+        if Matches(current, field[expected]) then
+            pending[#pending + 1] = field
+        elseif not Matches(current, field[desired]) then
+            Changed()
+            return
         end
     end
     if #pending == 0 then
