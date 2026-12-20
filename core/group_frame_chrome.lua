@@ -29,6 +29,20 @@ local LEVELS = Chrome.LEVELS or {
 }
 Chrome.LEVELS = LEVELS
 
+function Chrome.HealthFadeValues(health)
+    return math.max(1, math.min(100, tonumber(health.fadeThreshold) or 90)),
+        math.max(0.1, math.min(1, tonumber(health.healthyAlpha) or 0.5))
+end
+
+-- Only synthetic preview percentages are comparable in Lua.
+function Chrome.PreviewHealthAlpha(health, pct, dispellable)
+    if not health or health.fadeHealthy ~= true then return 1 end
+    if pct == 0 then return 0.65 end
+    if dispellable and health.revealDispellable ~= false then return 1 end
+    local threshold, alpha = Chrome.HealthFadeValues(health)
+    return pct >= threshold and alpha or 1
+end
+
 local _fontPathCache, _texturePathCache = {}, {}
 
 local function FontPath(general)
@@ -278,6 +292,99 @@ local INDICATOR_ANCHORS = {
       defAnchor = "BOTTOMLEFT", defX = 2,  defY = 2 },
 }
 
+-- The same descriptors drive layout, the two preview surfaces and live cleanup.
+local function StatusIcon(prefix, show, size, anchor, x, y, sample, atlas, texture)
+    return {
+        key = prefix .. "Icon", show = show, size = prefix .. "Size", defSize = size,
+        anchor = prefix .. "Anchor", x = prefix .. "OffsetX", y = prefix .. "OffsetY",
+        defAnchor = anchor, defX = x, defY = y, sample = sample, atlas = atlas, texture = texture,
+    }
+end
+
+local STATUS_ICONS = {
+    StatusIcon("afk", "showAFK", 14, "BOTTOM", 0, 2, 4, nil, "Interface\\FriendsFrame\\StatusIcon-Away"),
+    StatusIcon("mainTank", "showMainTank", 12, "TOPLEFT", 16, -2, 1, "RaidFrame-Icon-MainTank"),
+    StatusIcon("mainAssist", "showMainAssist", 12, "TOPLEFT", 16, -2, 3, "RaidFrame-Icon-MainAssist"),
+    StatusIcon("combat", "showCombat", 14, "BOTTOMRIGHT", -2, 2, 1, "UI-HUD-UnitFrame-Player-CombatIcon"),
+    StatusIcon("pvpObjective", "showPvPObjective", 16, "TOPRIGHT", -18, -2, 5),
+    StatusIcon("ping", "showPing", 18, "CENTER", -18, 0, 2),
+}
+Chrome.STATUS_ICONS = STATUS_ICONS
+for _, spec in ipairs(STATUS_ICONS) do
+    INDICATOR_ANCHORS[#INDICATOR_ANCHORS + 1] = spec
+end
+
+local function AnchorIndicator(frame, tex, spec, ind, bottomPad)
+    local anchor = ind[spec.anchor] or spec.defAnchor
+    local offX = ind[spec.x] or spec.defX
+    local offY = ind[spec.y] or spec.defY
+    if anchor:find("BOTTOM") then offY = offY + bottomPad end
+    tex:ClearAllPoints()
+    tex:SetPoint(anchor, frame, anchor, offX, offY)
+end
+
+local function SizeStatusIcon(tex, spec, ind)
+    local size = ind[spec.size] or spec.defSize
+    tex:SetSize(size, size)
+    if spec.texture then tex:SetTexture(spec.texture) end
+    if spec.atlas then tex:SetAtlas(spec.atlas) end
+end
+
+function Chrome.PrepareStatusIcons(frame, ind)
+    for _, spec in ipairs(STATUS_ICONS) do
+        local tex = frame[spec.key]
+        if ind[spec.show] then
+            if not tex then
+                if frame._quiDecorated and InCombatLockdown() then
+                    frame._quiStatusPending = true
+                    return
+                end
+                tex = frame._textFrame:CreateTexture(nil, "OVERLAY")
+                frame[spec.key] = tex
+            end
+            SizeStatusIcon(tex, spec, ind)
+            if frame._quiStatusPending then
+                AnchorIndicator(frame, tex, spec, ind, frame._bottomPad or 0)
+            end
+        end
+        if tex then tex:Hide() end
+    end
+    frame._quiStatusPending = nil
+end
+
+local function PreviewPing(tex)
+    local ping = _G.C_Ping
+    local assist = Enum and Enum.PingSubjectType and Enum.PingSubjectType.Assist
+    if assist and ping and ping.GetTextureKitForType then
+        local ok, kit = ns.SafeCall("compat", ping.GetTextureKitForType, assist)
+        if ok and not (issecretvalue and issecretvalue(kit)) and type(kit) == "string" then
+            if ns.SafeCallMethod("best-effort-style", tex, "SetAtlas", "Ping_Frame_" .. kit) then return end
+        end
+    end
+    tex:SetTexture("Interface\\Minimap\\UI-Minimap-Ping-Center")
+end
+
+function Chrome.PreviewStatusIcons(frame, ind, index, recycle, parent, bottomPad)
+    for _, spec in ipairs(STATUS_ICONS) do
+        if spec.sample == index and ind[spec.show] then
+            local tex = frame[spec.key]
+            if recycle then
+                tex = recycle(parent, "OVERLAY")
+                SizeStatusIcon(tex, spec, ind)
+                AnchorIndicator(frame, tex, spec, ind, bottomPad)
+            end
+            if tex then
+                if spec.key == "pvpObjectiveIcon" then
+                    tex:SetAtlas("nameplates-icon-flag-neutral")
+                elseif spec.key == "pingIcon" then
+                    PreviewPing(tex)
+                end
+                tex:Show()
+            end
+        end
+    end
+end
+
 local function AnchorText(frame, region, anchorName, offX, offY, bottomPad)
     if not region or not region.ClearAllPoints or not region.SetPoint then return end
     local a = GetTextAnchorInfo(anchorName)
@@ -332,12 +439,7 @@ local function AnchorBottomPadded(frame, vdb, bottomPad)
     for _, spec in ipairs(INDICATOR_ANCHORS) do
         local tex = frame[spec.key]
         if tex and tex.ClearAllPoints and tex.SetPoint then
-            local anchor = indDB[spec.anchor] or spec.defAnchor
-            local offX = indDB[spec.x] or spec.defX
-            local offY = indDB[spec.y] or spec.defY
-            if anchor:find("BOTTOM") then offY = offY + bottomPad end
-            tex:ClearAllPoints()
-            tex:SetPoint(anchor, frame, anchor, offX, offY)
+            AnchorIndicator(frame, tex, spec, indDB, bottomPad)
         end
     end
 end
@@ -356,6 +458,61 @@ local DISPEL_ICON_ATLASES = Chrome.DISPEL_ICON_ATLASES or {
 Chrome.DISPEL_ICON_TYPES = DISPEL_ICON_TYPES
 Chrome.DISPEL_ICON_ATLASES = DISPEL_ICON_ATLASES
 
+-- Native slots have fixed positions, each showing one matching aura. Use
+-- disjoint filters so every type remains eligible even on a short strip and
+-- two auras of the same type can never occupy different positions. Keep the
+-- same positions for the readable fallback and both previews.
+local magic = { includeDispelTypes = { Magic = true } }
+local curse = { includeDispelTypes = { Curse = true } }
+local disease = { includeDispelTypes = { Disease = true } }
+local poison = { includeDispelTypes = { Poison = true } }
+local bleed = { includeDispelTypes = { Bleed = true, Enrage = true } }
+local curseDisease = { includeDispelTypes = { Curse = true, Disease = true } }
+local DISPEL_ICON_SLOTS = {
+    [2] = { magic, { includeDispelTypes = {
+        Curse = true, Disease = true, Poison = true, Bleed = true, Enrage = true,
+    } } },
+    [3] = { magic, curseDisease, { includeDispelTypes = { Poison = true, Bleed = true, Enrage = true } } },
+    [4] = { magic, curseDisease, poison, bleed },
+    [5] = { magic, curse, disease, poison, bleed },
+}
+
+function Chrome.GetDispelIconSlots(settings)
+    -- One icon shares the border's selection and needs no extra slot.
+    local count = math.floor(tonumber(settings and settings.maxIcons) or 1)
+    return DISPEL_ICON_SLOTS[math.min(count, #DISPEL_ICON_TYPES)]
+end
+
+function Chrome.DispelIconIndex(slots, typeName)
+    if slots then
+        for i, filter in ipairs(slots) do
+            if filter.includeDispelTypes[typeName] then return i end
+        end
+    end
+    return 1
+end
+
+function Chrome.LayoutDispelIcon(icon, host, settings, index, slots)
+    local size = tonumber(settings.iconSize) or 20
+    local anchor = settings.iconAnchor or "TOPRIGHT"
+    local x = tonumber(settings.iconOffsetX) or 0
+    local y = tonumber(settings.iconOffsetY) or 0
+    if slots then
+        local grow = settings.iconGrowDirection
+        local step = size + (tonumber(settings.iconSpacing) or 2)
+        local distance = (index - 1) * step
+        if grow == "UP" then y = y + distance
+        elseif grow == "DOWN" then y = y - distance
+        elseif grow == "RIGHT" then x = x + distance
+        elseif grow == "CENTER" then x = x + distance - (#slots - 1) * step / 2
+        else x = x - distance end
+    end
+    icon:ClearAllPoints()
+    icon:SetPoint(anchor, host, anchor, x, y)
+    icon:SetSize(size, size)
+    icon:SetAlpha(tonumber(settings.iconOpacity) or 1)
+end
+
 function Chrome.HideDispelTypeIcons(frame)
     local icons = frame and frame.dispelTypeIcons
     if not icons then return end
@@ -365,19 +522,34 @@ function Chrome.HideDispelTypeIcons(frame)
     end
 end
 
-function Chrome.ShowDispelTypeIcon(frame, typeName)
+function Chrome.ShowDispelTypeIcon(frame, typeName, additional)
     local icons = frame and frame.dispelTypeIcons
     if not icons then return false end
     local selected = icons[typeName]
-    for _, name in ipairs(DISPEL_ICON_TYPES) do
-        local icon = icons[name]
-        if icon then icon:Hide() end
-    end
+    if not additional then Chrome.HideDispelTypeIcons(frame) end
     if not selected then return false end
     local texture = selected:GetStatusBarTexture()
     if texture then texture:SetVertexColor(1, 1, 1, 1) end
     selected:Show()
     return true
+end
+
+function Chrome.ShowDispelIconSamples(frame, settings, slots)
+    Chrome.HideDispelTypeIcons(frame)
+    for _, filter in ipairs(slots) do
+        local types = filter.includeDispelTypes
+        if settings.scope == "ALL_TYPED" and types.Bleed then
+            Chrome.ShowDispelTypeIcon(frame, "Bleed", true)
+        else
+            -- In the gradient sample Bleed is awareness-only.
+            for _, name in ipairs(DISPEL_ICON_TYPES) do
+                if name ~= "Bleed" and types[name] then
+                    Chrome.ShowDispelTypeIcon(frame, name, true)
+                    break
+                end
+            end
+        end
+    end
 end
 
 function Chrome.ApplyDispelIconLayout(frame, settings)
@@ -389,11 +561,7 @@ function Chrome.ApplyDispelIconLayout(frame, settings)
 
     local icons = frame.dispelTypeIcons or {}
     frame.dispelTypeIcons = icons
-    local size = tonumber(settings.iconSize) or 20
-    local alpha = tonumber(settings.iconOpacity) or 1
-    local anchor = settings.iconAnchor or "TOPRIGHT"
-    local offsetX = tonumber(settings.iconOffsetX) or 0
-    local offsetY = tonumber(settings.iconOffsetY) or 0
+    local slots = Chrome.GetDispelIconSlots(settings)
 
     for _, typeName in ipairs(DISPEL_ICON_TYPES) do
         local icon = icons[typeName]
@@ -409,10 +577,7 @@ function Chrome.ApplyDispelIconLayout(frame, settings)
             texture:SetAtlas(DISPEL_ICON_ATLASES[typeName])
             texture:SetVertexColor(1, 1, 1, 1)
         end
-        icon:ClearAllPoints()
-        icon:SetPoint(anchor, frame, anchor, offsetX, offsetY)
-        icon:SetSize(size, size)
-        icon:SetAlpha(alpha)
+        Chrome.LayoutDispelIcon(icon, frame, settings, Chrome.DispelIconIndex(slots, typeName), slots)
         icon:SetFrameLevel(frame:GetFrameLevel() + LEVELS.DISPEL_ICON)
         icon:Hide()
     end
@@ -949,6 +1114,7 @@ function Chrome.Apply(frame, vdb, state)
         phaseIcon:SetTexture("Interface\\TargetingFrame\\UI-PhasingIcon")
         phaseIcon:Hide()
         frame.phaseIcon = phaseIcon
+        Chrome.PrepareStatusIcons(frame, indDB)
 
         indDB = vdb.indicators or {}
         local threatBorderPx = px * (indDB.threatBorderSize or 3)
