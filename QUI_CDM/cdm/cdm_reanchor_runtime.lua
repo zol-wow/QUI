@@ -162,6 +162,11 @@ function CDMReanchorRuntime:GetEntryForFrame(frame)
     return self._entryByFrame[frame]
 end
 
+function CDMReanchorRuntime:GetRowForFrame(frame)
+    local placement = self._nativePlacementByFrame[frame]
+    return placement and placement.rowNum
+end
+
 function CDMReanchorRuntime:GetPlacementsForFrame(frame)
     if frame == nil then return nil end
     return self._consumersByFrame[frame]
@@ -508,6 +513,10 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
                 local rc = placement.rowConfig
                 local live = wrapper.liveFrame
                 if live and w and h then
+                    -- The preferred row can be full or disabled. Keep the actual
+                    -- layout row on our placement, off the native frame.
+                    local owner = self._nativePlacementByFrame[live]
+                    if owner then owner.rowNum = rc and rc.rowNum end
                     local tlX, tlY = x - w / 2, y + h / 2
                     local brX, brY = x + w / 2, y - h / 2
                     bridge:InstallAnchorGuard(live)

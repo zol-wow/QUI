@@ -7336,15 +7336,21 @@ function GUI:SelectFeatureTile(frame, index, opts)
         end
         local owner = GetOwner()
         if not owner or not self.RunWhenSettingsLayoutReady then return end
-        -- Revealing a nested editor can change the scroll range. Do it before
-        -- measuring and restrict the lookup to the newly selected variant.
-        local widget = opts.resolveWidget and opts.resolveWidget(owner._contentBody)
-        self:RunWhenSettingsLayoutReady(owner, widget or owner._contentBody, function() callback(owner, widget) end, function()
+        -- OnShow can replace a provider's controls before layout settles.
+        -- Reuse a visible widget so revealing a nested editor only runs once.
+        local widget
+        local function ResolveTarget()
+            if opts.resolveWidget and (not widget or not widget:IsVisible()) then
+                widget = opts.resolveWidget(owner._contentBody)
+            end
+            return widget or owner._contentBody
+        end
+        self:RunWhenSettingsLayoutReady(owner, ResolveTarget(), function() callback(owner, widget) end, function()
             return tile._settingsNavigationToken == navigationToken and tile._isActive
                 and (tile._activeSubPageIndex or 1) == destinationPage
                 and (not surfaceKey or surface.getActiveTab() == surfaceKey)
                 and GetOwner() == owner
-        end)
+        end, nil, opts.resolveWidget and ResolveTarget)
     end
 
     local handledSection = false

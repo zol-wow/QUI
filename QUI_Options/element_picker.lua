@@ -11,34 +11,51 @@ local function Number(value)
     return not secret(value) and type(value) == "number" and value > -math.huge and value < math.huge
 end
 
--- Compare in physical pixels. Regions can inherit neither UIParent's scale
--- nor the scale of the frame whose settings they represent.
-local function Measure(region, x, y)
-    if region.IsForbidden then
-        local forbidden = region:IsForbidden()
-        if secret(forbidden) or forbidden then return end
-    end
-    local visible = region:IsVisible()
-    if secret(visible) or not visible then return end
-    local left, bottom, width, height = region:GetRect()
-    local scale = region:GetEffectiveScale()
-    if not Number(left) or not Number(bottom) or not Number(width) or not Number(height)
-        or not Number(scale) or scale <= 0 or width <= 0 or height <= 0 then return end
-    local dx, dy = x / scale - left, y / scale - bottom
-    if dx < 0 or dx > width or dy < 0 or dy > height then return end
+function Picker.IsForbidden(region)
+    if not region.IsForbidden then return false end
+    local denied = region:IsForbidden()
+    return secret(denied) or denied
+end
 
-    local frame = region.GetFrameLevel and region or region:GetParent()
-    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return end
+local function Contains(x, y, left, bottom, width, height)
+    return x >= left and x <= left + width and y >= bottom and y <= bottom + height
+end
+
+-- Compare in physical pixels. An opaque rectangle is distinct from a miss:
+-- only explicitly supported layouts can offer a configured preview for it.
+local function Measure(region, x, y, aura)
+    if Picker.IsForbidden(region) then return end
+    local visible = region:IsVisible()
+    local preview = secret(visible)
+    if preview then
+        if not aura then return end
+    elseif not visible then return end
+
+    local frame = region.GetFrameLevel and region or (region.GetParent and region:GetParent())
+    if secret(frame) or not frame or (frame ~= region and Picker.IsForbidden(frame)) then return end
     local alpha = frame:GetEffectiveAlpha()
     if not Number(alpha) or alpha <= 0 then return end
     if frame ~= region then
         local opacity = region:GetAlpha()
-        if not Number(opacity) or opacity <= 0 then return end
+        if aura and secret(opacity) then
+            preview = true
+        elseif not Number(opacity) or opacity <= 0 then return end
     end
+
+    local left, bottom, width, height = region:GetRect()
+    if secret(left) or secret(bottom) or secret(width) or secret(height) then
+        return nil, true -- @secret-policy: report-secret-detected (no live bounds)
+    end
+    local scale = region:GetEffectiveScale()
+    if not Number(left) or not Number(bottom) or not Number(width) or not Number(height)
+        or not Number(scale) or scale <= 0 or width <= 0 or height <= 0 then return end
+    if x and not Contains(x / scale, y / scale, left, bottom, width, height) then return end
+
     -- A left-aligned spell name can reserve almost the entire cast bar.
     -- Ignore unused space and empty strings without reading any text.
     if region.GetStringWidth then
         local ink = region:GetStringWidth()
+        if secret(ink) then return nil, true end -- @secret-policy: report-secret-detected (no live ink bounds)
         if not Number(ink) or ink <= 0 then return end
         if ink < width then
             local align = region:GetJustifyH()
@@ -46,10 +63,11 @@ local function Measure(region, x, y)
             if align == "RIGHT" then left = left + width - ink
             elseif align == "CENTER" then left = left + (width - ink) / 2 end
             width = ink
-            if x < left * scale or x > (left + width) * scale then return end
+            if x and (x < left * scale or x > (left + width) * scale) then return end
         end
         if region.GetStringHeight then
             local line = region:GetStringHeight()
+            if secret(line) then return nil, true end -- @secret-policy: report-secret-detected (no live ink bounds)
             if not Number(line) or line <= 0 then return end
             if line < height then
                 local align = region:GetJustifyV()
@@ -57,20 +75,27 @@ local function Measure(region, x, y)
                 if align == "TOP" then bottom = bottom + height - line
                 elseif align == "MIDDLE" then bottom = bottom + (height - line) / 2 end
                 height = line
-                if y < bottom * scale or y > (bottom + height) * scale then return end
+                if y and (y < bottom * scale or y > (bottom + height) * scale) then return end
             end
         end
     end
     local level, layer = frame:GetFrameLevel(), frame:GetFrameStrata()
     if not Number(level) or secret(layer) then return end
     return {
-        region = region, level = level, layer = strata[layer] or 0,
+        region = region, level = level, layer = strata[layer] or 0, scale = scale, preview = preview,
         left = left * scale, bottom = bottom * scale, width = width * scale, height = height * scale,
     }
 end
 
+function Picker:Bounds(region, aura)
+    if secret(region) or not region then return end
+    local ok, box, opaque = ns.SafeCall("secret-probe", Measure, region, nil, nil, aura)
+    if ok then return box, opaque end
+end
+
 local function Above(a, b)
     if a.priority ~= b.priority then return a.priority > b.priority end
+    if a.preview ~= b.preview then return not a.preview end
     if a.layer ~= b.layer then return a.layer > b.layer end
     if a.level ~= b.level then return a.level > b.level end
     local areaA, areaB = a.width * a.height, b.width * b.height
@@ -87,18 +112,31 @@ end
 function Picker:Collect(x, y)
     local hits = {}
     if not Number(x) or not Number(y) then return hits end
-    local function Hit(region, priority)
+    local function Hit(region, priority, box)
         if secret(region) or not region then return end
-        local ok, hit = ns.SafeCall("secret-probe", Measure, region, x, y)
-        if ok and hit then
-            hit.priority, hit.order = priority, #hits + 1
-            hits[hit.order] = hit
-            return hit
+        local hit
+        if box then
+            if not Contains(x, y, box.left, box.bottom, box.width, box.height) then return end
+            hit = box
+            hit.region = region
+        else
+            local ok, measured, opaque = ns.SafeCall("secret-probe", Measure, region, x, y)
+            if not ok then return end
+            if not measured then return nil, opaque end
+            hit = measured
         end
+        hit.priority, hit.order = priority, #hits + 1
+        hits[hit.order] = hit
+        return hit
     end
     for _, source in ipairs(self.sources) do ns.SafeCall("bulkhead", source, Hit) end
     for i = #hits, 1, -1 do
-        if not hits[i].feature then table.remove(hits, i) end
+        local hit = hits[i]
+        if not hit.feature then
+            table.remove(hits, i)
+        elseif hit.preview then
+            hit.label = hit.label .. " (" .. ns.L["Preview"] .. ")"
+        end
     end
     table.sort(hits, Above)
     return hits
@@ -182,7 +220,8 @@ local function Cancel()
 end
 
 local function Same(a, b)
-    return a and b and a.region == b.region and a.path == b.path and a.element == b.element and a.part == b.part
+    return a and b and a.region == b.region and a.slot == b.slot and a.preview == b.preview
+        and a.path == b.path and a.element == b.element and a.part == b.part
         and a.feature == b.feature and a.unit == b.unit and a.provider == b.provider and a.key == b.key
 end
 

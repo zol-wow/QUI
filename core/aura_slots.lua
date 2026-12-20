@@ -321,8 +321,7 @@ local function StyleSlot(frame, element, index, profileOverrides)
     return true
 end
 
-local function AnchorSlot(frame, container, element, index, total)
-    local profile = ns.AuraGlue.ElementProfile(element)
+function S.SlotGeometry(container, element, profile, index, total)
     local grow = element.growDirection or "RIGHT"
     local isBar = (element.displayType == "bar")
     local barCfg = element.bar or {}
@@ -364,6 +363,12 @@ local function AnchorSlot(frame, container, element, index, total)
             dy = dy + (anchorTop and -1 or 1) * rowI * (h + rowGap)
         end
     end
+    return dx, dy, w, h
+end
+
+local function AnchorSlot(frame, container, element, index, total)
+    local profile = ns.AuraGlue.ElementProfile(element)
+    local dx, dy = S.SlotGeometry(container, element, profile, index, total)
     frame:ClearAllPoints()
     frame:SetPoint(profile.anchor, container, element.anchor or "TOPLEFT", dx, dy)
 end
