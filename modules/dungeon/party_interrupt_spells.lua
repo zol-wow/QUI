@@ -54,12 +54,18 @@ tracker.Plain = Plain
 
 local function Read(fn, ...)
     if not fn then return nil end
-    local ok, value = pcall(fn, ...)
+    local ok, value = ns.SafeCall("secret-probe", fn, ...)
     if ok then return Plain(value) end
 end
 tracker.Read = Read
 
 local function Known(id, pet)
+    -- Command Demon and Sacrifice can be present as player spellbook
+    -- overrides without being learned spells. Keep pet and talent checks exact.
+    if not pet and spells[id] and spells[id].class == "WARLOCK"
+        and C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook then
+        return Read(C_SpellBook.IsSpellKnownOrInSpellBook, id)
+    end
     if C_SpellBook and C_SpellBook.IsSpellKnown then
         local banks = Enum and Enum.SpellBookSpellBank
         if not pet then return Read(C_SpellBook.IsSpellKnown, id) end
@@ -67,6 +73,7 @@ local function Known(id, pet)
     end
     return Read(IsSpellKnown, id, pet == true)
 end
+tracker.Known = Known
 
 -- Spell Lock and Axe Toss are in the pet bank. A general spell query can
 -- resolve to a different action when the active pet or its rank changes.
@@ -74,7 +81,7 @@ function tracker.PetSlot(id)
     local book = C_SpellBook
     local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet
     if not bank or not book or not book.FindSpellBookSlotForSpell then return end
-    local ok, index, found = pcall(book.FindSpellBookSlotForSpell, id)
+    local ok, index, found = ns.SafeCall("secret-probe", book.FindSpellBookSlotForSpell, id)
     if ok and Plain(found) == bank then return Plain(index), bank end
 end
 
@@ -116,9 +123,11 @@ function tracker.UpdateBuild(member, inspected)
         member.modifier = talent and Known(talent)
     elseif inspected or not member.spec then
         local id = Read(spec and spec.GetInspectSpecialization or GetInspectSpecialization, member.unit)
-        if id and id > 0 then
+        -- A specialization change can arrive before the inspect cache
+        -- catches up. Accept a different ID or a fresh matching inspect.
+        if id and id > 0 and (inspected or id ~= member.staleSpec) then
             if member.spec and member.spec ~= id then member.modifier = nil end
-            member.spec = id
+            member.spec, member.staleSpec = id, nil
         end
         if inspected and talent then member.modifier = InspectedTalent(talent) end
     end
@@ -130,6 +139,12 @@ function tracker.Suggest(member)
     local list = byClass[member.class]
     if not list then return nil, nil, true end
     if member.unit == "player" then
+        -- Both warrior interrupts can be learned together on Forever.
+        -- Keep the observed spell and rank while it remains in the book.
+        local row = member.primary
+        if forever and row and row.knownID and not row.spell.pet and Known(row.knownID) == true then
+            return row.spell, row.knownID, false
+        end
         local unknown = false
         for _, spell in ipairs(list) do
             if not spell.extra and (not spell.pet or member.petGUID) then

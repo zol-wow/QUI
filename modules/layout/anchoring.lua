@@ -2726,7 +2726,7 @@ HookRefreshGlobal("QUI_RefreshRaidBuffs")
 
 C_Timer.After(0, function()
     HookRefreshGlobal("QUI_RefreshCustomTrackers")
-    HookRefreshGlobal("QUI_RefreshPartyInterrupts")
+    if ns.PartyInterrupts then hooksecurefunc(ns.PartyInterrupts, "Refresh", DebouncedReapplyOverrides) end
     HookRefreshGlobal("QUI_RefreshBrezCounter")
     HookRefreshGlobal("QUI_RefreshAtonementCounter")
     HookRefreshGlobal("QUI_RefreshCombatTimer")

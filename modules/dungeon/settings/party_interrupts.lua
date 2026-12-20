@@ -2,7 +2,7 @@ local _, ns = ...
 local Settings = ns.Settings
 
 local function Refresh()
-    if _G.QUI_RefreshPartyInterrupts then _G.QUI_RefreshPartyInterrupts() end
+    if ns.PartyInterrupts then ns.PartyInterrupts.Refresh() end
 end
 
 Settings.ProviderFeatures:Register({

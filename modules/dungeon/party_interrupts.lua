@@ -28,10 +28,24 @@ local function Row(member, spell)
     return { member = member, spell = spell }
 end
 
+local function CouldBeGlobalCooldown(row, event, info, length)
+    if length and length <= 2 then return true end
+    -- isOnGCD is reliable only during the spell event. A roster rebuild
+    -- or poll with hidden timings cannot identify a new interrupt.
+    if event == "SPELL_UPDATE_COOLDOWN" then return Plain(info.isOnGCD) == true end
+    return not length and event ~= "cast" and not row.spell.pet and row.status ~= "active"
+end
+
 -- Only a direct query of a known local spell can establish readiness.
 -- The two public flags can survive restrictions on the timing fields.
-local function UpdatePlayer(row, onCooldownEvent)
+local function UpdatePlayer(row, event, spell, base)
     if not row or not row.knownID then return end
+    if spell and tracker.spells[spell] ~= row.spell and tracker.spells[base] ~= row.spell then return end
+    -- The slot can belong to a replacement pet before UNIT_PET is processed.
+    if row.spell.pet and GUID(row.member.petUnit) ~= row.member.petGUID then
+        row.knownID, row.cast, row.status, row.native = nil, nil, nil, nil
+        return true
+    end
     local info
     if row.petBank then
         info = Read(C_SpellBook.GetSpellBookItemCooldown, row.petSlot, row.petBank)
@@ -44,16 +58,16 @@ local function UpdatePlayer(row, onCooldownEvent)
         local at, length = Plain(info.startTime), Plain(info.duration)
         if running == false or (running == nil and at == 0 and length == 0) then
             status = "ready"
-        elseif onCooldownEvent and Plain(info.isOnGCD) == true then
-            -- A global cooldown alone doesn't identify a kick.
-            status = nil
+        elseif running == true and CouldBeGlobalCooldown(row, event, info, length) then
+            status = "pending"
         elseif at and length and length > 2 and at + length > GetTime() and Plain(info.modRate) == 1 then
             status, start, duration = "timed", at, length
-        elseif running == true and (not length or length > 2) then
+        elseif running == true then
             status = "active"
-            if row.status == status then
-                native = row.native
-            elseif row.petBank then
+            -- Keep native timers running between events. Each update can
+            -- represent a new cast or a change to the original duration.
+            if event == "poll" and row.status == status then return false end
+            if row.petBank then
                 native = Read(C_SpellBook.GetSpellBookItemCooldownDuration, row.petSlot, row.petBank, true)
             else
                 native = Read(C_Spell.GetSpellCooldownDuration, row.knownID, true)
@@ -61,15 +75,31 @@ local function UpdatePlayer(row, onCooldownEvent)
         end
     end
     if status == "ready" then row.cast = nil end
-    if row.status == status and row.start == start and row.duration == duration then return false end
+    local changed = status == "active" or row.status ~= status or row.start ~= start or row.duration ~= duration
+    if not status and row.cast and not row.cast.coverageLost then
+        -- A failed direct read cannot validate an expired estimate.
+        row.cast.coverageLost = true
+        changed = true
+    end
     row.status, row.start, row.duration, row.native = status, start, duration, native
-    return true
+    return changed
 end
 
-local function UpdateMember(member)
+function tracker.Recheck(row)
+    return UpdatePlayer(row, "poll")
+end
+
+local function ClearTimers(member)
+    member.primary, member.extra, member.interruptedAt = nil, nil, nil
+end
+
+local function UpdateMember(member, inspected)
+    local previousSpec = member.spec
+    tracker.UpdateBuild(member, inspected)
+    if previousSpec and member.spec and previousSpec ~= member.spec then ClearTimers(member) end
     local suggested, known, excluded, pet = tracker.Suggest(member)
     local row = member.primary
-    if not row or not row.cast or (known and row.spell ~= suggested) then
+    if not row or excluded or (row.spell ~= suggested and (suggested or not row.cast)) then
         row = Row(member, suggested)
         member.primary = row
     end
@@ -84,7 +114,15 @@ local function UpdateMember(member)
     else
         row.status, row.native = nil, nil
     end
-    if member.extra then UpdatePlayer(member.extra) end
+    if member.extra and member.unit == "player" then
+        local id = member.extra.spell.id
+        if tracker.Known(id) == true then
+            member.extra.knownID = id
+            UpdatePlayer(member.extra)
+        else
+            member.extra = nil
+        end
+    end
 end
 
 local function CheckCoverage(row)
@@ -96,47 +134,61 @@ local function CheckCoverage(row)
     end
 end
 
+-- The fourth result requests a recheck even if the row is filtered out.
 -- Rendering a prediction never changes it into a confirmed cooldown.
 function tracker.Status(row, now)
     if row.member.dead then return "unknown" end
+    if row.status == "timed" and row.start + row.duration <= now then
+        UpdatePlayer(row)
+    end
     if row.status == "timed" then
         local left = row.start + row.duration - now
         if left > 0 then return "timed", left, row.duration end
-        -- Reconcile once at expiry in case the cooldown event was missed.
-        if UpdatePlayer(row) and row.status then
-            if row.status ~= "timed" then return row.status end
-            return "timed", row.start + row.duration - now, row.duration
-        end
         return "unknown"
     end
+    if row.status == "pending" then return "unknown", nil, nil, true end
+    if row.status == "active" then return "active", nil, nil, true end
     if row.status then return row.status end
     local cast = row.cast
     if cast then
         local length = tracker.Duration(row.member, row.spell, cast.interrupted)
         local left = cast.at + length - now
         if left > 0 then return "estimate", left, length end
-        if not cast.coverageLost then return "likely" end
+        if not cast.coverageLost and not cast.unmatchedAt then return "likely" end
     end
     return "unknown"
 end
 
-local function Remember(member, spell, castGUID, now)
+local function Remember(member, spell, id, castGUID, now)
     local row = member.primary
     if spell.extra then row = member.extra end
     if not row then
         row = Row(member, spell)
         member.extra = row
-        if member.unit == "player" then row.knownID = spell.id end
     end
     local last = row.cast
     if last and row.spell == spell then
         local elapsed = now - last.at
         if elapsed < 0.6 or (elapsed < 3 and castGUID and last.guid == castGUID) then return end
     end
+    -- The interrupt credit can precede the Shout cast. Resolve only
+    -- that credit, never a gap caused by hidden casts.
+    local primary = member.primary.cast
+    if spell.extra and primary and primary.unmatchedAt and now - primary.unmatchedAt < 0.6 then
+        primary.unmatchedAt = nil
+    end
     if row.spell ~= spell then
         row.knownID, row.status, row.native = nil, nil, nil
+        row.petSlot, row.petBank = nil, nil
     end
     row.spell = spell
+    if member.unit == "player" and not spell.pet and (row.knownID ~= id or row.status == "pending")
+        and tracker.Known(id) == true then
+        -- The cooldown update for a different spell or rank may already
+        -- have arrived while we were still watching the previous one.
+        row.knownID = id
+        UpdatePlayer(row, "cast")
+    end
     row.cast = {
         guid = castGUID, at = now,
         interrupted = member.interruptedAt and now - member.interruptedAt < 0.6,
@@ -148,8 +200,8 @@ local function Remember(member, spell, castGUID, now)
     Draw()
 end
 
-local function LoseCoverage(row)
-    if row and row.cast and not row.cast.coverageLost then
+local function LoseCoverage(row, spell)
+    if row and row.cast and not row.cast.coverageLost and (not spell or row.spell == spell) then
         row.cast.coverageLost = true
         return row.cast.at + tracker.Duration(row.member, row.spell, row.cast.interrupted) <= GetTime()
     end
@@ -158,6 +210,17 @@ end
 local function Cast(unit, castGUID, id)
     local spell = tracker.spells[id]
     if not spell and id then return end
+    if not unit then
+        -- The unit token itself can be restricted. Keep counting down,
+        -- but any compatible observation may have missed a recast.
+        local redraw = false
+        for _, member in ipairs(roster) do
+            if LoseCoverage(member.primary, spell) then redraw = true end
+            if LoseCoverage(member.extra, spell) then redraw = true end
+        end
+        if redraw then Draw() end
+        return
+    end
     local owner = owners[unit]
     if not owner then return end
     local member = byGUID[GUID(owner)]
@@ -172,7 +235,7 @@ local function Cast(unit, castGUID, id)
     end
     if spell.class ~= member.class or (pet and not spell.pet) then return end
     if spell.pet and (not member.petGUID or GUID(member.petUnit) ~= member.petGUID) then return end
-    Remember(member, spell, castGUID, GetTime())
+    Remember(member, spell, id, castGUID, GetTime())
 end
 
 local function Interrupted(unit, source)
@@ -185,12 +248,14 @@ local function Interrupted(unit, source)
     -- Only apply success-based reductions to a matching observed cast.
     member.interruptedAt = now
     local row = member.primary
+    local extra = member.extra
+    if extra and extra.cast and now - extra.cast.at < 0.6 then row = extra end
     if row.cast and now - row.cast.at < 0.6 and not row.cast.interrupted then
         row.cast.interrupted = true
         Draw()
     elseif row.cast and tracker.Status(row, now) == "likely" then
         -- Missing cast or a different interrupt. Retire the stale estimate.
-        row.cast.coverageLost = true
+        row.cast.unmatchedAt = now
         Draw()
     end
     if settings.enemyPlates and not preview and unit:match("^nameplate%d+$") then
@@ -217,7 +282,6 @@ local function Collect(previous, unit, petUnit)
         member.interruptedAt = nil
         member.petGUID = petGUID
     end
-    tracker.UpdateBuild(member)
     UpdateMember(member)
     CheckCoverage(member.primary)
     CheckCoverage(member.extra)
@@ -271,7 +335,7 @@ local function Rebuild(reset, force)
         end
     end
     if force or active ~= wasActive or friendly ~= wasFriendly then Subscribe() end
-    View.ClearPlates()
+    View.ClearPlates(active and settings.enemyPlates and not preview and byGUID)
     Draw()
     if friendly and not preview then View.ScanPlates(byGUID) end
 end
@@ -284,13 +348,10 @@ local function QueueRoster()
     end)
 end
 
-local function ClearTimers(member)
-    member.primary, member.extra, member.interruptedAt = nil, nil, nil
-end
-
 function tracker.Reset()
     -- A keystone start resets cooldowns but keeps the same party builds.
     for _, member in ipairs(roster) do ClearTimers(member) end
+    View.ClearPlates()
     Rebuild()
 end
 
@@ -333,11 +394,9 @@ events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
         local player = roster[1]
         if not player or player.unit ~= "player" then return end
         local spell, base = Plain(unit), Plain(castGUID)
-        if spell and not tracker.spells[spell] and not tracker.spells[base] then return end
-        local cooldownEvent = event == "SPELL_UPDATE_COOLDOWN"
-        if not cooldownEvent and not player.petGUID then return end
-        local changed = UpdatePlayer(player.primary, cooldownEvent)
-        if UpdatePlayer(player.extra, cooldownEvent) or changed then Draw() end
+        if event == "PET_BAR_UPDATE_COOLDOWN" and not player.petGUID then return end
+        local changed = UpdatePlayer(player.primary, event, spell, base)
+        if UpdatePlayer(player.extra, event, spell, base) or changed then Draw() end
     elseif event == "NAME_PLATE_UNIT_REMOVED" or event == "NAME_PLATE_UNIT_ADDED" then
         unit = Plain(unit)
         if not unit then
@@ -353,14 +412,14 @@ events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
         local member = byGUID[guid]
         if member and member.guid == guid and member.unit ~= "player"
             and GUID(member.unit) == member.guid and not InCombatLockdown() then
-            tracker.UpdateBuild(member, true)
-            UpdateMember(member)
+            UpdateMember(member, true)
             Draw()
         end
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
         local member = Plain(unit) and byGUID[GUID(unit)]
         if member then
             ClearTimers(member)
+            if member.unit ~= "player" then member.staleSpec = member.spec or member.staleSpec end
             member.spec, member.modifier = nil, nil
         end
         Rebuild()
@@ -375,7 +434,6 @@ events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
     end
 end)
 
-_G.QUI_RefreshPartyInterrupts = tracker.Refresh
 ns.WhenLoggedIn(tracker.Refresh)
 ns.Registry:Register("partyInterrupts", {
     refresh = tracker.Refresh, priority = 40, group = "trackers", importCategories = { "trackersTimers" },

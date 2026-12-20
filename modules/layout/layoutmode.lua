@@ -3290,7 +3290,7 @@ do
                 key = "partyInterrupts", label = ns.L["Party Interrupts"], group = ns.L["Instance"], order = 1.5,
                 frame = "QUI_PartyInterrupts",
                 dbKey = "partyInterrupts", enabledField = "enabled",
-                refresh = "QUI_RefreshPartyInterrupts",
+                refresh = function() ns.PartyInterrupts.Refresh() end,
                 previewOn  = function() ns.PartyInterrupts.Preview(true, "layout") end,
                 previewOff = function() ns.PartyInterrupts.Preview(false, "layout") end,
             },
@@ -3939,7 +3939,11 @@ C_Timer.After(1, function()
     HookRefreshForLayoutSync("QUI_RefreshNCDM")
     HookRefreshForLayoutSync("QUI_RefreshCDMBuffLayout")
     HookRefreshForLayoutSync("QUI_RefreshCustomTrackers")
-    HookRefreshForLayoutSync("QUI_RefreshPartyInterrupts")
+    if ns.PartyInterrupts then
+        hooksecurefunc(ns.PartyInterrupts, "Refresh", function()
+            if QUI_LayoutMode.isActive then DebouncedLayoutSync() end
+        end)
+    end
     HookRefreshForLayoutSync("QUI_RefreshBrezCounter")
     HookRefreshForLayoutSync("QUI_RefreshAtonementCounter")
     HookRefreshForLayoutSync("QUI_RefreshCombatTimer")

@@ -156,8 +156,12 @@ function View.RemovePlate(unit)
     pool[#pool + 1] = badge
 end
 
-function View.ClearPlates()
-    for unit in pairs(plates) do View.RemovePlate(unit) end
+function View.ClearPlates(keepCreditsFor)
+    for unit, badge in pairs(plates) do
+        if not (badge.token and keepCreditsFor and keepCreditsFor[badge.member.guid] == badge.member) then
+            View.RemovePlate(unit)
+        end
+    end
 end
 
 local function Acquire(unit, member, credit)
@@ -199,6 +203,7 @@ local function PaintPlate(badge, now)
 end
 
 local current
+local rechecks, nextCheck = {}, 0
 local function Advance(widget, now)
     if not widget.ends then return end
     if widget.ends <= now then return true end
@@ -206,7 +211,15 @@ local function Advance(widget, now)
 end
 
 local function Tick()
-    local now, running = GetTime(), false
+    local now, running = GetTime(), #rechecks > 0
+    if running and now >= nextCheck then
+        nextCheck = now + 0.2
+        local changed = false
+        for _, row in ipairs(rechecks) do
+            if tracker.Recheck(row) then changed = true end
+        end
+        if changed then return View.Draw(db, current) end
+    end
     for _, bar in ipairs(bars) do
         if bar.ends then running = true end
         if Advance(bar, now) then return View.Draw(db, current) end
@@ -258,6 +271,7 @@ end
 
 function View.Draw(config, members, preview)
     current = members
+    wipe(rechecks)
     local running, count = false, 0
     local now = GetTime()
     if sample then sample:Hide() end
@@ -266,7 +280,8 @@ function View.Draw(config, members, preview)
             for i = 1, member.extra and 2 or 1 do
                 local row = i == 1 and member.primary or member.extra
                 if row.sample then row.start = now - row.duration * 0.45 end
-                local status, left, total = tracker.Status(row, now)
+                local status, left, total, recheck = tracker.Status(row, now)
+                if recheck then rechecks[#rechecks + 1] = row end
                 if row.sample and status == "timed" then status = "estimate" end
                 if Visible(row, status) then
                     count = count + 1
@@ -301,7 +316,7 @@ function View.Draw(config, members, preview)
     for _, badge in pairs(plates) do
         if not badge.token and PaintPlate(badge, now) then running = true end
     end
-    if running then
+    if running or #rechecks > 0 then
         Start()
     elseif ticker then
         ticker:Cancel()
