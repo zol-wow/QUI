@@ -2995,6 +2995,10 @@ local defaults = {
                     healthTextColor = { 1, 1, 1, 1 },
                     healthFillDirection = "HORIZONTAL",
                     hideHealthPercentSymbol = false,
+                    fadeHealthy = false,
+                    fadeThreshold = 90,
+                    healthyAlpha = 0.5,
+                    revealDispellable = true,
                 },
                 power = {
                     showPowerBar = true,
@@ -3153,6 +3157,10 @@ local defaults = {
                     healthTextColor = { 1, 1, 1, 1 },
                     healthFillDirection = "HORIZONTAL",
                     hideHealthPercentSymbol = false,
+                    fadeHealthy = false,
+                    fadeThreshold = 90,
+                    healthyAlpha = 0.5,
+                    revealDispellable = true,
                 },
                 power = {
                     showPowerBar = true,

@@ -1335,6 +1335,9 @@ local function ApplyElementPass(frame, allowCreate)
     if Feeder then
         local vdb = GetVisualDBForFrame(frame)
         local health = vdb and vdb.health
+        if not Feeder.SyncHealthReveal(frame, unit, health, vdb and vdb.healer) then
+            QueueContainerCombatWork(frame)
+        end
         if not Feeder.Sync(frame, unit, allowCreate == true, vdb and vdb.healer,
                 health and health.healthFillDirection) then
             QueueContainerCombatWork(frame)
@@ -1577,6 +1580,8 @@ if ns.AuraEvents then
         if not frames then return end
         local nFrames = #frames
         if nFrames == 0 then return end
+        -- A fade exception is independent of aura strips and overlay settings.
+        if GF.UpdateFadeDispel then GF.UpdateFadeDispel(frames) end
         if not AnyVisibleFrameHasActiveAuraConsumers(frames, nFrames) then
             if auraStats then auraStats.noConsumerSkips = auraStats.noConsumerSkips + 1 end
             return

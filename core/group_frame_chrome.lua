@@ -29,6 +29,20 @@ local LEVELS = Chrome.LEVELS or {
 }
 Chrome.LEVELS = LEVELS
 
+function Chrome.HealthFadeValues(health)
+    return math.max(1, math.min(100, tonumber(health.fadeThreshold) or 90)),
+        math.max(0.1, math.min(1, tonumber(health.healthyAlpha) or 0.5))
+end
+
+-- Only synthetic preview percentages are comparable in Lua.
+function Chrome.PreviewHealthAlpha(health, pct, dispellable)
+    if not health or health.fadeHealthy ~= true then return 1 end
+    if pct == 0 then return 0.65 end
+    if dispellable and health.revealDispellable ~= false then return 1 end
+    local threshold, alpha = Chrome.HealthFadeValues(health)
+    return pct >= threshold and alpha or 1
+end
+
 local _fontPathCache, _texturePathCache = {}, {}
 
 local function FontPath(general)
