@@ -301,6 +301,9 @@ modules\qol\focus_marker.lua
 modules\qol\healer_mana.lua
 modules\qol\death_alert.lua
 modules\qol\friends_decor.lua
+modules\qol\group_finder_filter.lua
+modules\qol\group_finder_data.lua
+modules\qol\group_finder.lua
 modules\qol\audio_device.lua
 modules\qol\extended_ignore.lua
 modules\qol\event_sounds.lua

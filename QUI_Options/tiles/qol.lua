@@ -16,6 +16,8 @@ local function SubPage(id, name, featureId, subTabIndex, subTabName)
         id = id,
         name = name,
         featureId = featureId,
+        searchSections = id == "groupFinder" and ns.Client and ns.Client.isForever
+            and { ns.L["Group Finder"], ns.L["Group Filters"] } or nil,
         navRoutes = routes,
         searchContext = {
             tabIndex = SEARCH_TAB_INDEX,
@@ -51,6 +53,7 @@ function V2.Register(frame)
             SubPage("soundMute",        ns.L["Sound Mute"],  "soundMute",        14, ns.L["Sound Mute"]),
             SubPage("notifications",    ns.L["Notifications"], "notifications",  15, ns.L["Notifications"]),
             SubPage("bonusRoll",        ns.L["Bonus Roll"],  "bonusRollFrame",    16, ns.L["Bonus Roll"]),
+            SubPage("groupFinder",      ns.L["Group Finder"], "groupFinder",      17, ns.L["Group Finder"]),
         },
     })
 end

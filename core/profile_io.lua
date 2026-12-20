@@ -466,6 +466,7 @@ local PROFILE_QOL_GENERAL_KEYS = {
     "petWarningOffsetY",
     "noTargetWarning",
     "friendsClassColor",
+    "groupFinder",
     "extendedIgnore",
     "eventSounds",
     "soundMute",

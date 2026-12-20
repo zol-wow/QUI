@@ -1300,7 +1300,77 @@ local function BuildSoundMute(L, generalDB)
     UpdateEntryState()
 end
 
+local function BuildGroupFinder(L, db)
+    if not db or not db.general then return end
+    if type(db.general.groupFinder) ~= "table" then db.general.groupFinder = {} end
+    local cfg = db.general.groupFinder
+    local function Refresh()
+        if ns.GroupFinder and ns.GroupFinder.Refresh then ns.GroupFinder.Refresh() end
+    end
+
+    local s
+    local function Check(key, label, description)
+        return row(s.frame, label, GUI:CreateFormCheckbox(s.frame, nil, key, cfg, Refresh,
+            { description = description }))
+    end
+    local function Slider(key, label, min, max, step, description)
+        return row(s.frame, label, GUI:CreateFormSlider(s.frame, nil, min, max, step, key, cfg, Refresh,
+            { deferOnDrag = true }, { description = description }))
+    end
+    local function Field(key, label, maxLetters, description)
+        return row(s.frame, label, GUI:CreateFormEditBox(s.frame, nil, key, cfg, Refresh,
+            { maxLetters = maxLetters, width = 300 }, { description = description }))
+    end
+
+    L.headerAt(ns.L["Group Finder"])
+    L.intro(ns.L["Open Premade Groups or Browse to see a filtered list beside the native window. Click a match to find it in the original list. The panel pauses during combat and chat restrictions."])
+    s = L.sectionAt()
+    s.AddRow(Check("enabled", ns.L["Enable Group Finder"], ns.L["Show the QUI panel alongside Blizzard's search results."]),
+        Check("privacy", ns.L["Streamer Privacy"], ns.L["Omit player names, realms and listing titles from QUI. Cover the native results and applicant lists until you reveal them. Other windows and chat remain visible."]))
+    L.closeSection(s)
+
+    L.headerAt(ns.L["Group Filters"])
+    L.intro(ns.L["Zero disables a limit. All active filters must match. Bloodlust and battle resurrection indicate potential providers by class. Pets, talents and cooldowns cannot be verified."])
+    s = L.sectionAt()
+    s.AddRow(Slider("minRating", ns.L["Minimum Leader Rating"], 0, 5000, 50, ns.L["Minimum overall dungeon score of the group leader."]),
+        Slider("maxItemLevel", ns.L["Max Required Item Level"], 0, 1000, 1, ns.L["Hide groups that require a higher item level."]))
+    s.AddRow(Slider("maxAge", ns.L["Max Listing Age (min)"], 0, 120, 1, ns.L["Hide listings older than this many minutes."]))
+    s.AddRow(Check("requireBL", ns.L["Require Bloodlust"], ns.L["Look for a shaman, mage, hunter or evoker."]),
+        Check("requireBR", ns.L["Require Battle Resurrection"], ns.L["Look for a druid, death knight, warlock or paladin."]))
+    L.closeSection(s)
+    L.intro(ns.L["Try hasBL and hasBR and healer > 0, or (tank or healer) and not mage. Use AND, OR, NOT, parentheses and comparisons with whole numbers. An unknown value cannot satisfy a test, even with NOT."])
+    L.intro(ns.L["Use tank, healer, dps, members or a class name without spaces for counts. openTank, openHealer and openDps count vacancies. rating is the leader's dungeon score. required, pvp and ilvl are listing requirements. age is in seconds."])
+    s = L.sectionAt()
+    s.AddRow(Field("expression", ns.L["Filter Expression"], 256, ns.L["Case insensitive. Compare with =, !=, <, <=, > or >=. Limit of 256 characters, 80 tokens and 12 nested groups or negations. Press Enter in the finder to update the filter."]))
+    L.closeSection(s)
+
+    if ns.Client and ns.Client.isForever then
+        L.intro(ns.L["Browse uses the roles advertised by solo players. Use Blizzard's invite or message buttons after selecting a result. Application and applicant controls are unavailable on this client."])
+        return
+    end
+
+    L.headerAt(ns.L["Premade Group Applications"])
+    L.intro(ns.L["Active applications stay visible across filters. Click one to locate the native cancel button. Only you can withdraw an application or submit a new one."])
+    s = L.sectionAt()
+    s.AddRow(Check("prioritize", ns.L["Applied Groups First"], ns.L["Move your active applications and invitations above other results."]),
+        Check("quickSignup", ns.L["Quick Sign Up"], ns.L["Click an eligible match to open Blizzard's sign-up dialog. Review roles and confirm there."]))
+    s.AddRow(Check("review", ns.L["Flag Applications for Review"], ns.L["Highlight applications that are about to expire or no longer match the QUI filters."]),
+        Slider("staleSeconds", ns.L["Expiry Warning (sec)"], 10, 300, 10, ns.L["Flag a pending application when this many seconds or fewer remain."]))
+    s.AddRow(Check("applicants", ns.L["Enhanced Applicants"], ns.L["Show each applicant's role, specialization, class, item level and dungeon rating when available. Names may include a realm. Region describes the game service, not individual players."]))
+    L.closeSection(s)
+
+    L.headerAt(ns.L["Reusable Notes"])
+    L.intro(ns.L["Choose a saved note below the sign-up dialog, then copy and paste it into Blizzard's note field. Each note allows 63 characters. Notes are included in profile exports."])
+    s = L.sectionAt()
+    local description = ns.L["Leave blank to hide this note from the sign-up dialog."]
+    s.AddRow(Field("note1", ns.L["Application Note 1"], 63, description))
+    s.AddRow(Field("note2", ns.L["Application Note 2"], 63, description))
+    s.AddRow(Field("note3", ns.L["Application Note 3"], 63, description))
+    L.closeSection(s)
+end
+
 local SECTION_BUILDERS = {
+    groupFinder      = BuildGroupFinder,
     settingsPanel    = function(L, db) BuildSettingsPanel(L, db) end,
     uiScale          = function(L, db) BuildUIScale(L, db) end,
     defaultFonts     = function(L, db) BuildDefaultFonts(L, db) end,
@@ -1332,6 +1402,7 @@ local SECTION_ORDER = {
     "eventSounds",
     "soundMute",
     "notifications",
+    "groupFinder",
 }
 
 local function BuildGeneralTab(tabContent, searchContext, selectedSectionKey)
@@ -1380,6 +1451,7 @@ local generalSectionFeatures = {
     { id = "notifications",     category = "qol",        nav = { tileId = "qol", subPageIndex = 13 }, sectionKey = "notifications",    sectionTitle = "Group Death Alerts",               searchContext = { tabIndex = 17, tabName = "Quality of Life", subTabIndex = 15, subTabName = "Notifications" },
       -- Legacy pin route: death alert settings lived under Automation; "general.deathAlert.*" pin paths resolve here.
       lookupKeys = { "deathAlert" } },
+    { id = "groupFinder",       category = "qol",        nav = { tileId = "qol", subPageIndex = 15 }, sectionKey = "groupFinder",      sectionTitle = "Group Finder",                     searchContext = { tabIndex = 17, tabName = "Quality of Life", subTabIndex = 17, subTabName = "Group Finder" } },
     { id = "uiScale",           category = "appearance", nav = { tileId = "appearance", subPageIndex = 1 }, sectionKey = "uiScale",   sectionTitle = "UI Scale",                         searchContext = { tabIndex = 10, tabName = "Appearance",      subTabIndex = 3, subTabName = "UI Scale" } },
     { id = "defaultFonts",      category = "appearance", nav = { tileId = "appearance", subPageIndex = 2 }, sectionKey = "defaultFonts", sectionTitle = "Default Font Settings",         searchContext = { tabIndex = 10, tabName = "Appearance",      subTabIndex = 4, subTabName = "Fonts" } },
 }

@@ -776,6 +776,11 @@ function GUI:ApplyGeneratedSearchCache(cache, schema)
             if key == "skinLegacySystem" or key == "skinStable" then return isForever end
             if key == "skinKeystoneFrame" then return not isForever end
         end
+        if entry.featureId == "groupFinder" and entry.widgetDescriptor and ns.Client and ns.Client.isForever then
+            local key = entry.widgetDescriptor.dbKey
+            return key ~= "prioritize" and key ~= "quickSignup" and key ~= "review" and key ~= "staleSeconds"
+                and key ~= "applicants" and key ~= "note1" and key ~= "note2" and key ~= "note3"
+        end
         return ns.SwingTimers or not (type(entry.featureId) == "string" and entry.featureId:match("^swingTimer"))
     end
     for _, entry in ipairs(RehydrateSearchRows(cache.navigation, order.navigation)) do
