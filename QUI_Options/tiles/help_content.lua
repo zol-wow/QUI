@@ -14,6 +14,7 @@ QUI_HelpContent.GettingStarted = {
 
 QUI_HelpContent.SlashCommands = {
     {command = "/qui",          description = ns.L["Open the QUI options panel"]},
+    {command = "/qui pick",     description = ns.L["Click to Edit opens the setting for a visible element. Alt-click cycles overlaps. Right-click or Esc cancels."]},
     {command = "/kb",           description = ns.L["Open the keybind overlay — hover a button and press a key to bind it"]},
     {command = "/cdm",          description = ns.L["Open Cooldown Manager settings (Blizzard's CooldownViewer panel)"]},
     {command = "/rl",           description = ns.L["Reload the UI — applies changes and resets frame state"]},

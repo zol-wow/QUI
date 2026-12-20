@@ -28,6 +28,8 @@ function V2.Register(frame)
                     ns.L["guide"],
                     ns.L["how to"],
                     ns.L["instructions"],
+                    ns.L["Click to Edit"],
+                    "/qui pick",
                 },
             },
             {

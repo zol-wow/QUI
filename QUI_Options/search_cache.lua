@@ -7290,6 +7290,8 @@ Out of Combat skips offers from a resurrector known to be in combat. Offers from
 {"frames","Party","groupFramesPage",{"Group Frames","Layout","Party"},"Group Frames > Layout > Party","subtab","partyFrames",false,1,0,"Layout","layout",false,false,6,"Group Frames","group_frames"},
 {"frames","Raid","groupFramesPage",{"Group Frames","Layout","Raid"},"Group Frames > Layout > Raid","subtab","raidFrames",false,1,0,"Layout","layout",false,false,6,"Group Frames","group_frames"},
 {false,false,false,{"Help"},"Help","tab",false,false,false,false,false,false,false,false,false,"Help","help"},
+{false,false,"helpPage",{"/qui pick"},"/qui pick","alias",false,false,1,false,"Help",false,false,false,false,"Help","help"},
+{false,false,"helpPage",{"Click to Edit"},"Click to Edit","alias",false,false,1,false,"Help",false,false,false,false,"Help","help"},
 {false,false,"helpPage",{"documentation"},"documentation","alias",false,false,1,false,"Help",false,false,false,false,"Help","help"},
 {false,false,"helpPage",{"guide"},"guide","alias",false,false,1,false,"Help",false,false,false,false,"Help","help"},
 {false,false,"helpPage",{"help"},"help","alias",false,false,1,false,"Help",false,false,false,false,"Help","help"},

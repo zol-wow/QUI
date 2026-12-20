@@ -56,6 +56,9 @@ function G.ElementProfile(element, overrides)
         if maxIcons <= 0 then maxIcons = 40 end
     end
     local p = {
+        -- Pools are compacted by role and enabled state. Keep the source
+        -- identity so an editor can open the exact strip behind a live icon.
+        sourceElement = element,
         maxIcons     = maxIcons,
         iconSize     = (element.iconSize and element.iconSize > 0) and element.iconSize or 22,
         spacing      = element.spacing or 2,

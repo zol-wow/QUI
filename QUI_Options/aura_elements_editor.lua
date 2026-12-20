@@ -2356,6 +2356,21 @@ function AurasEditor.RenderAuras(host, auras, bucketKey, onChange, opts)
         ctx.selectedIndex = opts.forceSelectedIndex
     end
 
+    host._quiRevealAura = function(element, part)
+        for index, candidate in ipairs(ctx.bucket) do
+            if candidate == element then
+                if element.mode == "filterStrip" then
+                    sectionState(element)[part and "advanced" or "basics"] = true
+                elseif ctx.caps.simpleMode and part then
+                    sectionState(element).appearance = true
+                end
+                if not ctx.caps.singleStrip then ctx.selectedIndex = index end
+                rebuild()
+                return ctx.detailArea
+            end
+        end
+    end
+
     rebuild()
     return host:GetHeight()
 end

@@ -2964,6 +2964,22 @@ local function RenderAurasSection(sectionHost, ctx)
 
     local specOptions = BuildSpecBucketOptions()
     local selectedBucket = GetSelectedBucket(ctx, groupFrames.contextMode, "*")
+    sectionHost._quiSelectAuraBucket = function(element)
+        for _, option in ipairs(specOptions) do
+            local bucket = auras.elements[option.value]
+            if type(bucket) == "table" then
+                for _, candidate in ipairs(bucket) do
+                    if candidate == element then
+                        if option.value ~= selectedBucket then
+                            SetSelectedBucket(ctx, groupFrames.contextMode, option.value)
+                            ctx:RerenderSection("auras")
+                        end
+                        return true
+                    end
+                end
+            end
+        end
+    end
     local validBucket = false
     for _, option in ipairs(specOptions) do
         if option.value == selectedBucket then
