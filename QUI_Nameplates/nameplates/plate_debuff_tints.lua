@@ -29,13 +29,11 @@ local function NeedsConditions(element)
 end
 
 local function NewFilter(mine)
-    local candidates = { includeSpellIDs = {} }
-    if mine then candidates.isFromPlayerOrPlayerPet = true end
-    return { filter = mine and PLAYER_FILTER or FILTER, candidates = candidates }
+    return { filter = mine and PLAYER_FILTER or FILTER, candidates = { includeSpellIDs = {} } }
 end
 
--- One native slot per required active spell for All, one union per caster
--- policy for Any. Alternatives for the SAME ability always share one slot.
+-- One native filter per required active spell for All, one union per caster
+-- policy for Any. Alternatives for the same ability always share a filter.
 local function Compile(element, index)
     local cfg = type(element.healthTint) == "table" and element.healthTint or {}
     local all = cfg.match == "all"
@@ -73,73 +71,91 @@ local function HigherPriority(a, b)
     return a.priority > b.priority
 end
 
--- Only plain, scriptless art lives under the native buttons. A child frame
--- provides the next attachment point so the next initializer never needs
--- to operate on an already restricted button. The engine is the sole owner
--- of each button's visibility.
-local function PrepareSlot(frame, slot, parent, plate, rule, last)
-    if not slot.ready then
-        if parent then frame:SetParent(parent) end
-        frame:SetSize(1, 1)
-        frame:SetPoint("CENTER")
-        frame:EnableMouse(false)
-        if frame.SetMouseClickEnabled then frame:SetMouseClickEnabled(false) end
-        slot.ready = true
+local function InitButton(button)
+    button:SetSize(1, 1)
+    button:EnableMouse(false)
+    if button.SetMouseClickEnabled then button:SetMouseClickEnabled(false) end
+end
+
+-- Keep the common case to one slot. AuraButtons cannot change parent and
+-- become inaccessible after initialization during restrictions. Only style
+-- our own scriptless art frame when a plate is reused.
+local function BindSlot(display, spec, bar)
+    local container = display.container
+    if display.art then
+        container:SetAuraSlotFilterString("debuff", spec.filter)
+        container:SetAuraSlotCandidateFilters("debuff", spec.candidates)
+        return
     end
-    if last then
-        NP.Auras.StyleTint(frame, plate, rule.element, rule.level)
-    else
-        if frame._quiFeederTint then frame._quiFeederTint:Hide() end
-        if not slot.link then
-            slot.link = CreateFrame("Frame", nil, frame)
-            slot.link:SetAllPoints(frame)
+    container:SetPoint("CENTER", bar)
+    container:AddAuraSlot("debuff", spec.filter, {
+        candidateFilters = spec.candidates,
+        initializeFrame = function(button)
+            InitButton(button)
+            button:SetPoint("CENTER")
+            display.art = CreateFrame("Frame", nil, button)
+            display.art:SetAllPoints(bar)
+        end,
+    })
+end
+
+-- Native flow layout skips empty groups. Each matching filter adds exactly
+-- one row, regardless of how many applications or aliases match. Clip one
+-- tint to that layout, with the bar in row 1 for Any or the last row for
+-- All. No button visibility or secret layout dimensions enter Lua.
+local function BindGroups(display, rule, plate)
+    local container = display.container
+    local health = NP.GetTypeSettings(plate).health or {}
+    -- Leave room for pixel rounding and the empty layout's 1x1 minimum.
+    local pad = 4
+    local width = ns.Addon:Pixels(health.width or 210) + 2 * pad
+    local height = ns.Addon:Pixels(health.height or 24) + 2 * pad
+    local row = rule.all and #rule.active or 1
+    container:ClearAllPoints()
+    container:SetPoint("TOPLEFT", plate.healthBar, "TOPLEFT", -pad, pad + (row - 1) * height)
+    local layout = { elementWidth = width, elementHeight = height, forceNewLine = true }
+    for i, spec in ipairs(rule.active) do
+        local key = "debuff" .. i
+        if i > display.count then
+            container:AddAuraGroup(key, spec.filter, {
+                maxFrameCount = 1, candidateFilters = spec.candidates,
+                initializeFrame = InitButton, layout = layout,
+            })
+            display.count = i
+        else
+            container:SetAuraGroupFilterString(key, spec.filter)
+            container:SetAuraGroupCandidateFilters(key, spec.candidates)
+            container:SetAuraGroupLayout(key, layout)
+            container:SetAuraGroupEnabled(key, true)
         end
+    end
+    for i = #rule.active + 1, display.count do container:SetAuraGroupEnabled("debuff" .. i, false) end
+    if not display.art then
+        container:SetClipsChildren(true)
+        display.art = CreateFrame("Frame", nil, container, "DisableUntrustedLayoutScriptsTemplate")
+        display.art:SetAllPoints(plate.healthBar)
     end
 end
 
-local function BindActive(plate, rule, chain, first, count)
-    local container = chain.container
-    if not container then
-        container = CreateFrame("AuraContainer", nil, plate, "CustomAuraContainerTemplate")
-        chain.container = container
+local function BindActive(plate, rule, pool, index)
+    local display = pool[index]
+    if not display then
+        local container = CreateFrame("AuraContainer", nil, plate, "CustomAuraContainerTemplate")
+        container:Hide()
         container:SetSize(1, 1)
-        container:SetPoint("CENTER", plate.healthBar)
+        display = { container = container, count = 0 }
+        pool[index] = display
     end
-    container:Hide()
-    local restricted = ns.AuraGlue.AurasAreSecret()
-    if restricted and #chain > 0 and (chain.count ~= count or chain.element ~= rule.element
-        or chain.generation ~= NP.appearanceGen or chain.level ~= rule.level) then
-        -- A recycled plate may need different art. Don't display its former
-        -- tint or touch its restricted slot subtree while waiting to restyle.
-        return false
-    end
+    local container = display.container
     container:SetUnit(plate.unit)
-    local parent
-    for i = 1, count do
-        local spec = rule.active[first + i - 1]
-        local slot = chain[i]
-        if not slot then
-            slot = { key = "debuff" .. i }
-            slot.frame = container:AddAuraSlot(slot.key, spec.filter, {
-                candidateFilters = spec.candidates,
-                initializeFrame = function(frame)
-                    PrepareSlot(frame, slot, parent, plate, rule, i == count)
-                end,
-            })
-            chain[i] = slot
-        else
-            container:SetAuraSlotFilterString(slot.key, spec.filter)
-            container:SetAuraSlotCandidateFilters(slot.key, spec.candidates)
-            container:SetAuraSlotEnabled(slot.key, true)
-            if not restricted then PrepareSlot(slot.frame, slot, parent, plate, rule, i == count) end
-        end
-        if not slot.ready or (i < count and not slot.link) then return false end
-        parent = slot.link
+    if #rule.active == 1 then
+        BindSlot(display, rule.active[1], plate.healthBar)
+    else
+        BindGroups(display, rule, plate)
     end
-    for i = count + 1, #chain do container:SetAuraSlotEnabled(chain[i].key, false) end
-    chain.count, chain.element, chain.level, chain.generation = count, rule.element, rule.level, NP.appearanceGen
+    NP.Auras.StyleTint(display.art, plate, rule.element, rule.level)
     container:SetEnabled(true)
-    return true
+    rule.container = container
 end
 
 local function Readable(value)
@@ -177,15 +193,18 @@ local function ReadSnapshot(state, unit)
         end
         if type(id) ~= "number" or id <= 0 or type(instance) ~= "number" or instance <= 0 then return false end
         if state.instances[instance] ~= nil then return false end
-        state.instances[instance] = state.watched[id] == true
-        if state.watched[id] then
+        local filter = state.watched[id]
+        state.instances[instance] = filter ~= nil
+        if filter then
             state.present[id] = true
-            local own = aura.isFromPlayerOrPlayerPet
-            if IsSecretValue(own) then
-                return false -- @secret-policy: reject-secret-value — unobservable caster
+            -- isFromPlayerOrPlayerPet includes other players. Use the same
+            -- ownership test as the native active filter, per application.
+            if filter == PLAYER_FILTER and not state.mine[id] then
+                if not C_UnitAuras.IsAuraFilteredOutByInstanceID then return false end
+                local excluded = C_UnitAuras.IsAuraFilteredOutByInstanceID(unit, instance, PLAYER_FILTER)
+                if IsSecretValue(excluded) or type(excluded) ~= "boolean" then return false end
+                if not excluded then state.mine[id] = true end
             end
-            if type(own) ~= "boolean" then return false end
-            if own then state.mine[id] = true end
         end
     end
     return count == n
@@ -267,12 +286,10 @@ local function MatchMissing(state, rule)
 end
 
 local function ShowRule(rule, missing)
-    -- All needs the missing checks to pass before exposing the active
-    -- slots. Any already paints a full cover when a missing check passes.
+    -- All needs the missing checks to pass before exposing active art.
+    -- Any already paints a full cover when a missing check passes.
     local showActive = #rule.missing == 0 or (rule.all == missing)
-    for i = 1, #rule.chains do
-        rule.chains[i].container:SetShown(showActive)
-    end
+    if rule.container then rule.container:SetShown(showActive) end
     if rule.cover then rule.cover:SetShown(missing) end
 end
 
@@ -326,8 +343,8 @@ function T.Clear(plate)
         state.events:UnregisterAllEvents()
         state.events:Hide()
     end
-    for i = 1, #state.chains do
-        local c = state.chains[i].container
+    for i = 1, #state.rules do
+        local c = state.rules[i].container
         if c then
             c:Hide()
             c:SetEnabled(false)
@@ -376,7 +393,7 @@ function T.Apply(plate, elements)
     local state = plate.npDebuffTints
     if not state then
         state = { plate = plate, rules = {}, watched = {}, instances = {}, present = {}, mine = {},
-            chains = {}, covers = {} }
+            slots = {}, groups = {}, covers = {} }
         plate.npDebuffTints = state
     end
     state.unit = plate.unit
@@ -397,24 +414,28 @@ function T.Apply(plate, elements)
         state.oldTextLevel = plate.npTextCarrier:GetFrameLevel()
         plate.npTextCarrier:SetFrameLevel(plate.healthBar:GetFrameLevel() + #state.rules + 1)
     end
-    local nChains, nCovers, incomplete = 0, 0, false
+    local nSlots, nGroups, nCovers = 0, 0, 0
+    local incomplete = false
     for i, rule in ipairs(state.rules) do
         rule.level = #state.rules - i + 1
-        rule.chains = {}
-        local count = rule.all and #rule.active or 1
-        for first = 1, #rule.active, math.max(1, count) do
-            nChains = nChains + 1
-            local chain = state.chains[nChains] or {}
-            state.chains[nChains] = chain
-            if BindActive(plate, rule, chain, first, count) then
-                rule.chains[#rule.chains + 1] = chain
-            else
-                incomplete = true
-            end
+        local pool, index
+        if #rule.active == 1 then
+            nSlots = nSlots + 1
+            pool, index = state.slots, nSlots
+        elseif #rule.active > 1 then
+            nGroups = nGroups + 1
+            pool, index = state.groups, nGroups
+        end
+        -- A failed binding stays hidden. Let the ordinary aura pass and
+        -- any other plates in the deferred update finish independently.
+        if pool and not ns.SafeCall("best-effort-style", BindActive, plate, rule, pool, index) then
+            incomplete = true
         end
         if #rule.missing > 0 then
             for _, condition in ipairs(rule.missing) do
-                for id in pairs(condition.ids) do state.watched[id] = true end
+                for id in pairs(condition.ids) do
+                    state.watched[id] = condition.mine and PLAYER_FILTER or state.watched[id] or FILTER
+                end
             end
             if not rule.all or #rule.active == 0 then
                 nCovers = nCovers + 1
