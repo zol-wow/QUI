@@ -22,6 +22,7 @@ local activeRequest = nil
 local activeTimeout = nil
 local queuedRequest = nil
 local refreshCallbacks = {}
+local inspectReadyCallbacks = {}
 local suppressedGUIDs = {}
 
 local function GetInspectFrame()
@@ -109,7 +110,7 @@ local function PruneCache()
     end
 end
 
-local function GetCacheEntry(guid)
+local function GetCacheEntry(guid, includeSpecOnly)
     if not guid then return nil end
 
     local entry = cache[guid]
@@ -120,6 +121,7 @@ local function GetCacheEntry(guid)
         return nil
     end
 
+    if not entry.itemLevel and not includeSpecOnly then return nil end
     TouchCacheEntry(entry)
     return entry
 end
@@ -131,23 +133,31 @@ local function StoreCacheEntry(guid, data)
     end
 
     local itemLevel = tonumber(data.itemLevel)
-    if not itemLevel or itemLevel <= 0 then return end
+    if (not itemLevel or itemLevel <= 0) and not data.specID then return end
 
-    local entry = cache[guid]
+    local entry = GetCacheEntry(guid, true)
     if not entry then
         entry = {}
         cache[guid] = entry
         cacheSize = cacheSize + 1
     end
 
-    entry.itemLevel = itemLevel
-    entry.specName = data.specName
-    entry.className = data.className
-    entry.classToken = data.classToken
-    entry.timestamp = GetTime()
+    if itemLevel then
+        entry.itemLevel = itemLevel
+        entry.className = data.className
+        entry.classToken = data.classToken
+        suppressedGUIDs[guid] = nil
+    end
+    -- A partial response can refresh gear without a readable specialization.
+    -- A real spec change evicts this entry before another hover.
+    if data.specID then
+        entry.specID = data.specID
+        entry.specName = data.specName
+    end
+    if not entry.timestamp or (itemLevel and data.specID) then entry.timestamp = GetTime() end
     TouchCacheEntry(entry)
     PruneCache()
-    suppressedGUIDs[guid] = nil
+    return entry
 end
 
 local function ResolveTooltipUnit(tooltip)
@@ -309,26 +319,44 @@ local function GetClassData(unit)
     return localizedClassName or classToken, classToken
 end
 
-local function GetSpecName(unit, useInspectData)
+-- Only valid for the matched unit during INSPECT_READY. This never initiates
+-- an inspection and is also usable when the item level is unavailable.
+function TooltipInspect:ReadInspectedSpecID(unit, guid)
+    local getSpec = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization or GetInspectSpecialization
+    if not getSpec or InCombatLockdown() or Helpers.IsSecretValue(unit) or not unit then return end
+    local ok, specID = pcall(getSpec, unit)
+    if not ok then return end
+    if issecretvalue and issecretvalue(specID) then return end -- @secret-policy: reject-secret-ids
+    if type(specID) ~= "number" then return end
+    if specID and specID > 0 then
+        -- A subscriber may read a spec before gear is available. Retain
+        -- that result without suppressing a later hover for the gear.
+        if guid and IsSafeGUID(guid) then
+            local specName
+            if GetSpecializationInfoByID then specName = select(2, GetSpecializationInfoByID(specID)) end
+            StoreCacheEntry(guid, { specID = specID, specName = specName })
+        end
+        return specID
+    end
+end
+
+local function GetSpecData(unit, useInspectData)
     if not unit or not UnitExists(unit) then return nil end
 
     if useInspectData then
-        local specID = GetInspectSpecialization(unit)
-        -- @secret-policy: collapse-only — no spec shown for secret units
-        local specIDSecret = issecretvalue and issecretvalue(specID)
-        if specIDSecret then specID = nil end
-        if specID and specID > 0 then
+        local specID = TooltipInspect:ReadInspectedSpecID(unit)
+        if specID and GetSpecializationInfoByID then
             local _, specName = GetSpecializationInfoByID(specID)
-            return specName
+            return specID, specName
         end
-        return nil
+        return specID
     end
 
     if Helpers.SafeValue(UnitIsUnit(unit, "player")) then
         local specIndex = GetSpecialization()
         if specIndex then
-            local _, specName = GetSpecializationInfo(specIndex)
-            return specName
+            local specID, specName = GetSpecializationInfo(specIndex)
+            return Helpers.SafeValue(specID), specName
         end
     end
 
@@ -342,9 +370,11 @@ local function BuildPlayerData(unit, itemLevel, useInspectData)
     if not itemLevel or itemLevel <= 0 then return nil end
 
     local className, classToken = GetClassData(unit)
+    local specID, specName = GetSpecData(unit, useInspectData)
     return {
         itemLevel = itemLevel,
-        specName = GetSpecName(unit, useInspectData),
+        specID = specID,
+        specName = specName,
         className = className,
         classToken = classToken,
     }
@@ -400,6 +430,21 @@ function TooltipInspect:RegisterRefreshCallback(callback)
     if type(callback) ~= "function" then return false end
     refreshCallbacks[#refreshCallbacks + 1] = callback
     return true
+end
+
+-- Passive consumers receive the matched GUID, unit, and optional player
+-- record before inspection data is cleared. A spec can be read without gear.
+function TooltipInspect:RegisterInspectReadyCallback(callback)
+    if type(callback) ~= "function" then return false end
+    inspectReadyCallbacks[#inspectReadyCallbacks + 1] = callback
+    return true
+end
+
+-- A readable specialization can outlive a failed or restricted gear lookup.
+function TooltipInspect:GetCachedSpecID(guid)
+    if not IsSafeGUID(guid) then return nil end
+    local entry = GetCacheEntry(guid, true)
+    return entry and entry.specID
 end
 
 function TooltipInspect:GetCachedPlayerData(unit)
@@ -527,7 +572,18 @@ end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("INSPECT_READY")
-eventFrame:SetScript("OnEvent", function(_, event, guid)
+eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+eventFrame:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_SPECIALIZATION_CHANGED" then
+        -- Allow the next hover to inspect again, even with sorting off.
+        -- An unrelated or unreadable token cannot invalidate the group.
+        local unit = Helpers.SafeValue(arg1)
+        if type(unit) ~= "string" then return end
+        local ok, changed = pcall(UnitGUID, unit)
+        if ok and IsSafeGUID(changed) then RemoveCacheEntry(changed) end
+        return
+    end
+    local guid = arg1
     if event ~= "INSPECT_READY" or not IsSafeGUID(guid) then
         if activeRequest and IsSafeGUID(activeRequest.guid) then
             FinalizeRequest(activeRequest.guid)
@@ -535,6 +591,10 @@ eventFrame:SetScript("OnEvent", function(_, event, guid)
         return
     end
 
+    if InCombatLockdown() then
+        FinalizeRequest(guid)
+        return
+    end
     local preferredUnit = activeRequest and IsSafeGUID(activeRequest.guid) and Helpers.SafeCompare(activeRequest.guid, guid) == true and activeRequest.unit or nil
     local unit = ResolveLiveUnit(guid, preferredUnit)
     if unit then
@@ -543,10 +603,21 @@ eventFrame:SetScript("OnEvent", function(_, event, guid)
             MarkGUIDSuppressed(guid)
         end
         local playerData = BuildPlayerData(unit, itemLevel, true)
+        -- Publish the merged inspection, including any earlier spec-only
+        -- response, before listeners update their own roster state.
+        local inspected = playerData and StoreCacheEntry(guid, playerData) or GetCacheEntry(guid)
+        if inspected and not playerData then
+            -- An inspection without gear can supersede an earlier spec.
+            -- Keep the original item-level expiration and hover behavior.
+            local specID, specName = GetSpecData(unit, true)
+            if specID then inspected.specID, inspected.specName = specID, specName end
+        end
+        for _, callback in ipairs(inspectReadyCallbacks) do
+            ns.SafeCall("best-effort-style", callback, guid, unit, inspected)
+        end
         if playerData then
-            StoreCacheEntry(guid, playerData)
             for _, callback in ipairs(refreshCallbacks) do
-                ns.SafeCall("best-effort-style", callback, guid, playerData)
+                ns.SafeCall("best-effort-style", callback, guid, inspected)
             end
         end
     end

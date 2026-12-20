@@ -834,15 +834,35 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
         optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role"], roles),
         optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Class"], classes)
     )
-    builder.CloseCard(card)
-
     local plan = Order.Resolve(layout, isRaid)
     local showRoles = layout.sortByRole == true or groupBy == "ROLE"
     local showClasses = layout.sortByClass == true or groupBy == "CLASS"
+    local split = gui:CreateFormCheckbox(card.frame, nil, "splitDPS", layout, Changed, {
+        description = ns.L["Within the DPS role, put melee before ranged, then use class order and Sort Method. Requires role sorting and visible DPS frames."],
+    })
+    local ranged = gui:CreateFormCheckbox(card.frame, nil, "rangedFirst", layout, Changed, {
+        description = ns.L["Put ranged damage dealers ahead of melee when DPS is split."],
+    })
+    if split.SetEnabled then
+        split:SetEnabled(showRoles and (isRaid or not layout.hideDPS), ns.L["Turn on role sorting and show DPS frames to split damage dealers."])
+    end
+    if ranged.SetEnabled then
+        ranged:SetEnabled(Order.SplitDPS(layout, isRaid), ns.L["Turn on Split Melee and Ranged DPS first."])
+    end
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Split Melee and Ranged DPS"], split),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Ranged DPS First"], ranged)
+    )
+    builder.CloseCard(card)
+
     if isRaid and showRoles and groupBy ~= "ROLE" and not plan.custom then
         builder.Description(ns.L["Your saved raid layout keeps its previous sorting until you move a role or change a sort option."])
     end
-    if showRoles and showClasses then
+    if plan.damage and ns.Client and ns.Client.isForever then
+        builder.Description(ns.L["On Forever, talent groups may not identify a melee or ranged specialization. Players whose damage type is unknown sort last within DPS. Sorting uses available data outside combat and never requests inspections."])
+    elseif plan.damage then
+        builder.Description(ns.L["Classes with both melee and ranged DPS come last within DPS until their specialization is known. QUI uses available inspect data without requesting inspections. The split updates outside combat."])
+    elseif showRoles and showClasses then
         builder.Description(ns.L["After a roster change in combat, only the first order applies until combat ends."])
     end
 
@@ -878,6 +898,7 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
         local reset = gui:CreateButton(host, ns.L["Reset Member Order"], 190, 26, function()
             local finishEdit = History.BeginLayout(isRaid and "raid" or "party")
             layout.sortByRole, layout.sortByClass = true, nil
+            layout.splitDPS, layout.rangedFirst = nil, nil
             layout.roleOrder, layout.classOrder = nil, nil
             if finishEdit then finishEdit() end
             Changed()
@@ -1110,7 +1131,10 @@ local function RenderLayoutSection(sectionHost, ctx)
             optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown)
         )
 
-        local hideDPSCheckbox = gui:CreateFormCheckbox(card.frame, nil, "hideDPS", layout, refresh, {
+        local hideDPSCheckbox = gui:CreateFormCheckbox(card.frame, nil, "hideDPS", layout, function()
+            refresh(true)
+            RequestTabRepaint(ctx)
+        end, {
             description = ns.L["Show only tank and healer frames in the party, hiding damage dealers. Note: a DPS-spec player hides their own frame too. Party only (raid uses group-based filtering)."],
         })
         card.AddRow(
