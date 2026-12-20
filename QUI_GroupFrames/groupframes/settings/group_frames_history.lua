@@ -16,6 +16,7 @@ end
 
 function History.Reset()
     generation = generation + 1
+    History.auraRevision = History.auraRevision + 1
     undo, redo = {}, {}
     Changed()
 end
@@ -89,7 +90,7 @@ local function Diff(changes, path, before, after)
     end
 end
 
-local function Snapshot(root, path, keys)
+local function Snapshot(root, path, keys, omitMissing)
     local value = At(root, path)
     if keys then
         if IsSecret(value) or type(value) ~= "table" then return end
@@ -99,7 +100,8 @@ local function Snapshot(root, path, keys)
         for key in pairs(keys) do
             local section = rawget(value, key)
             if IsSecret(section) then return end
-            selected[key] = section == nil and {} or section
+            if section == nil and not omitMissing then section = {} end
+            selected[key] = section
         end
         value = selected
     end
@@ -129,28 +131,30 @@ end
 
 -- A single control can also change dependent fields, such as the two
 -- growth directions. Only independent sections of a copy can be split.
-local function ExcludePinned(changes, isCopy)
+local function Exclude(changes, isCopy, blocked)
     local excluded
     for _, field in ipairs(changes) do
-        if IsPinned(field) then
-            if not isCopy then return {} end
+        if blocked(field) then
+            if not isCopy then return {}, changes end
             excluded = excluded or {}
             excluded[field.path[2]] = true
         end
     end
     if not excluded then return changes end
-    local kept = {}
+    local kept, dropped = {}, {}
     for _, field in ipairs(changes) do
-        if not excluded[field.path[2]] then kept[#kept + 1] = field end
+        local list = excluded[field.path[2]] and dropped or kept
+        list[#list + 1] = field
     end
-    return kept
+    return kept, dropped
 end
 
-local function Begin(mode, path, keys)
+local function Begin(mode, path, keys, prepare)
     local root = CurrentDB()
     if not root then return end
     local before, valid = Snapshot(root, path, keys)
     if not valid then return end
+    if prepare then prepare(before) end
     local started = generation
     return function()
         local current = CurrentDB()
@@ -160,7 +164,7 @@ local function Begin(mode, path, keys)
         local changes = {}
         Diff(changes, path, before, after)
         local isCopy = keys ~= nil
-        changes = ExcludePinned(changes, isCopy)
+        changes = Exclude(changes, isCopy, IsPinned)
         if #changes == 0 then return end
         undo[#undo + 1] = { mode = mode, changes = changes, isCopy = isCopy }
         if #undo > LIMIT then table.remove(undo, 1) end
@@ -227,8 +231,19 @@ function History.Bind(host, mode)
     end
 end
 
-function History.BeginCopy(mode, keys)
-    return Begin(mode, { mode }, keys)
+function History.BeginCopy(mode, keys, source, prepare)
+    -- Stage only sections present on the source. Both sides must have the
+    -- defaults the destination's tabs would render, without editing the source.
+    if not source then return Begin(mode, { mode }, keys) end
+    local incoming = Snapshot(source, {}, keys, true)
+    if not incoming then return end
+    local function PrepareCopy(before)
+        for key, value in pairs(incoming) do
+            prepare(key, before[key], mode)
+            prepare(key, value, mode)
+        end
+    end
+    return Begin(mode, { mode }, keys, PrepareCopy), incoming
 end
 
 function History.BucketEditor(mode, bucket)
@@ -258,6 +273,46 @@ local function Matches(value, stored)
     return true
 end
 
+-- Once a step is superseded, an older value can coincidentally match the
+-- external edit. Invalidate overlapping paths through the rest of this
+-- stack, including table replacements and their descendants.
+local function DiscardConflicts(stack, dropped)
+    local paths = {}
+    local function Block(fields)
+        for _, field in ipairs(fields) do
+            local node = paths
+            for i, key in ipairs(field.path) do
+                if node[key] == true then break end
+                if i == #field.path then
+                    node[key] = true
+                    break
+                end
+                node[key] = node[key] or {}
+                node = node[key]
+            end
+        end
+    end
+    local function Overlaps(field)
+        local node = paths
+        for _, key in ipairs(field.path) do
+            node = node[key]
+            if not node then return false end
+            if node == true then return true end
+        end
+        return true
+    end
+    Block(dropped)
+    for i = #stack, 1, -1 do
+        local entry = stack[i]
+        local kept, removed = Exclude(entry.changes, entry.isCopy, Overlaps)
+        if removed then
+            Block(removed)
+            entry.changes = kept
+            if #kept == 0 then table.remove(stack, i) end
+        end
+    end
+end
+
 function History.Replay(forward)
     local canUndo, canRedo = History.Available()
     if (forward and not canRedo) or (not forward and not canUndo) then return end
@@ -267,30 +322,29 @@ function History.Replay(forward)
         from, to = redo, undo
         expected, desired = "before", "after"
     end
-    local entry = table.remove(from)
     local root = owner.root
-    -- Validate the whole step before writing. A newer change made outside
-    -- this editor takes precedence over stale history.
-    local pending = {}
-    for _, field in ipairs(ExcludePinned(entry.changes, entry.isCopy)) do
+    local function Superseded(field)
+        if IsPinned(field) then return true end
         local path = field.path
         local parent = At(root, path, #path - 1)
-        local current = At(root, path)
-        if IsSecret(parent) or type(parent) ~= "table" or not IsData(current, {}) then
+        if IsSecret(parent) or type(parent) ~= "table" then return true end
+        local current = rawget(parent, path[#path])
+        return not IsData(current, {}) or not Matches(current, field[expected])
+    end
+
+    -- Validate every field before writing. Skip obsolete steps on this
+    -- click, retaining independent sections of a copy and unrelated edits.
+    local entry, pending, dropped
+    repeat
+        entry = table.remove(from)
+        if not entry then
             Changed()
             return
         end
-        if Matches(current, field[expected]) then
-            pending[#pending + 1] = field
-        elseif not Matches(current, field[desired]) then
-            Changed()
-            return
-        end
-    end
-    if #pending == 0 then
-        Changed()
-        return
-    end
+        pending, dropped = Exclude(entry.changes, entry.isCopy, Superseded)
+        if dropped then DiscardConflicts(from, dropped) end
+    until #pending > 0
+
     local sections = {}
     for _, field in ipairs(pending) do
         local path = field.path

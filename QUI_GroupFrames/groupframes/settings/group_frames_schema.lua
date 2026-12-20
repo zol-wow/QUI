@@ -456,7 +456,22 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function EnsureOrientation(layout)
+    if not layout.orientation then
+        local growDirection = layout.growDirection
+        layout.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
+    end
+end
+
+local function EnsureSpotlightSettings(spotlight)
+    if not spotlight.filterMode then spotlight.filterMode = "ROLE" end
+    EnsureOrientation(spotlight)
+end
+
+local PrepareCopyDefaults
+
 -- Keep existing nested bindings live when copying between contexts.
+-- The incoming values are already private copies.
 local function CopySettingsInto(dst, src)
     for key in pairs(dst) do
         if src[key] == nil then dst[key] = nil end
@@ -465,7 +480,7 @@ local function CopySettingsInto(dst, src)
         if type(value) == "table" and type(dst[key]) == "table" then
             CopySettingsInto(dst[key], value)
         else
-            dst[key] = DeepCopy(value)
+            dst[key] = value
         end
     end
 end
@@ -528,19 +543,21 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
                         return
                     end
 
-                    local finishEdit = History.BeginCopy(groupFrames.targetMode, VISUAL_DB_KEYS)
-                    for key in pairs(VISUAL_DB_KEYS) do
-                        if type(src[key]) == "table" and type(dst[key]) == "table" then
-                            CopySettingsInto(dst[key], src[key])
-                        elseif src[key] ~= nil then
-                            dst[key] = DeepCopy(src[key])
+                    local finishEdit, incoming = History.BeginCopy(
+                        groupFrames.targetMode, VISUAL_DB_KEYS, src, PrepareCopyDefaults)
+                    if not finishEdit then return end
+                    for key, value in pairs(incoming) do
+                        if type(value) == "table" and type(dst[key]) == "table" then
+                            CopySettingsInto(dst[key], value)
+                        else
+                            dst[key] = value
                         end
                     end
                     if groupFrames.targetMode == "raid" and type(dst.name) == "table" then
                         dst.name.showLevel = false
                     end
 
-                    if finishEdit then finishEdit() end
+                    finishEdit()
                     RefreshCopiedSettings()
                 end,
             })
@@ -848,10 +865,7 @@ local function RenderLayoutSection(sectionHost, ctx)
         return nil
     end
 
-    if not layout.orientation then
-        local growDirection = layout.growDirection or "DOWN"
-        layout.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
-    end
+    EnsureOrientation(layout)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("layout"))
     if not builder then
@@ -1417,9 +1431,7 @@ local function RenderSpotlightSection(sectionHost, ctx)
         return nil
     end
 
-    if not spotlight.filterMode then
-        spotlight.filterMode = "ROLE"
-    end
+    EnsureSpotlightSettings(spotlight)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("layout"))
     if not builder then
@@ -1513,10 +1525,6 @@ local function RenderSpotlightSection(sectionHost, ctx)
 
     builder.Header(ns.L["Layout"])
     local layoutCard = builder.Card()
-    if not spotlight.orientation then
-        local growDirection = spotlight.growDirection or "DOWN"
-        spotlight.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
-    end
     local orientationDropdown = gui:CreateFormDropdown(layoutCard.frame, nil, LAYOUT_OPTIONS, "orientation", spotlight, function()
         spotlight.growDirection = spotlight.orientation == "HORIZONTAL" and "RIGHT" or "DOWN"
         onSpotlightChange()
@@ -2271,7 +2279,11 @@ local function RenderLevelSection(sectionHost, ctx)
     return builder.Height()
 end
 
-local function EnsureDispelColors(dispel)
+local function EnsureDispelSettings(healer)
+    local dispel = EnsureSubTable(healer, "dispelOverlay")
+    if type(dispel.maxIcons) ~= "number" then dispel.maxIcons = 1 end
+    if type(dispel.iconSpacing) ~= "number" then dispel.iconSpacing = 2 end
+    if type(dispel.iconGrowDirection) ~= "string" then dispel.iconGrowDirection = "LEFT" end
     if type(dispel.colors) ~= "table" then
         dispel.colors = {
             Magic = { 0.2, 0.6, 1.0, 1 },
@@ -2289,7 +2301,10 @@ local function EnsureDispelColors(dispel)
     if type(dispel.gradientEndOpacity) ~= "number" then
         dispel.gradientEndOpacity = 0
     end
+    return dispel
 end
+
+local BuildCleanseGlow
 
 local function RenderDispelOverlaySection(sectionHost, ctx)
     local gui = GetGUI()
@@ -2303,14 +2318,7 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     if not healer then
         return nil
     end
-    local dispel = EnsureSubTable(healer, "dispelOverlay")
-    if not dispel then
-        return nil
-    end
-    EnsureDispelColors(dispel)
-    if type(dispel.maxIcons) ~= "number" then dispel.maxIcons = 1 end
-    if type(dispel.iconSpacing) ~= "number" then dispel.iconSpacing = 2 end
-    if type(dispel.iconGrowDirection) ~= "string" then dispel.iconGrowDirection = "LEFT" end
+    local dispel = EnsureDispelSettings(healer)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("appearance"))
     if not builder then
@@ -2491,6 +2499,10 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     UpdateDispelRows()
     builder.CloseCard(dispelCard)
 
+    return BuildCleanseGlow(healer, dispel, gui, builder, optionsAPI, refresh)
+end
+
+BuildCleanseGlow = function(healer, dispel, gui, builder, optionsAPI, refresh)
     local glow = EnsureSubTable(healer, "cleanseGlow")
     if glow then
         if type(glow.color) ~= "table" then glow.color = { 0.1, 1.0, 0.1, 1 } end
@@ -2511,6 +2523,8 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
                 glow.colors[key] = { source[1], source[2], source[3], 1 }
             end
         end
+        if not builder then return end
+
         builder.Header(ns.L["Cleanse-Ready Glow"])
         local glowCard = builder.Card()
         local customRow, periodRow
@@ -2577,6 +2591,24 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     end
 
     return builder.Height()
+end
+
+PrepareCopyDefaults = function(key, settings, mode)
+    if type(settings) ~= "table" then return end
+    if key == "layout" then
+        EnsureOrientation(settings)
+    elseif key == "spotlight" and mode == "raid" then
+        EnsureSpotlightSettings(settings)
+    elseif key == "healer" then
+        EnsureSubTable(settings, "targetHighlight")
+        BuildCleanseGlow(settings, EnsureDispelSettings(settings))
+    elseif key == "auras" and AuraModel and AuraModel.EnsureSeeded then
+        -- Seed with a table present so the model also runs its one-time
+        -- bucket and ID migrations on the first pass.
+        EnsureSubTable(settings, "elements")
+        AuraModel.EnsureSeeded(settings, mode)
+        EnsureSubTable(settings.elements, "*")
+    end
 end
 
 local function RenderHealerSection(sectionHost, ctx)

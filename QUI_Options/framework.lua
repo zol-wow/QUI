@@ -2974,6 +2974,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local liveUpdate = options.live == true
     local initialValue = options.value
     local isSyncingVisual = false
+    local displayedText
 
     local function GetValue()
         if dbTable and dbKey then
@@ -2992,6 +2993,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local function UpdateVisual(val)
         isSyncingVisual = true
         editBox:SetText(val or "")
+        if container._quiBeginFormEdit then displayedText = editBox:GetText() end
         isSyncingVisual = false
     end
 
@@ -3001,6 +3003,12 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
             nextVal = tostring(nextVal)
         end
 
+        -- Blurring an untouched history control must not turn a missing
+        -- setting into an explicit empty string or overwrite a newer value.
+        if source == editBox and container._quiBeginFormEdit then
+            if nextVal == displayedText then return end
+            displayedText = nextVal
+        end
         local finishEdit = not skipOnChange and container._quiBeginFormEdit and container:_quiBeginFormEdit()
         container.value = nextVal
         if dbTable and dbKey then
@@ -3373,7 +3381,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
     local DRAG_CHANGE_INTERVAL = 0.1
     local lastDragChangeAt = 0
     local pendingDragValue = nil
-    local finishDrag
+    local finishDrag, dragValue
 
     local function FireDragChange(value)
         lastDragChangeAt = GetTime()
@@ -3406,7 +3414,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         UpdateTrackFill(value)
         if userInput then
             local finishEdit = finishDrag or container._quiBeginFormEdit and container:_quiBeginFormEdit()
-            if isDragging then finishDrag = finishEdit end
+            if isDragging then finishDrag, dragValue = finishEdit, value end
             if dbTable and dbKey then dbTable[dbKey] = value end
             MaybeUpdatePinnedWidgetValue(container, value)
             BroadcastToSiblings(container, value)
@@ -3424,22 +3432,31 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         end
     end)
 
-    slider:SetScript("OnMouseDown", function() isDragging = true end)
-    slider:SetScript("OnMouseUp", function()
-        if isDragging and deferOnDrag then
-            isDragging = false
+    local function FinishDrag()
+        if not isDragging then return end
+        local finishEdit, lastValue = finishDrag, dragValue
+        isDragging, finishDrag, dragValue = false, nil, nil
+        if finishEdit and dbTable and dbKey then
+            -- A different writer can supersede the drag before the release.
+            local current = dbTable[dbKey]
+            if ns.Helpers.IsSecretValue(current) or current ~= lastValue then
+                pendingDragValue = nil
+                return
+            end
+        end
+        if deferOnDrag then
             if onChange then onChange(slider:GetValue()) end
             MaybeAutoNotifyProviderSync(container)
-        end
-        isDragging = false
-        if pendingDragValue ~= nil then
+        elseif pendingDragValue ~= nil then
             FireDragChange(slider:GetValue())
         end
-        if finishDrag then
-            finishDrag()
-            finishDrag = nil
-        end
-    end)
+        if finishEdit then finishEdit() end
+    end
+
+    slider:SetScript("OnMouseDown", function() isDragging = true end)
+    slider:SetScript("OnMouseUp", FinishDrag)
+    -- Closing options can hide a cached slider before mouse-up arrives.
+    if container._quiBeginFormEdit then slider:HookScript("OnHide", FinishDrag) end
 
     editBox:SetScript("OnEnterPressed", function(self)
         local val = tonumber(self:GetText()) or container.min
