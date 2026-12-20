@@ -1462,6 +1462,47 @@ QUI_UF._GetUnitSettings = GetUnitSettings
 QUI_UF._GetGeneralSettings = GetGeneralSettings
 QUI_UF._UpdateFrame = UpdateFrame
 
+local function RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
+    if not settings.showPowerBar then
+        if frame.powerBar then frame.powerBar:Hide() end
+        if frame.powerBarSeparator then frame.powerBarSeparator:Hide() end
+        return
+    end
+
+    local bar = frame.powerBar or CreateFrame("StatusBar", nil, frame)
+    Helpers.ApplyBarStyle(bar, texturePath)
+    if not frame.powerBar then
+        bar:SetMinMaxValues(0, 100)
+        bar:SetValue(100)
+        local color = settings.powerBarColor or { 0, 0.5, 1, 1 }
+        bar:SetStatusBarColor(color[1], color[2], color[3], color[4] or 1)
+        bar:EnableMouse(false)
+        frame.powerBar = bar
+    end
+    bar:ClearAllPoints()
+    bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
+    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
+    bar:SetHeight(powerHeight)
+    bar:SetAlpha(healthOpacity)
+    bar:Show()
+
+    if settings.powerBarBorder ~= false then
+        local separator = frame.powerBarSeparator
+        if not separator then
+            separator = bar:CreateTexture(nil, "OVERLAY")
+            separator:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 0)
+            separator:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 0)
+            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
+            separator:SetVertexColor(0, 0, 0, 1)
+            frame.powerBarSeparator = separator
+        end
+        separator:SetHeight(QUICore:GetPixelSize(bar))
+        separator:Show()
+    elseif frame.powerBarSeparator then
+        frame.powerBarSeparator:Hide()
+    end
+end
+
 local function BuildFrameBars(frame, unit, unitKey, settings, general, width, height, useClassBg)
     local skinBgR, skinBgG, skinBgB = 0.1, 0.1, 0.1
     if Helpers and Helpers.GetSkinBgColor then skinBgR, skinBgG, skinBgB = Helpers.GetSkinBgColor() end
@@ -1491,10 +1532,11 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
 
     local powerHeight = settings.showPowerBar and QUICore:PixelRound(settings.powerBarHeight or 4, frame) or 0
     local separatorHeight = (settings.showPowerBar and settings.powerBarBorder ~= false) and QUICore:GetPixelSize(frame) or 0
+    local texturePath = GetTexturePath(settings.texture)
     local healthBar = CreateFrame("StatusBar", nil, frame)
     healthBar:SetPoint("TOPLEFT", frame, "TOPLEFT", borderSize, -borderSize)
     healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
-    Helpers.ApplyBarStyle(healthBar, GetTexturePath(settings.texture))
+    Helpers.ApplyBarStyle(healthBar, texturePath)
     healthBar:SetMinMaxValues(0, 100)
     healthBar:SetValue(100)
     healthBar:EnableMouse(false)
@@ -1505,7 +1547,7 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
     if unitKey == "player" or unitKey == "target" then
         local predictionSettings = settings.healPrediction or {}
         local healPredictionBar = CreateFrame("StatusBar", nil, healthBar)
-        Helpers.ApplyBarStyle(healPredictionBar, GetTexturePath(settings.texture))
+        Helpers.ApplyBarStyle(healPredictionBar, texturePath)
         healPredictionBar:SetFrameLevel(healthBar:GetFrameLevel() + 1)
         healPredictionBar:SetPoint("TOP", healthBar, "TOP", 0, 0)
         healPredictionBar:SetPoint("BOTTOM", healthBar, "BOTTOM", 0, 0)
@@ -1539,7 +1581,7 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
     frame.absorbBar = absorbBar
 
     local healAbsorbBar = CreateFrame("StatusBar", nil, healthBar)
-    Helpers.ApplyBarStyle(healAbsorbBar, GetTexturePath(settings.texture))
+    Helpers.ApplyBarStyle(healAbsorbBar, texturePath)
     healAbsorbBar:SetFrameLevel(healthBar:GetFrameLevel() + 2)
     healAbsorbBar:SetAllPoints(healthBar)
     healAbsorbBar:SetMinMaxValues(0, 1)
@@ -1556,29 +1598,7 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
         healthBar:SetStatusBarColor(r, g, b, a)
     end
 
-    if settings.showPowerBar then
-        local powerBar = CreateFrame("StatusBar", nil, frame)
-        powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-        powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-        powerBar:SetHeight(powerHeight)
-        Helpers.ApplyBarStyle(powerBar, GetTexturePath(settings.texture))
-        powerBar:SetMinMaxValues(0, 100)
-        powerBar:SetValue(100)
-        local powerColor = settings.powerBarColor or { 0, 0.5, 1, 1 }
-        powerBar:SetStatusBarColor(powerColor[1], powerColor[2], powerColor[3], powerColor[4] or 1)
-        powerBar:EnableMouse(false)
-        frame.powerBar = powerBar
-
-        if settings.powerBarBorder ~= false then
-            local separator = powerBar:CreateTexture(nil, "OVERLAY")
-            separator:SetHeight(QUICore:GetPixelSize(powerBar))
-            separator:SetPoint("BOTTOMLEFT", powerBar, "TOPLEFT", 0, 0)
-            separator:SetPoint("BOTTOMRIGHT", powerBar, "TOPRIGHT", 0, 0)
-            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
-            separator:SetVertexColor(0, 0, 0, 1)
-            frame.powerBarSeparator = separator
-        end
-    end
+    RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, 1)
 
     return healthBar
 end
@@ -2918,7 +2938,6 @@ function QUI_UF:RefreshFrame(unitKey)
                 end
 
                 frame.healthBar:SetAlpha(healthOpacity)
-                if frame.powerBar then frame.powerBar:SetAlpha(healthOpacity) end
 
                 Helpers.ApplyBarStyle(frame.healthBar, texturePath)
                 frame.healthBar:ClearAllPoints()
@@ -2926,26 +2945,7 @@ function QUI_UF:RefreshFrame(unitKey)
                 frame.healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
                 CacheHealthBarExtents(frame, settings, width, height)
 
-                if frame.powerBar then
-                    if settings.showPowerBar then
-                        Helpers.ApplyBarStyle(frame.powerBar, texturePath)
-                        frame.powerBar:ClearAllPoints()
-                        frame.powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-                        frame.powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-                        frame.powerBar:SetHeight(powerHeight)
-                        frame.powerBar:Show()
-                    else
-                        frame.powerBar:Hide()
-                    end
-                end
-
-                if frame.powerBarSeparator then
-                    if settings.showPowerBar and settings.powerBarBorder ~= false then
-                        frame.powerBarSeparator:Show()
-                    else
-                        frame.powerBarSeparator:Hide()
-                    end
-                end
+                RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
 
                 local bossNS = GetNameSettings(settings)
                 if bossNS.showName then
@@ -3209,7 +3209,6 @@ function QUI_UF:RefreshFrame(unitKey)
     end
 
     frame.healthBar:SetAlpha(healthOpacity)
-    if frame.powerBar then frame.powerBar:SetAlpha(healthOpacity) end
 
     local powerHeight = settings.showPowerBar and QUICore:PixelRound(settings.powerBarHeight or 4, frame) or 0
     local separatorHeight = (settings.showPowerBar and settings.powerBarBorder ~= false) and QUICore:GetPixelSize(frame) or 0
@@ -3222,44 +3221,7 @@ function QUI_UF:RefreshFrame(unitKey)
     frame.healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
     CacheHealthBarExtents(frame, settings, width, height)
 
-    if settings.showPowerBar then
-        if not frame.powerBar then
-            local powerBar = CreateFrame("StatusBar", nil, frame)
-            powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-            powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-            powerBar:SetHeight(powerHeight)
-            Helpers.ApplyBarStyle(powerBar, texturePath)
-            powerBar:SetMinMaxValues(0, 100)
-            powerBar:SetValue(100)
-            local powerColor = settings.powerBarColor or { 0, 0.5, 1, 1 }
-            powerBar:SetStatusBarColor(powerColor[1], powerColor[2], powerColor[3], powerColor[4] or 1)
-            powerBar:EnableMouse(false)
-            frame.powerBar = powerBar
-        end
-        Helpers.ApplyBarStyle(frame.powerBar, texturePath)
-        frame.powerBar:ClearAllPoints()
-        frame.powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-        frame.powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-        frame.powerBar:SetHeight(powerHeight)
-        frame.powerBar:Show()
-    elseif frame.powerBar then
-        frame.powerBar:Hide()
-    end
-
-    if settings.showPowerBar and settings.powerBarBorder ~= false then
-        if not frame.powerBarSeparator then
-            local separator = frame.powerBar:CreateTexture(nil, "OVERLAY")
-            separator:SetHeight(QUICore:GetPixelSize(frame.powerBar))
-            separator:SetPoint("BOTTOMLEFT", frame.powerBar, "TOPLEFT", 0, 0)
-            separator:SetPoint("BOTTOMRIGHT", frame.powerBar, "TOPRIGHT", 0, 0)
-            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
-            separator:SetVertexColor(0, 0, 0, 1)
-            frame.powerBarSeparator = separator
-        end
-        frame.powerBarSeparator:Show()
-    elseif frame.powerBarSeparator then
-        frame.powerBarSeparator:Hide()
-    end
+    RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
 
     if settings.showPortrait then
         local portraitSizePx = settings.portraitSize or 40

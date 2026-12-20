@@ -321,11 +321,11 @@ local function Resolve(self, profile, store, spec, activity)
     return matches, winners, values
 end
 
-local function RefreshChanges(before, after)
+local function RefreshChanges(before, after, profileChanged)
     local changed, categories = {}, {}
     local function Compare(a, b)
         for path, value in pairs(a) do
-            if b[path] ~= value then
+            if profileChanged or b[path] ~= value then
                 local category = fields[path].category
                 if not changed[category] then
                     changed[category] = true
@@ -345,15 +345,18 @@ end
 function Overrides:Refresh(force)
     local core = ns.Helpers.GetCore()
     local profile = core.db and core.db.profile
-    if not profile or core._parkedProfileChange then return end
-    if InCombatLockdown and InCombatLockdown() then
+    if not profile then return end
+    -- Copy and reset reuse the profile table. Layout Mode must clear the old
+    -- overrides before it snapshots positions, even while replay is parked.
+    if (core._parkedProfileChange and not self.paused) or (InCombatLockdown and InCombatLockdown()) then
         self.pending = true
         return
     end
     local store = rawget(profile, "conditionalOverrides")
     local spec, specName = self:Spec()
     local activity = self:Activity()
-    if not force and not self.pending and self.profile == profile and self.store == store
+    local profileChanged = self.profile ~= profile
+    if not force and not self.pending and not profileChanged and self.store == store
         and self.spec == spec and self.activity == activity then return end
     self.pending = nil
     self.profile, self.store = profile, store
@@ -367,7 +370,9 @@ function Overrides:Refresh(force)
     for path, value in pairs(self.values) do
         Insert(self.tree, fields[path].parts, value)
     end
-    RefreshChanges(before, self.values)
+    -- While a combat switch was deferred, consumers could only see the new
+    -- profile's base settings. Repaint even when both sets of rules agree.
+    RefreshChanges(before, self.values, profileChanged)
     if self.onChanged then ns.SafeCall("bulkhead", self.onChanged) end
 end
 

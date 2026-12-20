@@ -1848,12 +1848,13 @@ local CASTBAR_UNIT_KEY_MAP = {
     totCastbar    = "targettarget",
 }
 
+local GetUnitFramesDB = nsHelpers.CreateDBGetter("quiUnitFrames", true)
+
 local function GetCastbarConfiguredWidth(key)
     local unitKey = CASTBAR_UNIT_KEY_MAP[key]
     if not unitKey then return nil end
-    local db = QUICore and QUICore.db
-    if not db then return nil end
-    local unitSettings = db.profile and db.profile.quiUnitFrames and db.profile.quiUnitFrames[unitKey]
+    local db = GetUnitFramesDB()
+    local unitSettings = db and db[unitKey]
     local castSettings = unitSettings and unitSettings.castbar
     local w = castSettings and castSettings.width
     return (type(w) == "number" and w > 0) and w or nil
