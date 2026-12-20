@@ -32,6 +32,7 @@ search_synonyms.lua
 # one deferral point. Packing gives the same deferral without the folder.
 search_cache.lua
 framework.lua
+settings_history.lua
 border_control.lua
 reorder_list.lua
 shared.lua

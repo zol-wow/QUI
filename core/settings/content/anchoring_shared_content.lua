@@ -242,6 +242,8 @@ function QUI_Anchoring_Options:BuildAnchoringSection(tabContent, frameKey, optio
         nil, nil, frameKey, options.labelWidth
     )
     if anchorDropdown then
+        -- History already restores the offsets together with the target.
+        anchorDropdown._historyOnChange = OnChange
         PlaceRow(anchorDropdown)
         widgetRefs.anchorDropdown = anchorDropdown
     end

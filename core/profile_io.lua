@@ -2025,6 +2025,8 @@ local function ApplyFullProfilePayload(core, importedProfile)
     if type(profile) ~= "table" or type(importedProfile) ~= "table" then
         return false, "No profile loaded."
     end
+    local history = QUI and QUI.GUI and QUI.GUI.SettingsHistory
+    if history then history.Reset() end
 
     local bundledGlobals = importedProfile[PROFILE_EXPORT_GLOBALS_KEY]
 
@@ -2152,6 +2154,8 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
     if type(profile) ~= "table" then
         return false, "No profile loaded."
     end
+    local history = QUI and QUI.GUI and QUI.GUI.SettingsHistory
+    if history then history.Reset() end
 
     if not skipPinnedSync then
         SettingsPins:SyncProfileFeatureSources(core.db)

@@ -53,6 +53,7 @@ local function BuildAnchorBlock(tabContent, label, cfg, y, onChange, excludeSelf
     else
         anchorW = GUI:CreateFormDropdown(card.frame, nil, {}, "anchorTo", cfg, OnAnchorTargetChange)
     end
+    if anchorW then anchorW._historyOnChange = onChange end
     card.AddRow(Shared.BuildSettingRow(card.frame, ns.L["Anchor To"], anchorW))
 
     local srcW = GUI:CreateFormDropdown(card.frame, nil, ANCHOR_POINTS, "sourcePoint", cfg, onChange,
@@ -136,6 +137,7 @@ local function BuildThirdPartyContainerLayoutSettings(host, lookupKey)
     else
         anchorW = GUI:CreateFormDropdown(card.frame, nil, {}, "anchorTo", cfg, OnAnchorTargetChange)
     end
+    if anchorW then anchorW._historyOnChange = Refresh end
     card.AddRow(Shared.BuildSettingRow(card.frame, ns.L["Anchor To"], anchorW))
 
     local srcW = GUI:CreateFormDropdown(card.frame, nil, ANCHOR_POINTS, "sourcePoint", cfg, Refresh,

@@ -1125,7 +1125,7 @@ local function GetWidgetKey(dbTable, dbKey)
     return tostring(dbTable) .. "_" .. dbKey
 end
 
-local function RegisterWidgetInstance(widget, dbTable, dbKey)
+local function RegisterWidgetInstance(widget, dbTable, dbKey, onChange, registryInfo)
     if IsTransientOptionsBinding(dbTable) then
         return
     end
@@ -1136,6 +1136,8 @@ local function RegisterWidgetInstance(widget, dbTable, dbKey)
     GUI.WidgetInstances[widgetKey] = GUI.WidgetInstances[widgetKey] or {}
     table.insert(GUI.WidgetInstances[widgetKey], widget)
     widget._widgetKey = widgetKey
+    widget._historyOnChange = onChange
+    widget._historySearch = registryInfo and registryInfo.fromSearch
 end
 
 local function UnregisterWidgetInstance(widget)
@@ -1162,6 +1164,24 @@ local function BroadcastToSiblings(widget, val)
             sibling.UpdateVisual(val)
         end
     end
+end
+
+-- Re-read each control's own polarity, fallback and display format. When
+-- search and the original page coexist the page owns the runtime callback.
+function GUI:RefreshFormBinding(target, key, preferred)
+    local instances = self.WidgetInstances[GetWidgetKey(target, key)]
+    if not instances then return end
+    local source
+    for _, widget in ipairs(instances) do
+        if widget._syncDBTable == target and widget._syncDBKey == key then
+            if widget.Refresh then ns.SafeCallMethod("bulkhead", widget, "Refresh") end
+            if widget._historyOnChange and self.Tooltip:IsPanelAnchor(widget)
+                and (not source or source._historySearch or (widget == preferred and not widget._historySearch)) then
+                source = widget
+            end
+        end
+    end
+    return source
 end
 
 function GUI:RefreshWidgetInstances()
@@ -2631,6 +2651,7 @@ local function BuildPillToggle(parent, label, dbKey, dbTable, onChange, registry
         isOn = isOn and true or false
         local dbVal
         if invert then dbVal = not isOn else dbVal = isOn end
+        local edit = not skipCallback and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container, true)
         container.checked = isOn
         UpdateVisual(isOn)
         -- A module master switch owns the module write: a user change goes
@@ -2671,15 +2692,19 @@ local function BuildPillToggle(parent, label, dbKey, dbTable, onChange, registry
         if not skipCallback then
             MaybeAutoNotifyProviderSync(container)
         end
+        if edit then edit:Finish() end
     end
 
     container.GetValue = GetValue
     container.SetValue = BindWidgetMethod(container, SetValue)
     container.UpdateVisual = UpdateVisual
 
-    container.Refresh = function() UpdateVisual(GetValue(), true) end
+    container.Refresh = function()
+        container.checked = GetValue() and true or false
+        UpdateVisual(container.checked, true)
+    end
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
     MaybeBindPinnedWidget(container, "checkbox", label, dbKey, dbTable, toggle, registryInfo)
 
     local initialOn = GetValue() and true or false
@@ -2791,6 +2816,7 @@ function GUI:CreateFormCheckboxOriginal(parent, label, dbKey, dbTable, onChange,
     if parent._hasContent ~= nil then parent._hasContent = true end
     local container = CreateFrame("Frame", nil, parent)
     container:SetHeight(FORM_ROW_HEIGHT)
+    container._widgetLabel = label
     ApplyWidgetSyncContext(container, dbTable, dbKey)
 
     local text = container:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -2826,6 +2852,7 @@ function GUI:CreateFormCheckboxOriginal(parent, label, dbKey, dbTable, onChange,
     end
 
     SetValue = function(val, skipCallback, skipVisual)
+        local edit = not skipCallback and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container, true)
         container.checked = val
         if not skipVisual then
             UpdateVisual(val)
@@ -2839,13 +2866,15 @@ function GUI:CreateFormCheckboxOriginal(parent, label, dbKey, dbTable, onChange,
         if not skipCallback then
             MaybeAutoNotifyProviderSync(container)
         end
+        if edit then edit:Finish() end
     end
 
     container.GetValue = GetValue
     container.SetValue = BindWidgetMethod(container, SetValue)
     container.UpdateVisual = UpdateVisual
+    container.Refresh = function() UpdateVisual(GetValue()) end
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
     MaybeBindPinnedWidget(container, "checkbox", label, dbKey, dbTable, box, registryInfo)
 
     -- Initial display must not materialize an inherited value as an override.
@@ -2965,6 +2994,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local liveUpdate = options.live == true
     local initialValue = options.value
     local isSyncingVisual = false
+    local liveGroup
 
     local function GetValue()
         if dbTable and dbKey then
@@ -2992,6 +3022,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
             nextVal = tostring(nextVal)
         end
 
+        local edit = not skipOnChange and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container)
         container.value = nextVal
         if dbTable and dbKey then
             dbTable[dbKey] = nextVal
@@ -3008,6 +3039,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
+        if edit then edit:Finish(liveGroup) end
     end
 
     container.GetValue = GetValue
@@ -3019,7 +3051,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         UpdateVisual(GetValue())
     end
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
 
     container.value = GetValue()
     UpdateVisual(container.value)
@@ -3030,6 +3062,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
             options.onTextChanged(self, userInput)
         end
         if liveUpdate and userInput then
+            liveGroup = liveGroup or {}
             SetValue(self:GetText(), false, self)
         end
     end)
@@ -3065,6 +3098,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         if commitOnFocusLost then
             SetValue(self:GetText(), false, self)
         end
+        liveGroup = nil
         if options.onEditFocusLost then
             options.onEditFocusLost(self)
         end
@@ -3306,6 +3340,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         else
             val = math.floor(val / container.step + 0.5) * container.step
         end
+        local edit = not skipOnChange and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container)
         container.value = val
         UpdateVisual(val)
         if dbTable and dbKey then dbTable[dbKey] = val end
@@ -3317,11 +3352,16 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
+        if edit then edit:Finish() end
     end
 
     container.GetValue = GetValue
     container.SetValue = BindWidgetMethod(container, SetValue)
     container.UpdateVisual = UpdateVisual
+    container.Refresh = function()
+        container.value = GetValue()
+        UpdateVisual(container.value)
+    end
 
     nudgeMinus:SetScript("OnClick", function()
         if container.isEnabled == false then return end
@@ -3354,12 +3394,13 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         SetNudgeBorderColor(self, 0.25, 0.25, 0.25, 1)
     end)
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
     MaybeBindPinnedWidget(container, "slider", label, dbKey, dbTable, slider, registryInfo)
 
     local DRAG_CHANGE_INTERVAL = 0.1
     local lastDragChangeAt = 0
     local pendingDragValue = nil
+    local dragEdit
 
     local function FireDragChange(value)
         lastDragChangeAt = GetTime()
@@ -3391,6 +3432,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         editBox:SetText(FormatValue(value))
         UpdateTrackFill(value)
         if userInput then
+            local edit = not isDragging and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container)
             if dbTable and dbKey then dbTable[dbKey] = value end
             MaybeUpdatePinnedWidgetValue(container, value)
             BroadcastToSiblings(container, value)
@@ -3404,11 +3446,19 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
             end
             if onChange then onChange(value) end
             MaybeAutoNotifyProviderSync(container)
+            if edit then edit:Finish() end
         end
     end)
 
-    slider:SetScript("OnMouseDown", function() isDragging = true end)
-    slider:SetScript("OnMouseUp", function()
+    slider:SetScript("OnMouseDown", function()
+        if isDragging or container.isEnabled == false then return end
+        isDragging = true
+        dragEdit = GUI.SettingsHistory and GUI.SettingsHistory.BeginGesture(container)
+    end)
+    local function EndDrag()
+        if isDragging and (InCombatLockdown() or (dragEdit and not dragEdit:Target())) then
+            isDragging, pendingDragValue = false, nil
+        end
         if isDragging and deferOnDrag then
             isDragging = false
             if onChange then onChange(slider:GetValue()) end
@@ -3418,6 +3468,14 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         if pendingDragValue ~= nil then
             FireDragChange(slider:GetValue())
         end
+        if dragEdit then
+            dragEdit:Finish()
+            dragEdit = nil
+        end
+    end
+    slider:SetScript("OnMouseUp", EndDrag)
+    slider:HookScript("OnHide", function()
+        if isDragging then EndDrag() end
     end)
 
     editBox:SetScript("OnEnterPressed", function(self)
@@ -3656,6 +3714,7 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
     end
 
     local function SetValue(val, skipOnChange)
+        local edit = not skipOnChange and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container, true)
         container.selectedValue = val
         if dbTable and dbKey then dbTable[dbKey] = val end
         UpdateVisual(val)
@@ -3667,6 +3726,7 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
+        if edit then edit:Finish() end
     end
 
     local function BuildMenu()
@@ -3911,7 +3971,7 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
 
     container.Refresh = function() UpdateVisual(GetValue()) end
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
     MaybeBindPinnedWidget(container, "dropdown", label, dbKey, dbTable, dropdown, registryInfo)
 
     -- Initial display must not materialize an inherited value as an override.
@@ -4081,10 +4141,15 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
     end
 
     container.GetColor = GetColor
-    container.SetColor = SetColor
+    container.SetColor = function(...)
+        local edit = GUI.SettingsHistory and GUI.SettingsHistory.Begin(container)
+        SetColor(...)
+        if edit then edit:Finish() end
+    end
+    container.Refresh = function() UpdateVisual() end
     container.UpdateVisual = UpdateVisual
 
-    RegisterWidgetInstance(container, dbTable, dbKey)
+    RegisterWidgetInstance(container, dbTable, dbKey, onChange, registryInfo)
     MaybeBindPinnedWidget(container, "color", label, dbKey, dbTable, swatch, registryInfo)
 
     local r, g, b, a = GetColor()
@@ -4094,18 +4159,33 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
         local currentR, currentG, currentB, currentA = GetColor()
         local originalA = currentA
         local function OpenPicker()
+            local edit = GUI.SettingsHistory and GUI.SettingsHistory.BeginGesture(container, ColorPickerFrame)
+            local opening = true
+            local function Preview()
+                -- Setup may fire a swatch before the alpha control is initialized.
+                if opening or InCombatLockdown() then return end
+                local r, g, b = ColorPickerFrame:GetColorRGB()
+                local a = noAlpha and 1 or ColorPickerFrame:GetColorAlpha()
+                if edit and r == currentR and g == currentG and b == currentB and (noAlpha or a == originalA) then
+                    edit:RestoreColor(false)
+                elseif not edit or edit:PreviewColor(r, g, b, a) then
+                    SetColor(r, g, b, a)
+                end
+            end
             GUI:ShowColorPicker({
                 r = currentR, g = currentG, b = currentB, opacity = currentA,
                 hasOpacity = not noAlpha,
-                swatchFunc = function()
-                    local r, g, b = ColorPickerFrame:GetColorRGB()
-                    local a = noAlpha and 1 or ColorPickerFrame:GetColorAlpha()
-                    SetColor(r, g, b, a)
-                end,
+                swatchFunc = Preview,
+                opacityFunc = ns.Client and ns.Client.isForever and Preview or nil,
                 cancelFunc = function(prev)
-                    SetColor(prev.r, prev.g, prev.b, noAlpha and 1 or originalA)
+                    if edit then
+                        edit:RestoreColor(true)
+                    else
+                        SetColor(prev.r, prev.g, prev.b, noAlpha and 1 or originalA)
+                    end
                 end,
             })
+            opening = false
         end
         if ColorPickerFrame:IsShown() then
             HideUIPanel(ColorPickerFrame)
@@ -4996,6 +5076,7 @@ function GUI:CreateSearchWidgetFromDescriptor(parent, entry)
 
     local label = entry.label
     local registryInfo = {
+        fromSearch = true,
         keywords = entry.keywords,
         description = entry.description,
         relatedTo = entry.relatedTo,
