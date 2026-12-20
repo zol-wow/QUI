@@ -1089,21 +1089,7 @@ local function UpdateName(frame)
     local isRaid = frame._isRaid
     local nameSettings = GetNameSettings(isRaid)
     Chrome.AnchorBottomPadded(frame, GetVisualDB(isRaid), frame._bottomPad)
-    if nameSettings and nameSettings.showName == false then
-        frame.nameText:SetText("")
-        return
-    end
-
-    if not UnitExists(unit) then return end
-
-    local name = Helpers.GetUnitDisplayName(unit, nameSettings and nameSettings.showLastName)
-    if not IsSecretValue(name) and not name then return end
-
-    local maxLen = nameSettings and nameSettings.maxNameLength or 10
-    if maxLen > 0 then
-        name = Helpers.TruncateUTF8(name, maxLen)
-    end
-    frame.nameText:SetText(name)
+    if not QUI_GF.SetNameText(frame, unit, nameSettings) then return end
 
     if nameSettings and nameSettings.nameTextUseClassColor then
         local _, class = UnitClass(unit)
@@ -1119,6 +1105,40 @@ local function UpdateName(frame)
     end
     local tc = nameSettings and nameSettings.nameTextColor or COLORS.WHITE
     frame.nameText:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
+end
+
+function QUI_GF.SetNameText(frame, unit, nameSettings)
+    if (nameSettings and nameSettings.showName == false) or not UnitExists(unit) then
+        frame.nameText:SetText("")
+        return false
+    end
+
+    local name = Helpers.GetUnitDisplayName(unit, nameSettings and nameSettings.showLastName)
+    if not IsSecretValue(name) then
+        if not name then
+            frame.nameText:SetText("")
+            return false
+        end
+        if QUI_GF.Nicknames then name = QUI_GF.Nicknames.ForUnit(unit) or name end
+    end
+    local maxLen = nameSettings and nameSettings.maxNameLength or 10
+    if maxLen > 0 then name = Helpers.TruncateUTF8(name, maxLen) end
+    frame.nameText:SetText(name)
+    return true
+end
+
+-- A nickname update only changes text, even during combat.
+function QUI_GF:RefreshNameText(changedUnit)
+    for unit, list in pairs(self.unitFrameMap) do
+        if not changedUnit or changedUnit == unit then
+            for i = 1, #list do
+                local frame = list[i]
+                if frame.nameText and self.GetFrameUnit(frame) == unit then
+                    self.SetNameText(frame, unit, GetNameSettings(frame._isRaid))
+                end
+            end
+        end
+    end
 end
 
 local function UpdateAbsorbs(frame, _unit, _maxHP)
@@ -5392,6 +5412,7 @@ function QUI_GF:RefreshSettings()
         return
     end
 
+    if self.Nicknames then self.Nicknames.Configure() end
     if not _state.unitEventRegistrationEnabled then RegisterEvents() end
 
     -- Repaint active bindings even if structural settings must wait for regen.
@@ -5568,6 +5589,7 @@ function QUI_GF:Initialize()
 
     self.initialized = true
     RefreshCachedEnabled()
+    if self.Nicknames then self.Nicknames.Configure() end
 
     if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
     local GFCC = ns.QUI_GroupFrameClickCast
@@ -5587,6 +5609,7 @@ end
 
 function QUI_GF:Disable()
     _state.cachedModuleEnabled = false
+    if self.Nicknames then self.Nicknames.Disable() end
     _state.ResetUnitThrottles()
     UnregisterEvents()
     -- slot — see QUI_TEST_EXTRACT ApplyOverlayBar note in task-2-report.md)
