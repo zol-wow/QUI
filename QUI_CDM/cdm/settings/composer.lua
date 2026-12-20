@@ -2487,9 +2487,11 @@ function ns.CDMComposer.ShowTalentConditions(key, entry, index)
     local panel = talentEditor
     panel.key, panel.entry, panel.index = key, entry, index
     panel.title:SetText(ns.L["Talent Conditions"] .. "  —  " .. GetEntryName(entry))
-    panel.states = ns.CDMTalentConditions.GetStates() or {}
+    local states, visible = ns.CDMTalentConditions.GetStates()
+    panel.states = states or {}
     local options = {}
-    for id, selected in pairs(panel.states) do
+    for id in pairs(visible or {}) do
+        local selected = panel.states[id]
         options[#options + 1] = { value = id, text = TalentLabel(id) .. (selected and ("  • " .. ns.L["Selected"]) or "") }
     end
     table.sort(options, function(a, b) return a.text < b.text end)

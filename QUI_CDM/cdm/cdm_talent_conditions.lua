@@ -35,42 +35,69 @@ function Conditions.ForEntry(key, entry, db)
     end
 end
 
-local function ReadNode(configID, nodeID, states, choices, staged)
-    if not IsID(nodeID) then return end
-    local node = C_Traits.GetNodeInfo(configID, nodeID)
-    if not IsTable(node) or not IsTable(node.entryIDs) or not Readable(node.subTreeActive)
+-- Different specs can share both spells and hero paths. One selected copy
+-- proves presence, while absence requires every copy to be readable.
+local UNKNOWN = {}
+local function MergeSelection(states, id, active, entryID)
+    if active == entryID then
+        states[id] = true
+    elseif not states[id] then
+        states[id] = active == nil and UNKNOWN or false
+    end
+end
+
+-- An entry ID means selected, false means known absent, nil means unreadable.
+local function ActiveEntry(node, committedTrees)
+    if not Readable(node.subTreeActive) or not Readable(node.isVisible) or not Readable(node.subTreeID)
+        or (node.subTreeID ~= nil and not IsID(node.subTreeID))
         or not Readable(node.activeRank) or type(node.activeRank) ~= "number"
-        or node.activeRank < 0 or not Readable(node.isVisible)
-        or (node.isVisible == false and node.subTreeActive ~= false) then return end
-    -- activeRank includes granted ranks. A node may still have an active
-    -- entry at rank zero or belong to an inactive hero tree.
-    local active
-    if staged then
-        -- Spending points in the talent UI must not change the live HUD.
+        or node.activeRank < 0 then return end
+
+    if committedTrees and node.subTreeID then
+        -- Both visibility and subTreeActive can reflect the previewed path.
+        local selected = committedTrees[node.subTreeID]
+        if selected == UNKNOWN then return end
+        if selected ~= true then return selected end
+    elseif node.isVisible == false or node.subTreeActive == false then
+        return false
+    end
+    if committedTrees then
         local committed = node.entryIDsWithCommittedRanks
         if not IsTable(committed) then return end
-        if #committed > 0 then
-            if not IsID(committed[1]) then return end
-            active = committed[1]
-        end
-    elseif node.activeRank > 0 and node.subTreeActive ~= false then
-        if not IsTable(node.activeEntry) or not IsID(node.activeEntry.entryID) then return end
-        active = node.activeEntry.entryID
+        if #committed == 0 then return false end
+        if IsID(committed[1]) then return committed[1] end
+        return
     end
+    -- activeRank includes granted ranks. A rank-zero node can still have an entry.
+    if node.activeRank == 0 then return false end
+    if IsTable(node.activeEntry) and IsID(node.activeEntry.entryID) then return node.activeEntry.entryID end
+end
+
+local function RecordSpell(tree, nodeID, node, id, entryID, active)
+    MergeSelection(tree.states, id, active, entryID)
+    -- Keep inactive hero paths configurable. Other invisible copies should
+    -- neither appear in the picker nor invalidate a visible choice group.
+    if active == nil or (node.isVisible == false and node.subTreeActive ~= false) then return end
+    if tree.visible[id] then
+        tree.choices[id] = nil
+    elseif #node.entryIDs > 1 then
+        tree.choices[id] = nodeID
+    end
+    tree.visible[id] = true
+end
+
+local function ReadNode(tree, nodeID, node, committedTrees)
+    local active = ActiveEntry(node, committedTrees)
     for _, entryID in ipairs(node.entryIDs) do
-        if IsID(entryID) then
-            local info = C_Traits.GetEntryInfo(configID, entryID)
-            if IsTable(info) and IsID(info.definitionID) then
+        local info = IsID(entryID) and C_Traits.GetEntryInfo(tree.configID, entryID)
+        if IsTable(info) then
+            if committedTrees and IsID(info.subTreeID) then
+                -- Only SubTreeSelection entries have a subTreeID.
+                MergeSelection(committedTrees, info.subTreeID, active, entryID)
+            elseif IsID(info.definitionID) then
                 local definition = C_Traits.GetDefinitionInfo(info.definitionID)
                 if IsTable(definition) and IsID(definition.spellID) then
-                    local id = definition.spellID
-                    if states[id] ~= nil then
-                        -- A spell granted by several nodes has no unique choice group.
-                        choices[id] = nil
-                    elseif #node.entryIDs > 1 then
-                        choices[id] = nodeID
-                    end
-                    states[id] = states[id] or active == entryID
+                    RecordSpell(tree, nodeID, node, definition.spellID, entryID, active)
                 end
             end
         end
@@ -87,36 +114,52 @@ local function ReadTree()
     if not IsTable(config) or not IsTable(config.treeIDs) then return end
     local staged = C_Traits.ConfigHasStagedChanges and C_Traits.ConfigHasStagedChanges(configID)
     if not Readable(staged) then return end
-    local states, choices = {}, {}
+    local tree = { configID = configID, states = {}, visible = {}, choices = {} }
+    local committedTrees, heroNodes
+    if staged then committedTrees, heroNodes = {}, {} end
     for _, treeID in ipairs(config.treeIDs) do
         if not IsID(treeID) then return end
         local nodes = C_Traits.GetTreeNodes(treeID)
         if not IsTable(nodes) then return end
         for _, nodeID in ipairs(nodes) do
-            ReadNode(configID, nodeID, states, choices, staged)
+            local node = IsID(nodeID) and C_Traits.GetNodeInfo(configID, nodeID)
+            if IsTable(node) and IsTable(node.entryIDs) then
+                if staged and IsID(node.subTreeID) then
+                    heroNodes[nodeID] = node
+                else
+                    ReadNode(tree, nodeID, node, committedTrees)
+                end
+            end
         end
     end
-    return states, choices
+    -- A hero node can precede its selector in GetTreeNodes.
+    if heroNodes then
+        for nodeID, node in pairs(heroNodes) do ReadNode(tree, nodeID, node, committedTrees) end
+    end
+    for id, state in pairs(tree.states) do
+        if state == UNKNOWN then tree.states[id], tree.visible[id] = nil, nil end
+    end
+    return tree
 end
 
-local states, choices
+local snapshot
 local results = setmetatable({}, { __mode = "k" })
 local pending, scheduled, unavailable
 
 -- Called only from list construction and the editor. Even a failed query
 -- is cached. An absent key is unknown and cannot satisfy an exclusion.
 function Conditions.GetStates()
-    if not states then
-        if InCombatLockdown() then
+    if not snapshot then
+        if InCombatLockdown() and not ns._inInitSafeWindow then
             pending = true
             return nil
         end
-        local ok, snapshot, groups = ns.SafeCall("park-fail-closed", ReadTree)
-        states = ok and snapshot or {}
-        choices = ok and groups or {}
-        unavailable = not next(states)
+        local ok, tree = ns.SafeCall("park-fail-closed", ReadTree)
+        snapshot = ok and tree or { states = {}, visible = {}, choices = {} }
+        unavailable = not next(snapshot.states)
+        if unavailable and InCombatLockdown() then pending = true end
     end
-    return states
+    return snapshot.states, snapshot.visible
 end
 
 function Conditions.Check(rules)
@@ -127,11 +170,12 @@ function Conditions.Check(rules)
         if not IsID(id) or not Readable(want) or type(want) ~= "boolean" then return false, "invalid" end
     end
     local current = Conditions.GetStates()
+    if not current then return false, "unknown" end
     local required = {}
     local matches = true
     for id, want in pairs(rules) do
-        if not current or current[id] == nil then return false, "unknown" end
-        local group = choices[id]
+        if current[id] == nil then return false, "unknown" end
+        local group = snapshot.choices[id]
         if want and group then
             if required[group] then return false, "choice" end
             required[group] = true
@@ -144,8 +188,11 @@ end
 function Conditions.Matches(rules)
     if rules == nil then return true end
     if not IsTable(rules) then return false end
-    if results[rules] == nil then results[rules] = Conditions.Check(rules) end
-    return results[rules]
+    if results[rules] ~= nil then return results[rules] end
+    local matches = Conditions.Check(rules)
+    -- A blocked lookup before the reload safe window is not a result.
+    if snapshot then results[rules] = matches end
+    return matches
 end
 
 function Conditions.MatchesEntry(key, entry, db)
@@ -184,16 +231,26 @@ for _, event in ipairs({
 }) do
     events:RegisterEvent(event)
 end
-events:SetScript("OnEvent", function(_, event)
+events:SetScript("OnEvent", function(_, event, arg1, isReload)
     if event == "SPELLS_CHANGED" and not unavailable then return end
-    if event ~= "PLAYER_REGEN_ENABLED" then
-        states, choices, unavailable = nil, nil, nil
-        if next(results) then
-            wipe(results)
-            pending = true
-        end
-    elseif pending then
+    if event == "PLAYER_SPECIALIZATION_CHANGED" and (not Readable(arg1) or arg1 ~= "player") then return end
+    if event == "TRAIT_CONFIG_UPDATED" and snapshot and snapshot.configID
+        and IsID(arg1) and arg1 ~= snapshot.configID then return end
+    if event == "PLAYER_REGEN_ENABLED" and not pending then return end
+
+    -- Loadout lists, draft changes and unreadable IDs do not confirm a new build.
+    -- Keep the last good layout and alert decisions until we can rescan.
+    if snapshot and not unavailable and InCombatLockdown()
+        and (event == "TRAIT_CONFIG_LIST_UPDATED" or event == "SELECTED_LOADOUT_CHANGED"
+            or event == "TRAIT_SUB_TREE_CHANGED" or (event == "TRAIT_CONFIG_UPDATED" and not IsID(arg1))
+            or (event == "PLAYER_ENTERING_WORLD" and not isReload)) then
+        pending = true
+        return
+    end
+    snapshot, unavailable = nil, nil
+    if next(results) then
         wipe(results)
+        pending = true
     end
     if pending then ScheduleRefresh() end
 end)
