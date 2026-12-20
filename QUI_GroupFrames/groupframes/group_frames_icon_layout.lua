@@ -32,7 +32,7 @@ local function SingleRowOffset(index, iconSize, spacing, direction, totalCount)
     return step, 0
 end
 
-function IconLayout.CalculateSlotOffset(index, iconSize, spacing, direction, totalCount, perRow, rowDir)
+function IconLayout.CalculateSlotOffset(index, iconSize, spacing, direction, totalCount, perRow, rowDir, rowSpacing)
     perRow = perRow or 0
     if perRow <= 0 then
         return SingleRowOffset(index, iconSize, spacing, direction, totalCount)
@@ -41,7 +41,7 @@ function IconLayout.CalculateSlotOffset(index, iconSize, spacing, direction, tot
     local zeroBased = (index or 1) - 1
     local major = zeroBased % perRow
     local line = math.floor(zeroBased / perRow)
-    local stepUnit = (iconSize or 0) + (spacing or 0)
+    local stepUnit = (iconSize or 0) + ((rowSpacing and rowSpacing > 0) and rowSpacing or spacing or 0)
     local wrap = line * stepUnit
 
     local lineCount = perRow

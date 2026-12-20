@@ -185,7 +185,7 @@ function E.NewTrackedElement(spells, displayType)
         applyToRoles = "all",
         anchor = "TOPLEFT", offsetX = 0, offsetY = 0,
         growDirection = "RIGHT", spacing = 2, iconSize = 16, iconsPerRow = 0,
-        dynamicLayout = false,
+        dynamicLayout = false, showWhenMissing = false,
         hideSwipe = false, reverseSwipe = false,
         swipeStyle = "radial",
         duration = { show = false, fontSize = 9, anchor = "CENTER", offsetX = 0, offsetY = 0,
@@ -195,6 +195,12 @@ function E.NewTrackedElement(spells, displayType)
         bar = { thickness = 12, length = 48 },
         border = { thickness = 2 },
     }
+end
+
+function E.SupportsMissingIndicator(element)
+    if element.mode ~= "tracked" or element.auraType ~= "HELPFUL" then return false end
+    local display = element.displayType
+    return display == "icon" or display == "square" or display == "healthTint" or display == "border"
 end
 
 function E.TrackedSpellCount(element)
@@ -297,6 +303,7 @@ function E.NormalizeElement(e)
     elseif e.mode == "tracked" then
         if e.auraType == nil then e.auraType = "HELPFUL" end
         if e.dynamicLayout ~= true then e.dynamicLayout = false end
+        e.showWhenMissing = e.showWhenMissing == true and E.SupportsMissingIndicator(e)
         if type(e.border) ~= "table" then e.border = { thickness = 2 } end
         if type(e.spells) == "table" then
             for i, spellID in ipairs(e.spells) do

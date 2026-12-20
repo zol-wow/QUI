@@ -1320,13 +1320,15 @@ local function AddTrackedTypeConfig(ctx, element, skip)
     local caps = ctx.caps
 
     local displayType = element.displayType or "icon"
+    local missing = caps.showWhenMissing and element.showWhenMissing == true
     if displayType == "healthTint" then
         if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         if type(element.healthTint) ~= "table" then element.healthTint = {} end
         row(ns.L["Tint Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
-            description = ns.L["Color tint applied across the health bar while the aura is active."],
+            description = missing and ns.L["Color applied to the health bar when no tracked buff matches."]
+                or ns.L["Color tint applied across the health bar while the aura is active."],
         }))
-        if caps.healthTintAnimation ~= false then
+        if not missing and caps.healthTintAnimation ~= false then
             row(ns.L["Tint Animation"], GUI:CreateFormDropdown(ctx.detailArea, nil, HEALTH_TINT_ANIMATION_OPTIONS, "animation", element.healthTint, onChange, {
                 description = ns.L["How the health-bar tint appears when the aura is detected."],
             }))
@@ -1424,13 +1426,15 @@ local function AddTrackedTypeConfig(ctx, element, skip)
         if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         if type(element.border) ~= "table" then element.border = { thickness = 2 } end
         row(ns.L["Border Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
-            description = ns.L["Outline color drawn around the frame while the aura is active."],
+            description = missing and ns.L["Outline color when no tracked buff matches."]
+                or ns.L["Outline color drawn around the frame while the aura is active."],
         }))
         row(ns.L["Thickness"], GUI:CreateFormSlider(ctx.detailArea, nil, 1, 16, 1, "thickness", element.border, onChange, { deferOnDrag = true }, {
             description = ns.L["Pixel thickness of the border outline."],
         }))
     else
         AddPlacementWidgets(ctx, element, true, skip)
+        if missing then return end
         AddSwipeWidgets(ctx, element)
         AddTextRegionWidgets(ctx, element, "duration", ns.L["Duration Text"])
         AddTextRegionWidgets(ctx, element, "stack", ns.L["Stack Text"])
@@ -1486,19 +1490,29 @@ local function AddTrackedConfig(ctx, element)
     AddTrackedSpellListEditor(ctx, element)
 
     local displayOptions = BuildTrackedDisplayOptions(caps.trackedDisplayTypes)
-    row(ns.L["Display Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, displayOptions, "displayType", element, function()
+    local function changeType()
+        if caps.showWhenMissing and not E.SupportsMissingIndicator(element) then
+            element.showWhenMissing = false
+        end
         ctx.NotifyChanged()
         rebuild()
-    end, {
+    end
+    row(ns.L["Display Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, displayOptions, "displayType", element, changeType, {
         description = ns.L["How this tracked aura displays: an icon strip, a colored square, a duration bar, or a health-bar tint."],
     }))
-    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, onChange, {
+    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, caps.showWhenMissing and changeType or onChange, {
         description = ns.L["Whether this tracked aura is a helpful buff or a harmful debuff."],
     }))
     row(ns.L["Only My Cast"], GUI:CreateFormCheckbox(ctx.detailArea, nil, "onlyMine", element, onChange, {
         description = ns.L["Only track this aura when you applied it."],
         keywords = { "Only Mine", "mine only" },
     }))
+    if caps.showWhenMissing and E.SupportsMissingIndicator(element) then
+        row(ns.L["Show When Missing"], GUI:CreateFormCheckbox(ctx.detailArea, nil, "showWhenMissing", element, changeType, {
+            description = ns.L["Show a gray icon or colored square for each missing buff. Tints and borders appear only when none of the tracked buffs match. Only My Cast requires a spell you know."],
+            keywords = { "absent", "missing buff", "HoT" },
+        }))
+    end
 
     if simple then
         -- Essentials stay in view: the spells being tracked (hoisted above)

@@ -12,12 +12,17 @@ bootstrap.lua
 # == modules/groupframes/groupframes.xml ==
 groupframes\group_frames_icon_layout.lua
 groupframes\groupframes.lua
+groupframes\groupframes_status.lua
 groupframes\groupframes_cdprovider.lua
 groupframes\groupframes_party_targets.lua
+groupframes\groupframes_pets.lua
+groupframes\groupframes_friendly_bosses.lua
 groupframes\groupframes_targeted_spells.lua
 groupframes\groupframes_missing_raid_buffs.lua
 groupframes\groupframes_aura_model.lua
 groupframes\groupframes_dispel_feeder.lua
+groupframes\groupframes_border_feeder.lua
+groupframes\groupframes_missing_auras.lua
 groupframes\groupframes_auras.lua
 groupframes\groupframes_aura_render.lua
 groupframes\groupframes_clickcast.lua

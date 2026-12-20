@@ -1273,6 +1273,33 @@ local function HideBorderOverlay(frame)
     overlay:Hide()
 end
 
+-- Dedicated slots never inherit icon scripts, cooldowns or tint alpha from
+-- another display type. The template is empty. Keep the four edges scriptless
+-- so they inherit both Blizzard's slot visibility and the unit's range fade.
+local BORDER_EDGES = { "top", "bottom", "left", "right" }
+function R.StyleBorderSlot(self, slot, anchor, size, color, priority)
+    slot:EnableMouse(false)
+    slot:ClearAllPoints()
+    slot:SetPoint("TOPLEFT", anchor, "TOPLEFT", -size, size)
+    slot:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", size, -size)
+    local edges = slot._quiBorderEdges or {}
+    slot._quiBorderEdges = edges
+    for i, edge in ipairs(BORDER_EDGES) do
+        local tex = edges[i]
+        if not tex then
+            tex = slot:CreateTexture(nil, "OVERLAY")
+            if tex.DisablePixelSnap then tex:DisablePixelSnap() end
+            edges[i] = tex
+        end
+        -- Later elements win on shared pixels, in the same chrome band as
+        -- the readable border. Keep targeted spells and bars above the band.
+        -- Texture sublevels run from -8 through 7.
+        tex:SetDrawLayer("OVERLAY", math_min(priority - 1, 15) - 8)
+        tex:SetColorTexture(color[1] or 0.2, color[2] or 0.8, color[3] or 0.2, color[4] or 1)
+        ns.QUI_GroupFrameChrome.LayoutDispelBorderEdge(tex, slot, edge, size)
+    end
+end
+
 -- Live health tints ride secure feeder slots: a plain scriptless TEXTURE is
 -- parented into the slot, so the engine's (possibly secret) show/hide of the
 -- slot decides whether the tint renders — Lua never observes presence at all.
