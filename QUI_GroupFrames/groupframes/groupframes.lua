@@ -3212,46 +3212,6 @@ local function ConfigureRaidGroupHeaders()
     return sections
 end
 
--- Spec changes affect only member order. Rebuild existing include lists or
--- reapply the extra priorities without scheduling a full roster refresh.
-function _state.RefreshMemberOrder()
-    local raid = IsInRaid()
-    if not _state.MemberOrderActive(raid) then return end
-    if InCombatLockdown() then
-        _pending.visibilityUpdate = true
-        return
-    end
-    local db = GetSettings()
-    if raid and _state.UseRaidNameListSections(db) then
-        -- A newly resolved name can add or remove a whole section. Keep
-        -- visibility in sync so an empty header cannot become unfiltered.
-        _state.ShowRaidGroupHeaders()
-        UpdateAnchorFrames()
-    elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
-        ConfigurePartyHeader(QUI_GF.headers.party)
-    else
-        _state.ApplyMemberOrder()
-    end
-    -- Each target button keeps its partyNtarget unit when header children
-    -- swap. Their unit attribute hooks have now updated the member map.
-    if not raid and ns.QUI_GroupFramePartyTargets then
-        ns.QUI_GroupFramePartyTargets:Reanchor(QUI_GF)
-    end
-    -- Child hooks update the unit and strips. A standalone permutation has
-    -- no deferred roster pass to redraw the other aura elements.
-    local auras = ns.QUI_GroupFrameAuras
-    if auras and auras.RefreshFrame then
-        for _, frames in pairs(QUI_GF.unitFrameMap) do
-            for _, frame in ipairs(frames) do
-                if frame._quiRosterAuraDirty and frame:IsVisible() then
-                    auras:RefreshFrame(frame)
-                    frame._quiRosterAuraDirty = nil
-                end
-            end
-        end
-    end
-end
-
 function _state.UpdateRaidGroupLabel(header, g, layout)
     if not header then return end
     local vdb = GetVisualDB(true)
@@ -4096,7 +4056,7 @@ local function UpdateHeaderSizes()
     UpdateAnchorFrames()
 end
 
-function _state.ShowRaidGroupHeaders()
+local function ShowRaidGroupHeaders()
     if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
 
     local db = GetSettings()
@@ -4124,6 +4084,46 @@ end
 local function HideRaidGroupHeaders()
     for _, header in ipairs(QUI_GF.raidGroupHeaders) do
         if header then header:Hide() end
+    end
+end
+
+-- Spec changes affect only member order. Rebuild existing include lists or
+-- reapply the extra priorities without scheduling a full roster refresh.
+function _state.RefreshMemberOrder()
+    local raid = IsInRaid()
+    if not _state.MemberOrderActive(raid) then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+    local db = GetSettings()
+    if raid and _state.UseRaidNameListSections(db) then
+        -- A newly resolved name can add or remove a whole section. Keep
+        -- visibility in sync so an empty header cannot become unfiltered.
+        ShowRaidGroupHeaders()
+        UpdateAnchorFrames()
+    elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
+        ConfigurePartyHeader(QUI_GF.headers.party)
+    else
+        _state.ApplyMemberOrder()
+    end
+    -- Each target button keeps its partyNtarget unit when header children
+    -- swap. Their unit attribute hooks have now updated the member map.
+    if not raid and ns.QUI_GroupFramePartyTargets then
+        ns.QUI_GroupFramePartyTargets:Reanchor(QUI_GF)
+    end
+    -- Child hooks update the unit and strips. A standalone permutation has
+    -- no deferred roster pass to redraw the other aura elements.
+    local auras = ns.QUI_GroupFrameAuras
+    if auras and auras.RefreshFrame then
+        for _, frames in pairs(QUI_GF.unitFrameMap) do
+            for _, frame in ipairs(frames) do
+                if frame._quiRosterAuraDirty and frame:IsVisible() then
+                    auras:RefreshFrame(frame)
+                    frame._quiRosterAuraDirty = nil
+                end
+            end
+        end
     end
 end
 
@@ -4204,7 +4204,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     if IsInRaid() then
         if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
         if useRaidSections then
-            _state.ShowRaidGroupHeaders()
+            ShowRaidGroupHeaders()
         else
             if QUI_GF.headers.raid then QUI_GF.headers.raid:Show() end
             HideRaidGroupHeaders()
