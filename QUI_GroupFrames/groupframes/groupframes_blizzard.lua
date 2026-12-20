@@ -270,6 +270,11 @@ function QUI_GFB:HideBlizzardFrames()
 
     self.pendingHide = false
     owned.party, owned.raid = ShouldHide("party"), ShouldHide("raid")
+    -- In an arena Blizzard can put raid units in the party container. Use
+    -- its visibility rule so brawls keep the usual split between containers.
+    if _G.ShouldShowArenaParty and IsInRaid() and _G.ShouldShowArenaParty() then
+        owned.party = owned.raid
+    end
     ReleaseUnownedFrames()
     if owned.party then
         HideFrame(PartyFrame, "party")
@@ -309,6 +314,7 @@ local blizzardEventFrame = CreateFrame("Frame")
 blizzardEventFrame:RegisterEvent("ADDON_LOADED")
 blizzardEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 blizzardEventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+blizzardEventFrame:RegisterEvent("UPDATE_ACTIVE_BATTLEFIELD")
 blizzardEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_ENABLE")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_DISABLE")
@@ -327,7 +333,9 @@ blizzardEventFrame:SetScript("OnEvent", function(_, event, addonName)
         end
         return
     end
-    if hideRefreshPending or not (owned.party or owned.raid) then return end
+    -- A party-only profile releases both containers in an arena raid. Keep
+    -- watching for the return to a regular party even while neither is owned.
+    if hideRefreshPending or not (owned.party or owned.raid or ShouldHide("party")) then return end
     hideRefreshPending = true
     -- A roster change can re-arm pooled members even during combat.
     C_Timer.After(0, function() VisitMembers(PauseMemberEvents) end)

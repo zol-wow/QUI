@@ -353,7 +353,6 @@ local _pending = {
     groupReflow = false,
     anchorUpdate = false,
     markerUpdate = false,
-    initSafe = true,
 }
 
 local function IsMultiHeaderMode()
@@ -2582,8 +2581,8 @@ local function GetMultiHeaderTotalSize()
     return math_max(totalW, 1), math_max(totalH, 1)
 end
 
--- A secure party header can still match IsInGroup() after conversion to a
--- raid. Hide the whole party root until the out-of-combat layout catches up.
+-- In combat the secure party header can keep showing the subgroup until
+-- raid headers take over. Yield immediately only for a native raid layout.
 function _state.SetPartyVisibilityDriver(root, condition)
     if _state.partyVisibility == condition then return end
     if condition then
@@ -2595,7 +2594,7 @@ function _state.SetPartyVisibilityDriver(root, condition)
 end
 
 local function UpdateAnchorFrames()
-    if not _pending.initSafe and InCombatLockdown() then
+    if InCombatLockdown() and not _state.inInitSafeWindow then
         _pending.anchorUpdate = true
         return
     end
@@ -2614,8 +2613,12 @@ local function UpdateAnchorFrames()
     local condition
     if partyRoot:IsShown() and QUI_GF:IsScopeEnabled("party") then
         local layout = GetLayoutSettings(false)
-        condition = (selfOnParty or (layout and layout.showSolo)) and "[group:raid] hide; show"
-            or "[group:raid] hide; [group:party] show; hide"
+        local showSolo = selfOnParty or (layout and layout.showSolo)
+        if not QUI_GF:IsScopeEnabled("raid") then
+            condition = showSolo and "[group:raid] hide; show" or "[group:raid] hide; [group:party] show; hide"
+        elseif not showSolo then
+            condition = "[group] show; hide"
+        end
     end
     _state.SetPartyVisibilityDriver(partyRoot, condition)
 
@@ -3103,7 +3106,7 @@ function _state.UpdateRaidGroupLabel(header, g, layout)
 end
 
 local function PositionRaidGroupHeaders()
-    if InCombatLockdown() then
+    if InCombatLockdown() and not _state.inInitSafeWindow then
         _pending.groupReflow = true
         return
     end
@@ -3566,7 +3569,7 @@ local function CreateSpotlightHeader()
         header:Show()
     else
         header:Hide()
-        container:Hide()
+        if not QUI_GF.testMode then container:Hide() end
     end
 
     C_Timer.After(0, function()
@@ -4048,7 +4051,10 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         if raidHeader then raidHeader:Hide() end
         HideRaidGroupHeaders()
         if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Hide() end
-        if QUI_GF.spotlightContainer then QUI_GF.spotlightContainer:Hide() end
+        -- Layout Mode borrows the live container for its preview shells.
+        if QUI_GF.spotlightContainer and (not raid or not QUI_GF.testMode) then
+            QUI_GF.spotlightContainer:Hide()
+        end
     end
 
     -- Native pet headers handle roster changes, including in combat.
@@ -4120,8 +4126,6 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         end
         _state.RefreshHeaderRoster(QUI_GF.spotlightHeader)
     end
-
-    _pending.initSafe = false
 
     if skipDeferredRefresh then return end
 
@@ -5449,12 +5453,11 @@ end
 
 function QUI_GF:Initialize()
     if not self:IsEnabled() then return end
-    if InCombatLockdown() then
+    if InCombatLockdown() and not _state.inInitSafeWindow then
         _state.DeferInitialization()
         return
     end
 
-    _state.inInitSafeWindow = true
     _state.initialLayoutDone = false
 
     CreateHeaders()
@@ -5485,8 +5488,6 @@ function QUI_GF:Initialize()
     if ns.QUI_GroupFrameBlizzard and ns.QUI_GroupFrameBlizzard.HideBlizzardFrames then
         ns.QUI_GroupFrameBlizzard:HideBlizzardFrames()
     end
-
-    _state.inInitSafeWindow = false
 end
 
 function QUI_GF:Disable()
@@ -5546,7 +5547,12 @@ initFrame:SetScript("OnEvent", function(self, event, arg1)
         if arg1 ~= ADDON_NAME then return end
         self:UnregisterEvent("ADDON_LOADED")
         _state.loaded = true
-        QUI_GF:Initialize()
+        -- This login module can build its secure headers during a combat
+        -- reload. Later settings changes must wait for PLAYER_REGEN_ENABLED.
+        _state.inInitSafeWindow = true
+        local ok, err = pcall(QUI_GF.Initialize, QUI_GF)
+        _state.inInitSafeWindow = false
+        if not ok then error(err, 0) end
     elseif event == "PLAYER_REGEN_ENABLED" then
         self:UnregisterEvent(event)
         QUI_GF:RefreshSettings()
@@ -5562,6 +5568,10 @@ function QUI_GF:GetAnchorFrame(frameType)
         return frame
     end
     return nil
+end
+
+function QUI_GF:RefreshHeaderVisibility()
+    if self.initialized then UpdateHeaderVisibility() end
 end
 
 function QUI_GF:UpdateAnchorFrames()

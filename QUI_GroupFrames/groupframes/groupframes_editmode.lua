@@ -1003,29 +1003,26 @@ local function CleanupReuseContainers()
 end
 
 function QUI_GFEM:DisableTestMode(switching, onlyType)
-    if onlyType then
-        DestroyTestFrames(onlyType)
-        CleanupReuseContainers()
-        if not testContainers.party and not testContainers.raid then
-            isTestMode = false
-            self._lastTestPreviewType = nil
-            local GF = ns.QUI_GroupFrames
-            if GF then GF.testMode = false end
-        else
-            self._lastTestPreviewType = testContainers.party and "party" or "raid"
-        end
-    else
-        DestroyTestFrames()
-        CleanupReuseContainers()
-        isTestMode = false
-        self._lastTestPreviewType = nil
-        local GF = ns.QUI_GroupFrames
-        if GF then GF.testMode = false end
+    DestroyTestFrames(onlyType)
+    CleanupReuseContainers()
+    if testContainers.party or testContainers.raid then
+        self._lastTestPreviewType = testContainers.party and "party" or "raid"
+        return
     end
 
-    if not switching and not isTestMode and isEditMode and not IsInGroup() and not IsInRaid() then
+    local wasTesting = isTestMode
+    isTestMode = false
+    self._lastTestPreviewType = nil
+    local GF = ns.QUI_GroupFrames
+    if GF then GF.testMode = false end
+    if switching then return end
+
+    if isEditMode and not IsInGroup() and not IsInRaid() then
         self:DisableEditMode()
     end
+    -- Roster and settings changes can leave live headers hidden during a
+    -- preview. Resume them once, after the last preview has closed.
+    if wasTesting and GF then GF:RefreshHeaderVisibility() end
 end
 
 function QUI_GFEM:IsTestMode()
@@ -1049,8 +1046,9 @@ function QUI_GFEM:RefreshTestMode()
         if #rebuildTypes == 0 then rebuildTypes = { self._lastTestPreviewType or "party" } end
 
         for _, pt in ipairs(rebuildTypes) do
-            self:DisableTestMode(true, pt)
-            self:EnableTestMode(pt)
+            local rebuilding = ns.QUI_GroupFrames:IsScopeEnabled(pt)
+            self:DisableTestMode(rebuilding, pt)
+            if rebuilding then self:EnableTestMode(pt) end
             local syncKey = pt == "raid" and "raidFrames" or "partyFrames"
             if _G.QUI_LayoutModeSyncHandle then
                 _G.QUI_LayoutModeSyncHandle(syncKey)
