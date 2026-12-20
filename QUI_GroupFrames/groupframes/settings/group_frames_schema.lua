@@ -809,7 +809,9 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
                 getLabel = function(token) return labels[token] or token end,
                 moveUpTooltip = ns.L["Move Up"], moveDownTooltip = ns.L["Move Down"],
                 onChange = function()
+                    local finishEdit = History.BeginLayout(isRaid and "raid" or "party")
                     layout[key] = table.concat(items, ",")
+                    if finishEdit then finishEdit() end
                     Changed()
                 end,
             })
@@ -822,8 +824,10 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
     end
     RenderEmbeddedEditorSection(sectionHost, builder, function(host)
         local reset = gui:CreateButton(host, ns.L["Reset Member Order"], 190, 26, function()
+            local finishEdit = History.BeginLayout(isRaid and "raid" or "party")
             layout.sortByRole, layout.sortByClass = true, nil
             layout.roleOrder, layout.classOrder = nil, nil
+            if finishEdit then finishEdit() end
             Changed()
         end)
         reset:SetPoint("TOPLEFT", 0, -4)

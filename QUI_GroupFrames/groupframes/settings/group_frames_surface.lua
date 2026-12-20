@@ -366,6 +366,11 @@ local function BuildHistoryControls(contextDropdown)
     if not history or not contextDropdown then return end
     local row = contextDropdown.row
     local function Replay(forward)
+        -- Commit a focused form before replay can hide it and trigger a late edit.
+        local focus = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+        local parent = focus and focus.GetParent and focus:GetParent()
+        if parent and not parent._quiBeginFormEdit and parent.GetParent then parent = parent:GetParent() end
+        if parent and parent._quiBeginFormEdit and focus.ClearFocus then focus:ClearFocus() end
         local mode, sections = history.Replay(forward)
         if not mode then return end
         State.invalidateTabBodies()

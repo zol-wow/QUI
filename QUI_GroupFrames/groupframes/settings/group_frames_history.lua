@@ -146,6 +146,14 @@ local function FindBinding(parent, target, path)
     end
 end
 
+local LAYOUT_ACTIONS = {
+    orientation = true, sortMethod = true, sortByRole = true, sortByClass = true,
+}
+
+function History.BeginLayout(mode)
+    return Begin(mode, { mode, "layout" })
+end
+
 function History.Bind(host, mode)
     CurrentDB()
     local bound = generation
@@ -170,7 +178,7 @@ function History.Bind(host, mode)
             path = FindBinding(root.raidSizeOffsets, target, { "raidSizeOffsets" })
         end
         if not path then return end
-        if path[2] ~= "spotlight" and not (path[2] == "layout" and key == "orientation") then
+        if path[2] ~= "spotlight" and not (path[2] == "layout" and LAYOUT_ACTIONS[key]) then
             path[#path + 1] = key
         end
         return Begin(mode, path)
@@ -210,13 +218,21 @@ end
 
 -- A setting can be pinned after the edit. Color channels and other
 -- nested changes inherit the pin on their parent control.
-local function IsPinned(path)
+local function IsPinned(field)
     local pins = ns.Settings.Pins
-    if not pins then return false end
+    local store = pins and pins:GetStore()
+    if not store or not next(store.entries) then return false end
     local key = "quiGroupFrames"
-    for _, part in ipairs(path) do
+    for _, part in ipairs(field.path) do
         key = key .. "." .. part
-        if pins:IsPinned(key) then return true end
+        if store.entries[key] then return true end
+    end
+    -- Replacing an entire table must not orphan a pin on a nested control.
+    if type(field.before) == "table" or type(field.after) == "table" then
+        local prefix = key .. "."
+        for pinned in pairs(store.entries) do
+            if type(pinned) == "string" and pinned:sub(1, #prefix) == prefix then return true end
+        end
     end
     return false
 end
@@ -239,15 +255,23 @@ function History.Replay(forward)
         local path = field.path
         local parent = At(root, path, #path - 1)
         local current = At(root, path)
-        if IsPinned(path) or IsSecret(parent) or type(parent) ~= "table" or not IsData(current, {}) then
+        if IsSecret(parent) or type(parent) ~= "table" or not IsData(current, {}) then
             Changed()
             return
         end
-        if Matches(current, field[expected]) then
-            pending[#pending + 1] = field
-        elseif not Matches(current, field[desired]) then
-            Changed()
-            return
+        if IsPinned(field) then
+            -- An aura list edit can move several indices in one step.
+            if path[2] == "auras" and path[3] == "elements" then
+                Changed()
+                return
+            end
+        else
+            if Matches(current, field[expected]) then
+                pending[#pending + 1] = field
+            elseif not Matches(current, field[desired]) then
+                Changed()
+                return
+            end
         end
     end
     if #pending == 0 then
@@ -261,7 +285,7 @@ function History.Replay(forward)
         local parent = At(root, path, #path - 1)
         parent[path[#path]] = Helpers.DeepCopy(field[desired])
     end
-    if sections.auras or sections.healer then
+    if sections.auras or sections.healer or sections.targetedSpells then
         History.auraRevision = History.auraRevision + 1
     end
     entry.changes = pending
