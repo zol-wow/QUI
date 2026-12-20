@@ -182,6 +182,7 @@ local function should_load_script(path)
         or path == "core/profile_io.lua"
         or path == "core/theme.lua"
         or path == "core/infobar_shared.lua"
+        or path == "core/group_frame_order.lua"
         or path == "core/settings_layout_shared.lua"
         or path == "core/border_registry.lua"
         or path == "core/defaults.lua"
