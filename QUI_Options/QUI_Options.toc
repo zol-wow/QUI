@@ -93,6 +93,7 @@ tiles\help_content.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_aura_defaults.lua
 aura_spell_list.lua
 aura_elements_editor.lua
+..\QUI_GroupFrames\groupframes\settings\group_frames_history.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_schema.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_model.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames.lua

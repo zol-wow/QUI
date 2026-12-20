@@ -12,6 +12,7 @@ if not Renderer or type(Renderer.RenderFeature) ~= "function"
 end
 
 local Helpers = ns.Helpers
+local History = ns.QUI_GroupFramesHistory
 local AurasEditor = ns.QUI_AuraElementsEditor
 local AuraModel = ns.QUI_GroupFramesAuraModel
 local AuraDefaults = ns.QUI_GroupFramesAuraDefaults
@@ -353,6 +354,24 @@ local function NotifyProvider(providerKey, structural)
     end
 end
 
+function GroupFramesSchema.RefreshHistory(mode, sections)
+    if sections.spotlight and mode == "raid" then
+        local layout = ns.QUI_LayoutMode
+        local groupFrames = ResolveGroupFramesDB(mode)
+        local settings = groupFrames and groupFrames.contextDB.spotlight
+        if settings and layout and layout.SetElementEnabled then
+            layout:SetElementEnabled("spotlightFrames", settings.enabled == true)
+        end
+        RefreshSpotlight()
+        NotifyProvider("spotlightFrames", true)
+    else
+        RefreshGroupFrames(mode)
+    end
+    local spells = ns.QUI_GroupFrameTargetedSpells
+    if sections.targetedSpells and spells and spells.ApplySettings then spells:ApplySettings() end
+    NotifyProvider(GetSearchProviderKey(mode), true)
+end
+
 local function RenderUnavailableLabel(sectionHost, text)
     local label = sectionHost:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     label:SetPoint("TOPLEFT", sectionHost, "TOPLEFT", 10, -10)
@@ -437,6 +456,35 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function EnsureOrientation(layout)
+    if not layout.orientation then
+        local growDirection = layout.growDirection
+        layout.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
+    end
+end
+
+local function EnsureSpotlightSettings(spotlight)
+    if not spotlight.filterMode then spotlight.filterMode = "ROLE" end
+    EnsureOrientation(spotlight)
+end
+
+local PrepareCopyDefaults
+
+-- Keep existing nested bindings live when copying between contexts.
+-- The incoming values are already private copies.
+local function CopySettingsInto(dst, src)
+    for key in pairs(dst) do
+        if src[key] == nil then dst[key] = nil end
+    end
+    for key, value in pairs(src) do
+        if type(value) == "table" and type(dst[key]) == "table" then
+            CopySettingsInto(dst[key], value)
+        else
+            dst[key] = value
+        end
+    end
+end
+
 local function RenderGeneralCopySettingsSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -464,10 +512,10 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
         descHeight = math.max(18, math.ceil(description:GetStringHeight() or 18))
     end
 
-    local function RefreshCopiedSettings()
+    local function RefreshCopiedSettings(rebind)
         local surface = ns.QUI_GroupFramesSettingsSurface
         if surface and type(surface.InvalidateTabBodies) == "function" then
-            surface.InvalidateTabBodies()
+            surface.InvalidateTabBodies(rebind)
         end
 
         RefreshGroupFrames(groupFrames.contextMode)
@@ -488,21 +536,28 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
                 cancelText = ns.L["Cancel"],
                 isDestructive = true,
                 onAccept = function()
+                    if GetProfileDB() ~= groupFrames.profile or groupFrames.profile.quiGroupFrames ~= groupFrames.gfdb then return end
                     local src = groupFrames.gfdb[groupFrames.contextMode]
                     local dst = groupFrames.gfdb[groupFrames.targetMode]
                     if type(src) ~= "table" or type(dst) ~= "table" then
                         return
                     end
 
-                    for key in pairs(VISUAL_DB_KEYS) do
-                        if src[key] ~= nil then
-                            dst[key] = DeepCopy(src[key])
+                    local finishEdit, incoming = History.BeginCopy(
+                        groupFrames.targetMode, VISUAL_DB_KEYS, src, PrepareCopyDefaults)
+                    if not finishEdit then return end
+                    for key, value in pairs(incoming) do
+                        if type(value) == "table" and type(dst[key]) == "table" then
+                            CopySettingsInto(dst[key], value)
+                        else
+                            dst[key] = value
                         end
                     end
                     if groupFrames.targetMode == "raid" and type(dst.name) == "table" then
                         dst.name.showLevel = false
                     end
 
+                    finishEdit()
                     RefreshCopiedSettings()
                 end,
             })
@@ -519,7 +574,10 @@ local function RenderGeneralCopySettingsSection(sectionHost, ctx)
             yOffset = -(height + 12),
             fixedCategoryID = "groupFrames",
             fixedCategoryLabel = ns.L["Group / Raid Frames"],
-            onCopied = RefreshCopiedSettings,
+            onCopied = function()
+                History.Reset()
+                RefreshCopiedSettings(true)
+            end,
         })
         height = height + 12 + controller.frame:GetHeight()
     end
@@ -707,6 +765,93 @@ local function RenderAppearanceSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function ActivateRoleOrder(layout)
+    if layout.sortByRole == true then
+        layout.roleOrder = ns.QUI_GroupFrameOrder.Resolve(layout, false).roles.csv
+    end
+end
+
+local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refresh)
+    local gui = GetGUI()
+    local optionsAPI = GetOptionsAPI()
+    local Order = ns.QUI_GroupFrameOrder
+    local groupBy = isRaid and layout.groupBy
+    local function Changed()
+        refresh(true)
+        RequestTabRepaint(ctx)
+    end
+
+    builder.Spacer(10)
+    builder.Header(ns.L["Member Order"])
+    builder.Description(ns.L["Drag to reorder, or use the arrows. Within each group, roles come before classes. Sort Method breaks ties. Choose Full group in the preview to see the result."])
+    local card = builder.Card()
+    local function SortChanged()
+        ActivateRoleOrder(layout)
+        Changed()
+    end
+    local roles = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, SortChanged, {
+        description = ns.L["Use the role order below. Grouping by role always uses this order."],
+    })
+    local classes = gui:CreateFormCheckbox(card.frame, nil, "sortByClass", layout, SortChanged, {
+        description = ns.L["Use the class order below. Grouping by class always uses this order."],
+    })
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role"], roles),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Class"], classes)
+    )
+    builder.CloseCard(card)
+
+    local plan = Order.Resolve(layout, isRaid)
+    local showRoles = layout.sortByRole == true or groupBy == "ROLE"
+    local showClasses = layout.sortByClass == true or groupBy == "CLASS"
+    if isRaid and showRoles and groupBy ~= "ROLE" and not plan.custom then
+        builder.Description(ns.L["Your saved raid layout keeps its previous sorting until you move a role or change a sort option."])
+    end
+    if showRoles and showClasses then
+        builder.Description(ns.L["After a roster change in combat, only the first order applies until combat ends."])
+    end
+
+    local roleLabels = {
+        TANK = ns.L["Tank"], HEALER = ns.L["Healer"], DAMAGER = ns.L["DPS"], NONE = ns.L["Unassigned"],
+    }
+    local function BuildList(title, key, priorities, labels)
+        builder.Spacer(8)
+        -- Conditional lists share the permanent Member Order navigation link.
+        builder.Description(title)
+        RenderEmbeddedEditorSection(sectionHost, builder, function(host)
+            local items = { unpack(priorities.tokens) }
+            local _, height = ns.QUI_ReorderList.Build(host, 0, {
+                items = items, cards = true, hideHint = true,
+                identify = function(token) return token end,
+                getLabel = function(token) return labels[token] or token end,
+                moveUpTooltip = ns.L["Move Up"], moveDownTooltip = ns.L["Move Down"],
+                onChange = function()
+                    local finishEdit = History.BeginLayout(isRaid and "raid" or "party")
+                    layout[key] = table.concat(items, ",")
+                    if finishEdit then finishEdit() end
+                    Changed()
+                end,
+            })
+            return height
+        end)
+    end
+    if showRoles then BuildList(ns.L["Role Order"], "roleOrder", plan.roles, roleLabels) end
+    if showClasses then
+        BuildList(ns.L["Class Order"], "classOrder", plan.classes, LOCALIZED_CLASS_NAMES_MALE or {})
+    end
+    RenderEmbeddedEditorSection(sectionHost, builder, function(host)
+        local reset = gui:CreateButton(host, ns.L["Reset Member Order"], 190, 26, function()
+            local finishEdit = History.BeginLayout(isRaid and "raid" or "party")
+            layout.sortByRole, layout.sortByClass = true, nil
+            layout.roleOrder, layout.classOrder = nil, nil
+            if finishEdit then finishEdit() end
+            Changed()
+        end)
+        reset:SetPoint("TOPLEFT", 0, -4)
+        return 34
+    end)
+end
+
 local function RenderLayoutSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -720,10 +865,7 @@ local function RenderLayoutSection(sectionHost, ctx)
         return nil
     end
 
-    if not layout.orientation then
-        local growDirection = layout.growDirection or "DOWN"
-        layout.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
-    end
+    EnsureOrientation(layout)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("layout"))
     if not builder then
@@ -768,6 +910,11 @@ local function RenderLayoutSection(sectionHost, ctx)
         if structural then
             NotifyProvider(groupFrames.contextMode == "raid" and "raidFrames" or "partyFrames", true)
         end
+    end
+    local function onSortMethodChange()
+        ActivateRoleOrder(layout)
+        refresh(true)
+        RequestTabRepaint(ctx)
     end
     local function onOrientationChange()
         if layout.orientation == "HORIZONTAL" then
@@ -821,7 +968,7 @@ local function RenderLayoutSection(sectionHost, ctx)
             )
         end
 
-        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, refresh, {
+        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
             description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
         local selfFirstCheckbox = gui:CreateFormCheckbox(card.frame, nil, "raidSelfFirst", groupFrames.gfdb, refresh, {
@@ -831,11 +978,6 @@ local function RenderLayoutSection(sectionHost, ctx)
             optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown),
             optionsAPI.BuildSettingRow(card.frame, ns.L["Always Show Self First"], selfFirstCheckbox)
         )
-
-        local sortByRoleCheckbox = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, refresh, {
-            description = ns.L["Order tanks first, healers second, and damage dealers last."],
-        })
-        card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role (Tank > Healer > DPS)"], sortByRoleCheckbox))
 
         local limitGroupsCheckbox = gui:CreateFormCheckbox(card.frame, nil, "limitGroupsByRaidSize", layout, function()
             refresh(true)
@@ -925,12 +1067,12 @@ local function RenderLayoutSection(sectionHost, ctx)
         local selfFirstCheckbox = gui:CreateFormCheckbox(card.frame, nil, "partySelfFirst", groupFrames.gfdb, refresh, {
             description = ns.L["Pin your own frame to the first slot regardless of the sort order."],
         })
-        local sortByRoleCheckbox = gui:CreateFormCheckbox(card.frame, nil, "sortByRole", layout, refresh, {
-            description = ns.L["Order tanks first, healers second, and damage dealers last."],
+        local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
+            description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
         card.AddRow(
             optionsAPI.BuildSettingRow(card.frame, ns.L["Always Show Self First"], selfFirstCheckbox),
-            optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role (Tank > Healer > DPS)"], sortByRoleCheckbox)
+            optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown)
         )
 
         local hideDPSCheckbox = gui:CreateFormCheckbox(card.frame, nil, "hideDPS", layout, refresh, {
@@ -952,6 +1094,7 @@ local function RenderLayoutSection(sectionHost, ctx)
     end
 
     builder.CloseCard(card)
+    RenderMemberOrder(sectionHost, ctx, builder, layout, groupFrames.contextMode == "raid", refresh)
     return builder.Height()
 end
 
@@ -1206,6 +1349,71 @@ local function RenderPartyTargetsSection(sectionHost, ctx)
     return builder.Height()
 end
 
+local function RenderFriendlyBossesSection(sectionHost, ctx)
+    local gui = GetGUI()
+    local optionsAPI = GetOptionsAPI()
+    local groupFrames = ResolveGroupFramesDB(GetRenderContextMode(ctx))
+    if not gui or not optionsAPI or not groupFrames then return end
+    local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("general", groupFrames.contextMode))
+    if not builder then return end
+
+    local cfg = EnsureSubTable(groupFrames.gfdb, "friendlyBosses")
+    local position = EnsureSubTable(cfg, "position")
+    builder.Header(ns.L["Friendly Boss NPCs"])
+    builder.Description(ns.L["Show living encounter NPCs you can help. Each boss slot keeps its position when other slots are empty or hostile. Party and raid share these settings."])
+    local card = builder.Card()
+    local preview
+    local function Refresh()
+        local bosses = ns.QUI_GroupFrameFriendlyBosses
+        if bosses and ns.QUI_GroupFrames.initialized then bosses:Configure() end
+        if preview:GetValue() then
+            ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(preview, cfg)
+        end
+    end
+    local function Slider(label, key, min, max, db)
+        local control = gui:CreateFormSlider(card.frame, nil, min, max, 1, key, db or cfg, Refresh, { deferOnDrag = true })
+        return optionsAPI.BuildSettingRow(card.frame, label, control)
+    end
+
+    local enabled = gui:CreateFormToggle(card.frame, nil, "enabled", cfg, Refresh, {
+        description = ns.L["Target and click-cast on friendly bosses while QUI Group Frames is enabled."],
+    })
+    preview = gui:CreateFormToggle(card.frame, nil, nil, nil, function(show)
+        ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(preview, show and cfg or nil)
+    end, {
+        description = ns.L["Show sample NPCs at their screen positions until you leave this tab or enter combat."],
+    })
+    preview:HookScript("OnHide", function(self)
+        if self:GetValue() then ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(self, nil) end
+    end)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Friendly Boss NPCs"], enabled),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Preview on Screen"], preview)
+    )
+    card.AddRow(Slider(ns.L["Width"], "width", 90, 300), Slider(ns.L["Height"], "height", 18, 80))
+    local color = gui:CreateFormColorPicker(card.frame, nil, "healthBarColor", cfg, Refresh)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Health Bar Color"], color),
+        Slider(ns.L["Font Size"], "fontSize", 8, 18)
+    )
+    local direction = gui:CreateFormDropdown(card.frame, nil, {
+        { value = "DOWN", text = ns.L["Down"] },
+        { value = "UP", text = ns.L["Up"] },
+        { value = "RIGHT", text = ns.L["Right"] },
+        { value = "LEFT", text = ns.L["Left"] },
+    }, "growDirection", cfg, Refresh)
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Grow Direction"], direction),
+        Slider(ns.L["Spacing"], "spacing", 0, 20)
+    )
+    card.AddRow(
+        Slider(ns.L["X Offset"], "offsetX", -2000, 2000, position),
+        Slider(ns.L["Y Offset"], "offsetY", -1200, 1200, position)
+    )
+    builder.CloseCard(card)
+    return builder.Height()
+end
+
 local function RenderSpotlightSection(sectionHost, ctx)
     local gui = GetGUI()
     local optionsAPI = GetOptionsAPI()
@@ -1223,9 +1431,7 @@ local function RenderSpotlightSection(sectionHost, ctx)
         return nil
     end
 
-    if not spotlight.filterMode then
-        spotlight.filterMode = "ROLE"
-    end
+    EnsureSpotlightSettings(spotlight)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("layout"))
     if not builder then
@@ -1243,10 +1449,6 @@ local function RenderSpotlightSection(sectionHost, ctx)
     end
 
     local function onSpotlightChange(structural)
-        if spotlight.enabled and not spotlight.filterTank and not spotlight.filterHealer then
-            spotlight.filterTank = true
-        end
-
         local layoutMode = ns.QUI_LayoutMode
         if layoutMode and layoutMode.SetElementEnabled then
             layoutMode:SetElementEnabled("spotlightFrames", spotlight.enabled == true)
@@ -1254,15 +1456,23 @@ local function RenderSpotlightSection(sectionHost, ctx)
 
         RefreshSpotlight()
         if UpdateSpotlightRows then UpdateSpotlightRows() end
-        if structural then
+        if structural == true then
             NotifyProvider("spotlightFrames", true)
             RequestTabRepaint(ctx)
         end
     end
 
+    local function onFilterChange(structural)
+        if spotlight.enabled and not spotlight.filterTank and not spotlight.filterHealer then
+            spotlight.filterTank = true
+        end
+
+        onSpotlightChange(structural)
+    end
+
     local enableCard = builder.Card()
     local enableCheckbox = gui:CreateFormCheckbox(enableCard.frame, nil, "enabled", spotlight, function()
-        onSpotlightChange()
+        onFilterChange()
     end, {
         description = ns.L["Enable a separate Spotlight group for pinned raid members."],
     })
@@ -1273,17 +1483,17 @@ local function RenderSpotlightSection(sectionHost, ctx)
     builder.Header(ns.L["Filter"])
     local filterCard = builder.Card()
     local filterModeDropdown = gui:CreateFormDropdown(filterCard.frame, nil, SPOTLIGHT_FILTER_OPTIONS, "filterMode", spotlight, function()
-        onSpotlightChange(true)
+        onFilterChange(true)
     end, {
         description = ns.L["Pin members by role or by a manual character-name list."],
     })
     filterCard.AddRow(track(optionsAPI.BuildSettingRow(filterCard.frame, ns.L["Filter By"], filterModeDropdown)))
 
     if spotlight.filterMode == "ROLE" then
-        local tankCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterTank", spotlight, onSpotlightChange, {
+        local tankCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterTank", spotlight, onFilterChange, {
             description = ns.L["Include tanks in the Spotlight group."],
         })
-        local healerCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterHealer", spotlight, onSpotlightChange, {
+        local healerCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterHealer", spotlight, onFilterChange, {
             description = ns.L["Include healers in the Spotlight group."],
         })
         filterCard.AddRow(
@@ -1319,10 +1529,6 @@ local function RenderSpotlightSection(sectionHost, ctx)
 
     builder.Header(ns.L["Layout"])
     local layoutCard = builder.Card()
-    if not spotlight.orientation then
-        local growDirection = spotlight.growDirection or "DOWN"
-        spotlight.orientation = (growDirection == "LEFT" or growDirection == "RIGHT") and "HORIZONTAL" or "VERTICAL"
-    end
     local orientationDropdown = gui:CreateFormDropdown(layoutCard.frame, nil, LAYOUT_OPTIONS, "orientation", spotlight, function()
         spotlight.growDirection = spotlight.orientation == "HORIZONTAL" and "RIGHT" or "DOWN"
         onSpotlightChange()
@@ -1494,6 +1700,45 @@ local function RenderHealthSection(sectionHost, ctx)
     })
     barCard.AddRow(optionsAPI.BuildSettingRow(barCard.frame, ns.L["Fill Direction"], fillDirectionDropdown))
     builder.CloseCard(barCard)
+
+    builder.Spacer(6)
+    builder.Header(ns.L["Health Fading"])
+    builder.Description(ns.L["Fade healthy group frames. Injured units return to normal opacity. Range, death and offline fades take priority."])
+    local fadeCard = builder.Card()
+    local thresholdRow, healthyRow, dispelRow
+    local function UpdateFadeRows()
+        local alpha = health.fadeHealthy and 1 or 0.4
+        thresholdRow:SetAlpha(alpha)
+        healthyRow:SetAlpha(alpha)
+        dispelRow:SetAlpha(alpha)
+    end
+    local fadeToggle = gui:CreateFormCheckbox(fadeCard.frame, nil, "fadeHealthy", health, function()
+        UpdateFadeRows()
+        refresh()
+    end, {
+        description = ns.L["Dim the entire frame at or above the health threshold."],
+    })
+    local revealToggle = gui:CreateFormCheckbox(fadeCard.frame, nil, "revealDispellable", health, refresh, {
+        description = ns.L["Restore normal opacity when you can dispel a debuff. When aura information is restricted, the health fill lights up in the dispel color instead."],
+    })
+    local threshold = gui:CreateFormSlider(fadeCard.frame, nil, 1, 100, 1, "fadeThreshold", health, refresh, {
+        deferOnDrag = true,
+    }, {
+        description = ns.L["Set to 100 to fade only units at full health."],
+    })
+    local healthyAlpha = gui:CreateFormSlider(fadeCard.frame, nil, 0.1, 1, 0.05, "healthyAlpha", health, refresh, {
+        precision = 2,
+        deferOnDrag = true,
+    }, {
+        description = ns.L["Opacity of a healthy unit in range."],
+    })
+    dispelRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Reveal Dispellable Debuffs"], revealToggle)
+    fadeCard.AddRow(optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Fade Healthy Units"], fadeToggle), dispelRow)
+    thresholdRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Health Threshold (%)"], threshold)
+    healthyRow = optionsAPI.BuildSettingRow(fadeCard.frame, ns.L["Healthy Opacity"], healthyAlpha)
+    fadeCard.AddRow(thresholdRow, healthyRow)
+    UpdateFadeRows()
+    builder.CloseCard(fadeCard)
 
     builder.Spacer(6)
     builder.Header(ns.L["Health Text"])
@@ -2076,7 +2321,11 @@ local function RenderLevelSection(sectionHost, ctx)
     return builder.Height()
 end
 
-local function EnsureDispelColors(dispel)
+local function EnsureDispelSettings(healer)
+    local dispel = EnsureSubTable(healer, "dispelOverlay")
+    if type(dispel.maxIcons) ~= "number" then dispel.maxIcons = 1 end
+    if type(dispel.iconSpacing) ~= "number" then dispel.iconSpacing = 2 end
+    if type(dispel.iconGrowDirection) ~= "string" then dispel.iconGrowDirection = "LEFT" end
     if type(dispel.colors) ~= "table" then
         dispel.colors = {
             Magic = { 0.2, 0.6, 1.0, 1 },
@@ -2094,7 +2343,10 @@ local function EnsureDispelColors(dispel)
     if type(dispel.gradientEndOpacity) ~= "number" then
         dispel.gradientEndOpacity = 0
     end
+    return dispel
 end
+
+local BuildCleanseGlow
 
 local function RenderDispelOverlaySection(sectionHost, ctx)
     local gui = GetGUI()
@@ -2108,11 +2360,7 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     if not healer then
         return nil
     end
-    local dispel = EnsureSubTable(healer, "dispelOverlay")
-    if not dispel then
-        return nil
-    end
-    EnsureDispelColors(dispel)
+    local dispel = EnsureDispelSettings(healer)
 
     local builder = CreateSectionBuilder(sectionHost, ctx, CreateSearchContext("appearance"))
     if not builder then
@@ -2128,6 +2376,7 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
 
     local dispelCard = builder.Card()
     local borderRows, iconRows, gradientRows = {}, {}, {}
+    local iconGrowRow, iconSpacingRow
     local scopeRow
     local function UpdateDispelRows()
         local borderAlpha = dispel.enabled ~= false and 1.0 or 0.4
@@ -2138,6 +2387,9 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
         for _, row in ipairs(iconRows) do
             row:SetAlpha(iconAlpha)
         end
+        local stripAlpha = dispel.maxIcons > 1 and iconAlpha or 0.4
+        if iconGrowRow then iconGrowRow:SetAlpha(stripAlpha) end
+        if iconSpacingRow then iconSpacingRow:SetAlpha(stripAlpha) end
         if scopeRow then
             scopeRow:SetAlpha((dispel.enabled ~= false or dispel.showIcon == true) and 1.0 or 0.4)
         end
@@ -2223,7 +2475,25 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     })
     local iconYRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Icon Y Offset"], iconYSlider)
     iconRows[#iconRows + 1] = iconYRow
-    dispelCard.AddRow(iconYRow)
+    local maxIconsSlider = gui:CreateFormSlider(dispelCard.frame, nil, 1, 5, 1, "maxIcons", dispel, function()
+        refresh()
+        UpdateDispelRows()
+    end, { deferOnDrag = true }, {
+        description = ns.L["One icon follows the border's selection. More icons use fixed positions that stay empty when no matching debuff is active. With two, Magic has its own position and all other types share one. With three, Curse shares with Disease and Poison shares with Bleed. With four, only Curse and Disease share. Five gives each type its own position."],
+    })
+    local maxIconsRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Max Dispel Icons"], maxIconsSlider)
+    iconRows[#iconRows + 1] = maxIconsRow
+    dispelCard.AddRow(iconYRow, maxIconsRow)
+
+    local iconGrow = gui:CreateFormDropdown(dispelCard.frame, nil, AURA_GROW_OPTIONS, "iconGrowDirection", dispel, refresh, {
+        description = ns.L["Choose the direction of the dispel icons or center the full row on the anchor."],
+    })
+    iconGrowRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Grow Direction"], iconGrow)
+    local iconSpacing = gui:CreateFormSlider(dispelCard.frame, nil, 0, 16, 1, "iconSpacing", dispel, refresh, { deferOnDrag = true }, {
+        description = ns.L["Pixel gap between adjacent dispel icons."],
+    })
+    iconSpacingRow = optionsAPI.BuildSettingRow(dispelCard.frame, ns.L["Icon Spacing"], iconSpacing)
+    dispelCard.AddRow(iconGrowRow, iconSpacingRow)
 
     local gradientStartSlider = gui:CreateFormSlider(dispelCard.frame, nil, 0, 1, 0.05, "gradientStartOpacity", dispel, refresh, { deferOnDrag = true }, {
         description = ns.L["Opacity of the awareness gradient at the health bar's fill origin (bottom or left). Mine + Others as Gradient only."],
@@ -2271,6 +2541,10 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     UpdateDispelRows()
     builder.CloseCard(dispelCard)
 
+    return BuildCleanseGlow(healer, dispel, gui, builder, optionsAPI, refresh)
+end
+
+BuildCleanseGlow = function(healer, dispel, gui, builder, optionsAPI, refresh)
     local glow = EnsureSubTable(healer, "cleanseGlow")
     if glow then
         if type(glow.color) ~= "table" then glow.color = { 0.1, 1.0, 0.1, 1 } end
@@ -2291,6 +2565,8 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
                 glow.colors[key] = { source[1], source[2], source[3], 1 }
             end
         end
+        if not builder then return end
+
         builder.Header(ns.L["Cleanse-Ready Glow"])
         local glowCard = builder.Card()
         local customRow, periodRow
@@ -2357,6 +2633,35 @@ local function RenderDispelOverlaySection(sectionHost, ctx)
     end
 
     return builder.Height()
+end
+
+PrepareCopyDefaults = function(key, settings, mode)
+    if type(settings) ~= "table" then return end
+    if key == "layout" then
+        EnsureOrientation(settings)
+    elseif key == "spotlight" and mode == "raid" then
+        EnsureSpotlightSettings(settings)
+    elseif key == "healer" then
+        EnsureSubTable(settings, "targetHighlight")
+        BuildCleanseGlow(settings, EnsureDispelSettings(settings))
+    elseif key == "auras" and AuraModel and AuraModel.EnsureSeeded then
+        -- Seed with a table present so the model also runs its one-time
+        -- bucket and ID migrations on the first pass.
+        EnsureSubTable(settings, "elements")
+        AuraModel.EnsureSeeded(settings, mode)
+        EnsureSubTable(settings.elements, "*")
+        if AurasEditor and AurasEditor.PrepareTrackedDisplay then
+            for _, bucket in pairs(settings.elements) do
+                if type(bucket) == "table" then
+                    for _, element in ipairs(bucket) do
+                        if type(element) == "table" and element.mode == "tracked" then
+                            AurasEditor.PrepareTrackedDisplay(element, true)
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function RenderHealerSection(sectionHost, ctx)
@@ -2608,7 +2913,7 @@ local function RenderIndicatorsSection(sectionHost, ctx)
     UpdateRoleRows()
     builder.CloseCard(roleCard)
 
-    local function AddIndicatorCard(title, showKey, sizeKey, anchorKey, offXKey, offYKey)
+    local function AddIndicatorCard(title, showKey, sizeKey, anchorKey, offXKey, offYKey, description)
         builder.Spacer(6)
         builder.Header(title)
 
@@ -2625,7 +2930,7 @@ local function RenderIndicatorsSection(sectionHost, ctx)
             refresh()
             UpdateRows()
         end, {
-            description = string.format(ns.L["Show the %1$s indicator on this unit frame."], title),
+            description = description or string.format(ns.L["Show the %1$s indicator on this unit frame."], title),
         })
         local sizeSlider = gui:CreateFormSlider(card.frame, nil, 6, 32, 1, sizeKey, indicators, refresh, { deferOnDrag = true }, {
             description = string.format(ns.L["Pixel size of the %1$s indicator."], title),
@@ -2666,6 +2971,15 @@ local function RenderIndicatorsSection(sectionHost, ctx)
     AddIndicatorCard(ns.L["Leader Icon"], "showLeaderIcon", "leaderSize", "leaderAnchor", "leaderOffsetX", "leaderOffsetY")
     AddIndicatorCard(ns.L["Raid Target Marker"], "showTargetMarker", "targetMarkerSize", "targetMarkerAnchor", "targetMarkerOffsetX", "targetMarkerOffsetY")
     AddIndicatorCard(ns.L["Phase Icon"], "showPhaseIcon", "phaseSize", "phaseAnchor", "phaseOffsetX", "phaseOffsetY")
+    AddIndicatorCard(ns.L["AFK"], "showAFK", "afkSize", "afkAnchor", "afkOffsetX", "afkOffsetY")
+    AddIndicatorCard(ns.L["Main Tank"], "showMainTank", "mainTankSize", "mainTankAnchor", "mainTankOffsetX", "mainTankOffsetY",
+        ns.L["Show the raid leader's main tank assignment independently of the tank role."])
+    AddIndicatorCard(ns.L["Main Assist"], "showMainAssist", "mainAssistSize", "mainAssistAnchor", "mainAssistOffsetX", "mainAssistOffsetY")
+    AddIndicatorCard(ns.L["In Combat"], "showCombat", "combatSize", "combatAnchor", "combatOffsetX", "combatOffsetY")
+    AddIndicatorCard(ns.L["PvP Objective Carrier"], "showPvPObjective", "pvpObjectiveSize", "pvpObjectiveAnchor", "pvpObjectiveOffsetX", "pvpObjectiveOffsetY",
+        ns.L["Show the flag, cart or orb carried by this member when the client reports it."])
+    AddIndicatorCard(ns.L["Incoming Ping"], "showPing", "pingSize", "pingAnchor", "pingOffsetX", "pingOffsetY",
+        ns.L["Mirror pings on the targeted member when the built-in compact frames expose them. Requires Show Pings on Raid Frames."])
 
     return builder.Height()
 end
@@ -2909,6 +3223,7 @@ local function RenderAurasSection(sectionHost, ctx)
     })
     card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Debuff Border by Type"], debuffBorderCheckbox))
 
+    local beginBucketEdit = History.BucketEditor(groupFrames.contextMode, selectedBucket)
     if isSpecBucket then
         local overrideToggle = gui:CreateFormCheckbox(card.frame, nil, nil, nil, function(val)
             if val then
@@ -2925,6 +3240,7 @@ local function RenderAurasSection(sectionHost, ctx)
         end, {
             description = ns.L["On: this spec uses its own strips/tracked auras (seeded from All Specs). Off: it inherits the All Specs bucket."],
         })
+        overrideToggle._quiBeginFormEdit = beginBucketEdit
         if overrideToggle.SetValue then
             overrideToggle:SetValue(overrideOn, true)
         end
@@ -2945,6 +3261,7 @@ local function RenderAurasSection(sectionHost, ctx)
     local editorHeight
 
     RenderEmbeddedEditorSection(sectionHost, builder, function(editorHost)
+        editorHost._quiBeginFormEdit = beginBucketEdit
         return AurasEditor.RenderAuras(editorHost, auras, selectedBucket, function()
             refreshAuras()
         end, {
@@ -2952,6 +3269,7 @@ local function RenderAurasSection(sectionHost, ctx)
             capabilities = {
                 elementTypes        = { filterStrip = true, tracked = true, missingRaidBuff = true },
                 trackedDisplayTypes = { icon = true, square = true, bar = true, healthTint = true, border = true },
+                showWhenMissing     = true,
                 cancelEligible      = false,
                 maxStripElements    = 4,
                 allowSpecOverride   = true,
@@ -3045,6 +3363,7 @@ end
 local GENERAL_TAB_FEATURE = CreateMultiSectionTabFeature("groupFramesGeneralTab", {
     { id = "enable", minHeight = 42, render = RenderGeneralEnableSection },
     { id = "rangepet", minHeight = 140, render = RenderRangePetSection },
+    { id = "friendlyBosses", minHeight = 200, render = RenderFriendlyBossesSection },
     { id = "healer", minHeight = 140, render = RenderHealerSection },
     { id = "copySettings", minHeight = 164, render = RenderGeneralCopySettingsSection },
 })
@@ -3053,6 +3372,7 @@ local GENERAL_PARTY_TAB_FEATURE = CreateMultiSectionTabFeature("groupFramesGener
     { id = "enable", minHeight = 42, render = RenderGeneralEnableSection },
     { id = "rangepet", minHeight = 140, render = RenderRangePetSection },
     { id = "partyTargets", minHeight = 200, render = RenderPartyTargetsSection },
+    { id = "friendlyBosses", minHeight = 200, render = RenderFriendlyBossesSection },
     { id = "healer", minHeight = 140, render = RenderHealerSection },
     { id = "copySettings", minHeight = 164, render = RenderGeneralCopySettingsSection },
 })
@@ -3124,6 +3444,7 @@ local function RenderFeatureTab(feature, host, contextMode)
         width = 760
     end
 
+    History.Bind(host, groupFrames.contextMode)
     return Renderer:RenderFeature(feature, host, {
         surface = "groupFrameTab",
         width = width,

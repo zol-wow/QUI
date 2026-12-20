@@ -99,14 +99,22 @@ function Driver._ChipEnabledInConfig(vdb, chipKey)
     elseif chipKey == "dispel" then
         local d = healer.dispelOverlay
         local glow = healer.cleanseGlow
+        local health = vdb.health
         return ((d ~= nil) and (d.enabled ~= false or d.showIcon == true))
             or ((glow ~= nil) and (glow.enabled == true))
+            or (health ~= nil and health.fadeHealthy == true and health.revealDispellable ~= false)
     elseif chipKey == "auras" then
         local a = vdb.auras
         return (a ~= nil) and (a.enabled ~= false)
     elseif chipKey == "indicators" then
         for _, k in ipairs(INDICATOR_TOGGLE_KEYS) do
             if ind[k] then return true end
+        end
+        local chrome = ns.QUI_GroupFrameChrome
+        if chrome and chrome.STATUS_ICONS then
+            for _, spec in ipairs(chrome.STATUS_ICONS) do
+                if ind[spec.show] then return true end
+            end
         end
         return false
     elseif chipKey == "targetedSpells" then
@@ -252,8 +260,6 @@ function Driver._BuildRoster(contextMode, count)
     return out
 end
 
-local ROLE_ORDER = { TANK = 1, HEALER = 2, DAMAGER = 3 }
-
 function Driver._PrepareRoster(contextMode, count, layout, gfdb)
     layout = layout or {}
     gfdb = gfdb or {}
@@ -274,34 +280,7 @@ function Driver._PrepareRoster(contextMode, count, layout, gfdb)
         if keep then out[#out + 1] = member end
     end
 
-    local groupBy = contextMode == "raid" and (layout.groupBy or "GROUP") or "NONE"
-    local byName = layout.sortMethod == "NAME"
-    local byRole = layout.sortByRole == true or groupBy == "ROLE"
-    table.sort(out, function(a, b)
-        if groupBy == "GROUP" and a.group ~= b.group then return a.group < b.group end
-        if groupBy == "CLASS" and a.class ~= b.class then return a.class < b.class end
-        if byRole and a.role ~= b.role then
-            return (ROLE_ORDER[a.role] or 9) < (ROLE_ORDER[b.role] or 9)
-        end
-        if byName and a.name ~= b.name then return a.name < b.name end
-        return a.sourceIndex < b.sourceIndex
-    end)
-
-    local selfFirst
-    if contextMode == "raid" then
-        selfFirst = gfdb.raidSelfFirst
-    else
-        selfFirst = gfdb.partySelfFirst
-    end
-    if selfFirst then
-        for i = 2, #out do
-            if out[i].isSelf then
-                local member = table.remove(out, i)
-                table.insert(out, 1, member)
-                break
-            end
-        end
-    end
+    ns.QUI_GroupFrameOrder.SortPreview(out, layout, contextMode == "raid", gfdb, hiddenSet ~= nil)
     return out
 end
 
@@ -318,6 +297,52 @@ local state = {
     clock      = 0,
 }
 Driver._state = state
+
+-- Use the actual screen offsets without moving a live button or changing the
+-- preview roster. Only the toggle that opened this sample can dismiss it.
+function Driver.SetFriendlyBossPreview(toggle, cfg)
+    local sample = state.bossSample
+    if not cfg or InCombatLockdown() then
+        if sample and sample.owner == toggle then
+            sample:Hide()
+            sample:UnregisterEvent("PLAYER_REGEN_DISABLED")
+            sample.owner = nil
+        end
+        toggle:SetValue(false, true)
+        return
+    end
+
+    local chrome = ns.QUI_GroupFrameChrome
+    if not sample then
+        sample = CreateFrame("Frame", nil, UIParent)
+        -- Keep samples visible above the settings window without taking clicks.
+        sample:SetFrameStrata("TOOLTIP")
+        sample:EnableMouse(false)
+        sample:SetClampedToScreen(true)
+        sample:SetScript("OnEvent", function(self)
+            Driver.SetFriendlyBossPreview(self.owner, nil)
+        end)
+        sample.slots = {}
+        for i = 1, chrome.FRIENDLY_BOSS_COUNT do
+            local slot = CreateFrame("Frame", nil, sample, "BackdropTemplate")
+            slot:EnableMouse(false)
+            chrome.CreateFriendlyBossBar(slot)
+            sample.slots[i] = slot
+        end
+        state.bossSample = sample
+    end
+    if sample.owner and sample.owner ~= toggle then sample.owner:SetValue(false, true) end
+    sample.owner = toggle
+    sample:RegisterEvent("PLAYER_REGEN_DISABLED")
+    chrome.LayoutFriendlyBosses(sample, sample.slots, cfg)
+    for i, slot in ipairs(sample.slots) do
+        local pct = 100 - i * 12
+        slot.healthBar.nameText:SetText(ns.L["Friendly NPC"] .. " " .. i)
+        slot.healthBar:SetValue(pct)
+        slot.healthBar.healthText:SetFormattedText("%.0f%%", pct)
+    end
+    sample:Show()
+end
 
 local function EnsureRoot()
     if state.root and state.root:GetParent() == state.host then return state.root end
@@ -676,7 +701,12 @@ local function ApplyDispelOverlay(f, healer, dispelType)
     end
 
     if cfg.showIcon == true then
-        C.ShowDispelTypeIcon(f, dispelType)
+        local slots = C.GetDispelIconSlots(cfg)
+        if slots then
+            C.ShowDispelIconSamples(f, cfg, slots)
+        else
+            C.ShowDispelTypeIcon(f, dispelType)
+        end
     else
         C.HideDispelTypeIcons(f)
     end
@@ -775,9 +805,14 @@ local function ApplyTargetedSpells(f, targeted, sampleCount, allowed)
     end
 end
 
-local function ApplyRangeFade(f, range, outOfRange)
-    if range and range.enabled and outOfRange then
+local function ApplyPreviewFade(f, health, range, outOfRange, dispelType)
+    f._fadeHealth = nil
+    if range and range.enabled ~= false and outOfRange then
         f:SetAlpha(tonumber(range.outOfRangeAlpha) or 0.4)
+    elseif health.fadeHealthy == true then
+        f._fadeHealth = health
+        f._sampleDispellable = dispelType ~= nil and dispelType ~= "Bleed"
+        f:SetAlpha(GetChrome().PreviewHealthAlpha(health, f._healthPct or 100, f._sampleDispellable))
     else
         f:SetAlpha(1)
     end
@@ -899,6 +934,9 @@ local function ApplyFrameSettings(f, member, vdb, gfdb, contextMode)
     ApplyPortraitTint(f)
     ApplyRoleIcon(f, member, vdb.indicators or {}, F.indicators ~= false)
     ApplyIndicators(f, vdb.indicators or {}, F.indicators ~= false, member._sampleIndicators)
+    if F.indicators ~= false and member._sampleStatus and vdb.indicators then
+        Chrome.PreviewStatusIcons(f, vdb.indicators, member._sampleStatus)
+    end
     ApplyThreat(f, vdb.indicators or {}, member._sampleThreat == true and F.threat ~= false)
     ApplyTargetHighlight(f, vdb.healer,
         member._sampleTarget == true and F.targetHighlight ~= false)
@@ -914,7 +952,7 @@ local function ApplyFrameSettings(f, member, vdb, gfdb, contextMode)
         F.targetedSpells ~= false)
     ApplyPets(f, vdb.pets, member._samplePet == true and F.pets ~= false)
     ApplyPartyTarget(f, member, vdb.targetFrames, general, contextMode)
-    ApplyRangeFade(f, vdb.range, member._sampleOOR == true and F.range ~= false)
+    ApplyPreviewFade(f, health, vdb.range, member._sampleOOR == true and F.range ~= false, sampleDispel)
 end
 Driver._ApplyFrameSettings = ApplyFrameSettings
 
@@ -988,12 +1026,14 @@ local function RenderFrameAuras(f, member, auras, now)
     local Render  = ns.QUI_GroupFrameAuraRender
     local Model   = ns.QUI_GroupFramesAuraModel
     local Preview = ns.AuraPreview
+    local Missing = ns.QUI_GFMissingAuras
     local GFA     = ns.QUI_GroupFrameAuras
     if not Render or not Model or not Model.ActiveElementsForSpec then return end
     if auras and Model.EnsureSeeded then Model.EnsureSeeded(auras, state.contextMode) end
     local auraHost = f._auraHost or f
 
     if not auras or auras.enabled == false then
+        if Missing then Missing.Clear(f) end
         if Render.ReleaseAll then Render:ReleaseAll(f) end
         if Preview then Preview.Hide(auraHost) end
         f._previewAuraWork = nil
@@ -1004,6 +1044,9 @@ local function RenderFrameAuras(f, member, auras, now)
     local bucketKey = state.previewBucket and state.previewBucket[state.contextMode]
     if bucketKey == nil then bucketKey = GetPreviewSpecID() end
     local elements = Model.ActiveElementsForSpec(auras, bucketKey)
+    if Missing then
+        elements = Missing.Preview(f, elements, member and member.role, member and member.isSelf, f._bottomPad)
+    end
     local gfdb = Driver._GetGFDB()
     local vdb = Driver._GetContextDB(gfdb, state.contextMode)
     local profileOverrides = GFA and GFA.ProfileOverrides
@@ -1109,6 +1152,7 @@ local function AssignSampleFlags(roster, count, vdb, layout)
     if count >= 4 then roster[4]._sampleTargetedSpells = 2 end
     for i = 1, math.min(count, #INDICATOR_DEMO) do
         roster[i]._sampleIndicators = INDICATOR_DEMO[i]
+        roster[i]._sampleStatus = i
     end
 end
 Driver._AssignSampleFlags = AssignSampleFlags
@@ -1165,6 +1209,9 @@ function Driver._EnsureTicker()
                 Render:SyncHealthBarTint(f, pct, true)
             end
             if f._UpdateHealthText then f._UpdateHealthText(pct) end
+            if f._fadeHealth then
+                f:SetAlpha(GetChrome().PreviewHealthAlpha(f._fadeHealth, pct, f._sampleDispellable))
+            end
         end
         self._auraAccum = self._auraAccum + elapsed
         if self._auraAccum >= 0.1 then
@@ -1373,6 +1420,16 @@ function Driver.Refresh(contextMode)
         roster[1]._sampleDispel = options.scenario == 3 and "Magic" or nil
         roster[1]._sampleOOR = options.scenario == 4
         roster[1]._sampleTargetedSpells = options.scenario == 5 and 2 or nil
+    end
+    if vdb.health and vdb.health.fadeHealthy then
+        -- Let both the normal and dispel samples cross the threshold.
+        for _, member in ipairs(roster) do
+            if options and options.single then
+                member.healthPct = GetChrome().HealthFadeValues(vdb.health)
+            elseif member._sampleDispel then
+                member.healthPct = 100
+            end
+        end
     end
     local w, h = GetMockDimensions(vdb, state.contextMode, dimensionCount)
     local positions = Driver._ComputeGridPositions(state.contextMode, count, layout, w, h)

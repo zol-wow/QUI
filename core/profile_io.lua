@@ -670,6 +670,7 @@ local PROFILE_LAYOUT_PATHS = {
     "quiUnitFrames.focus.castbar.offsetY",
     "quiGroupFrames.position",
     "quiGroupFrames.raidPosition",
+    "quiGroupFrames.friendlyBosses.position",
     "quiGroupFrames.raid.spotlight.position",
     "combatText.xOffset",
     "combatText.yOffset",
@@ -1122,6 +1123,7 @@ local PROFILE_IMPORT_CATEGORIES = {
                 paths = {
                     "quiGroupFrames.enabled",
                     "quiGroupFrames.unifiedPosition",
+                    "quiGroupFrames.friendlyBosses",
                     "quiGroupFrames.partySelfFirst",
                     "quiGroupFrames.raidSelfFirst",
                 },

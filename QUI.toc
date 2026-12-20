@@ -174,6 +174,7 @@ core\aura_preview.lua
 # QUI_Options (settings preview) consume it.
 core\group_frame_chrome.lua
 core\group_frame_nicknames.lua
+core\group_frame_order.lua
 
 
 

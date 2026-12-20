@@ -221,12 +221,15 @@ local function ReleaseTestShell(frame)
     testShellPool[#testShellPool + 1] = frame
 end
 
-local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, px, texturePath, frameType)
+local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, px, texturePath, frameType, role, isSelf)
     local Model = ns.QUI_GroupFramesAuraModel
     if not Model or not Model.ActiveElementsForSpec then return end
     if Model.EnsureSeeded then Model.EnsureSeeded(auras, frameType) end
     local IconLayout = ns.QUI_GroupFrameIconLayout
     local elements = Model.ActiveElementsForSpec(auras, GetPreviewSpecID())
+    if ns.QUI_GFMissingAuras then
+        elements = ns.QUI_GFMissingAuras.Preview(frame, elements, role, isSelf, powerHeight)
+    end
     if not elements or #elements == 0 then return end
 
     for _, element in ipairs(elements) do
@@ -377,7 +380,14 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     else w, h = dims and dims.largeRaidWidth or 140, dims and dims.largeRaidHeight or 24
     end
 
+    local prev = PREVIEW_INDICATORS[((index - 1) % #PREVIEW_INDICATORS) + 1]
     local frame = AcquireTestShell(parent)
+    local dispel = vdb.healer and vdb.healer.dispelOverlay
+    local dispellable = prev.dispelOverlay and (not dispel or dispel.scope ~= "ALL_TYPED")
+    if prev.dispelOverlay and vdb.health and vdb.health.fadeHealthy and healthPct > 0 then
+        healthPct = 100
+    end
+    frame:SetAlpha(ns.QUI_GroupFrameChrome.PreviewHealthAlpha(vdb.health, healthPct, dispellable))
     RecycleStart(frame)
     frame:SetSize(w, h)
 
@@ -415,6 +425,7 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local texturePath = LSM:Fetch("statusbar", textureName) or "Interface\\TargetingFrame\\UI-StatusBar"
 
     local healthBar = RecycledBar(frame)
+    frame.healthBar = healthBar
     healthBar:SetPoint("TOPLEFT", frame, "TOPLEFT", borderSize, -borderSize)
     healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
     ns.Helpers.ApplyBarStyle(healthBar, texturePath)
@@ -611,7 +622,6 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
         end
     end
 
-    local prev = PREVIEW_INDICATORS[((index - 1) % #PREVIEW_INDICATORS) + 1]
     local baseLevel = frame:GetFrameLevel()
 
     if prev and indSettings then
@@ -668,6 +678,9 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
             IndPoint(pi, "phaseAnchor", "phaseOffsetX", "phaseOffsetY", "BOTTOMLEFT", 2, 2)
             pi:SetTexture("Interface\\TargetingFrame\\UI-PhasingIcon")
         end
+
+        ns.QUI_GroupFrameChrome.PreviewStatusIcons(frame, indSettings, index, RecycledTexture,
+            textFrame, borderSize + powerHeight + separatorHeight)
 
         if prev.threatBorder and indSettings.showThreatBorder ~= false then
             local threatOverlay = RecycledFrame(frame, "BackdropTemplate")
@@ -726,7 +739,12 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
                 local Chrome = ns.QUI_GroupFrameChrome
                 if dsp.showIcon == true and Chrome and Chrome.ApplyDispelIconLayout then
                     Chrome.ApplyDispelIconLayout(frame, dsp)
-                    Chrome.ShowDispelTypeIcon(frame, sampleType)
+                    local slots = Chrome.GetDispelIconSlots(dsp)
+                    if slots then
+                        Chrome.ShowDispelIconSamples(frame, dsp, slots)
+                    else
+                        Chrome.ShowDispelTypeIcon(frame, sampleType)
+                    end
                 end
             end
         end
@@ -735,7 +753,9 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local auraSettings = vdb.auras
     if prev and auraSettings and auraSettings.enabled ~= false then
         RenderAuraElementsPreview(frame, auraSettings, baseLevel + CHROME_LEVELS.AURA_HOST, powerHeight, px, texturePath,
-            isRaid and "raid" or "party")
+            isRaid and "raid" or "party", role, index == 1)
+    elseif ns.QUI_GFMissingAuras then
+        ns.QUI_GFMissingAuras.Clear(frame)
     end
 
     local absorbSettings = vdb.absorbs
@@ -916,23 +936,26 @@ function QUI_GFEM:EnableTestMode(previewType)
     else frameW, frameH = dims and dims.largeRaidWidth or 140, dims and dims.largeRaidHeight or 24
     end
 
+    local roster = {}
+    local roles = isRaid and FAKE_RAID_ROLES or FAKE_ROLES
+    for i = 1, count do
+        roster[i] = {
+            name = FAKE_NAMES[((i - 1) % #FAKE_NAMES) + 1],
+            class = FAKE_CLASSES[((i - 1) % #FAKE_CLASSES) + 1],
+            role = roles[((i - 1) % #roles) + 1],
+            sourceIndex = i, isSelf = i == 1, group = math.ceil(i / 5),
+        }
+    end
+    ns.QUI_GroupFrameOrder.SortPreview(roster, layout or {}, isRaid, db, false)
+
     for g = 1, numGroups do
         for i = 1, framesPerGroup do
             local index = (g - 1) * framesPerGroup + i
             if index > count then break end
 
-            local classIdx = ((index - 1) % #FAKE_CLASSES) + 1
-            local classToken = FAKE_CLASSES[classIdx]
-            local name = FAKE_NAMES[((index - 1) % #FAKE_NAMES) + 1]
-            local role
-            if count <= 5 then
-                role = FAKE_ROLES[((index - 1) % #FAKE_ROLES) + 1]
-            else
-                role = FAKE_RAID_ROLES[((index - 1) % #FAKE_RAID_ROLES) + 1]
-            end
-            local healthPct = GetFakeHealthPct(index)
-
-            local testFrame = CreateTestFrame(container, index, count, classToken, name, role, healthPct, previewType)
+            local member = roster[index]
+            local healthPct = GetFakeHealthPct(member.sourceIndex)
+            local testFrame = CreateTestFrame(container, index, count, member.class, member.name, member.role, healthPct, previewType)
             if testFrame then
                 local col = g - 1
                 local row = i - 1

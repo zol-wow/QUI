@@ -1181,9 +1181,13 @@ end
 local function GetProviderSyncContext(frame)
     local current = frame
     local depth = 0
+    local beginEdit
     while current and depth < 50 do
+        -- An editor can group all writes from one gesture without changing
+        -- the underlying database bindings used by search and pins.
+        beginEdit = beginEdit or current._quiBeginFormEdit
         if current._quiProviderSync then
-            return current._quiProviderSync
+            return current._quiProviderSync, beginEdit
         end
         if not current.GetParent then
             break
@@ -1191,10 +1195,13 @@ local function GetProviderSyncContext(frame)
         current = current:GetParent()
         depth = depth + 1
     end
+    return nil, beginEdit
 end
 
 local function ApplyWidgetSyncContext(widget, dbTable, dbKey)
     if not widget then return end
+    local context, beginEdit = GetProviderSyncContext(widget)
+    widget._quiBeginFormEdit = beginEdit
     if IsTransientOptionsBinding(dbTable) then
         widget._syncDBTable = nil
         widget._syncDBKey = nil
@@ -1203,7 +1210,7 @@ local function ApplyWidgetSyncContext(widget, dbTable, dbKey)
     widget._syncDBTable = dbTable
     widget._syncDBKey = dbKey
     if not widget._providerSyncContext then
-        widget._providerSyncContext = GetProviderSyncContext(widget)
+        widget._providerSyncContext = context
     end
 end
 
@@ -2640,6 +2647,7 @@ local function BuildPillToggle(parent, label, dbKey, dbTable, onChange, registry
         -- wizard) leaves the entry's prompt suppressed; one without
         -- (_quiModuleReloadPrompt, search results) lets the entry prompt by
         -- its own rules, as the sidebar pill does.
+        local finishEdit = not skipCallback and container._quiBeginFormEdit and container:_quiBeginFormEdit()
         local modules = moduleFeatureId and ns.QUI_Modules or nil
         local routed = false
         if modules and not skipCallback and type(modules.SetEnabled) == "function" then
@@ -2668,6 +2676,7 @@ local function BuildPillToggle(parent, label, dbKey, dbTable, onChange, registry
             BroadcastToSiblings(container, isOn)
         end
         if onChange and not skipCallback then onChange(dbVal) end
+        if finishEdit then finishEdit() end
         if not skipCallback then
             MaybeAutoNotifyProviderSync(container)
         end
@@ -2965,6 +2974,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local liveUpdate = options.live == true
     local initialValue = options.value
     local isSyncingVisual = false
+    local displayedText
 
     local validate = options.validator and ns.FormEditValidators and ns.FormEditValidators[options.validator]
     local function GetValue()
@@ -2980,6 +2990,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local function UpdateVisual(val)
         isSyncingVisual = true
         editBox:SetText(val or "")
+        if container._quiBeginFormEdit then displayedText = editBox:GetText() end
         isSyncingVisual = false
     end
 
@@ -2998,6 +3009,13 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
             end
         end
 
+        -- Blurring an untouched history control must not turn a missing
+        -- setting into an explicit empty string or overwrite a newer value.
+        if source == editBox and container._quiBeginFormEdit then
+            if nextVal == displayedText then return end
+            displayedText = nextVal
+        end
+        local finishEdit = not skipOnChange and container._quiBeginFormEdit and container:_quiBeginFormEdit()
         container.value = nextVal
         if dbTable and dbKey then
             dbTable[dbKey] = nextVal
@@ -3011,6 +3029,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         if onChange and not skipOnChange then
             onChange(nextVal)
         end
+        if finishEdit then finishEdit() end
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
@@ -3313,6 +3332,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         else
             val = math.floor(val / container.step + 0.5) * container.step
         end
+        local finishEdit = not skipOnChange and container._quiBeginFormEdit and container:_quiBeginFormEdit()
         container.value = val
         UpdateVisual(val)
         if dbTable and dbKey then dbTable[dbKey] = val end
@@ -3321,6 +3341,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         end
         BroadcastToSiblings(container, val)
         if not skipOnChange and onChange then onChange(val) end
+        if finishEdit then finishEdit() end
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
@@ -3367,6 +3388,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
     local DRAG_CHANGE_INTERVAL = 0.1
     local lastDragChangeAt = 0
     local pendingDragValue = nil
+    local finishDrag, dragValue
 
     local function FireDragChange(value)
         lastDragChangeAt = GetTime()
@@ -3398,6 +3420,8 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         editBox:SetText(FormatValue(value))
         UpdateTrackFill(value)
         if userInput then
+            local finishEdit = finishDrag or container._quiBeginFormEdit and container:_quiBeginFormEdit()
+            if isDragging then finishDrag, dragValue = finishEdit, value end
             if dbTable and dbKey then dbTable[dbKey] = value end
             MaybeUpdatePinnedWidgetValue(container, value)
             BroadcastToSiblings(container, value)
@@ -3410,22 +3434,36 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
                 return
             end
             if onChange then onChange(value) end
+            if finishEdit then finishEdit() end
             MaybeAutoNotifyProviderSync(container)
         end
     end)
 
-    slider:SetScript("OnMouseDown", function() isDragging = true end)
-    slider:SetScript("OnMouseUp", function()
-        if isDragging and deferOnDrag then
-            isDragging = false
+    local function FinishDrag()
+        if not isDragging then return end
+        local finishEdit, lastValue = finishDrag, dragValue
+        isDragging, finishDrag, dragValue = false, nil, nil
+        if finishEdit and dbTable and dbKey then
+            -- A different writer can supersede the drag before the release.
+            local current = dbTable[dbKey]
+            if ns.Helpers.IsSecretValue(current) or current ~= lastValue then
+                pendingDragValue = nil
+                return
+            end
+        end
+        if deferOnDrag then
             if onChange then onChange(slider:GetValue()) end
             MaybeAutoNotifyProviderSync(container)
-        end
-        isDragging = false
-        if pendingDragValue ~= nil then
+        elseif pendingDragValue ~= nil then
             FireDragChange(slider:GetValue())
         end
-    end)
+        if finishEdit then finishEdit() end
+    end
+
+    slider:SetScript("OnMouseDown", function() isDragging = true end)
+    slider:SetScript("OnMouseUp", FinishDrag)
+    -- Closing options can hide a cached slider before mouse-up arrives.
+    if container._quiBeginFormEdit then slider:HookScript("OnHide", FinishDrag) end
 
     editBox:SetScript("OnEnterPressed", function(self)
         local val = tonumber(self:GetText()) or container.min
@@ -3663,6 +3701,7 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
     end
 
     local function SetValue(val, skipOnChange)
+        local finishEdit = not skipOnChange and container._quiBeginFormEdit and container:_quiBeginFormEdit()
         container.selectedValue = val
         if dbTable and dbKey then dbTable[dbKey] = val end
         UpdateVisual(val)
@@ -3671,6 +3710,7 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
         end
         BroadcastToSiblings(container, val)
         if not skipOnChange and onChange then onChange(val) end
+        if finishEdit then finishEdit() end
         if not skipOnChange then
             MaybeAutoNotifyProviderSync(container)
         end
@@ -3994,6 +4034,19 @@ function GUI:ShowColorPicker(info)
 end
 -- END settings color picker chrome
 
+local pendingColorEdit, watchingColorPicker
+local function FinishPickerOnHide(finish)
+    pendingColorEdit = finish
+    if watchingColorPicker then return end
+    watchingColorPicker = true
+    ColorPickerFrame:HookScript("OnHide", function()
+        local commit = pendingColorEdit
+        pendingColorEdit = nil
+        -- Some clients call cancelFunc after hiding the picker.
+        if commit then C_Timer.After(0, commit) end
+    end)
+end
+
 function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, options, registryInfo)
     options = options or {}
     local noAlpha = options.noAlpha or false
@@ -4101,6 +4154,17 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
         local currentR, currentG, currentB, currentA = GetColor()
         local originalA = currentA
         local function OpenPicker()
+            -- A declined panel hide leaves the old callbacks installed.
+            -- Finish that preview before the new picker takes its snapshot.
+            local previous = pendingColorEdit
+            pendingColorEdit = nil
+            if previous then previous() end
+            local finishEdit = container._quiBeginFormEdit and container:_quiBeginFormEdit()
+            if finishEdit then
+                FinishPickerOnHide(function()
+                    if finishEdit then finishEdit() end
+                end)
+            end
             GUI:ShowColorPicker({
                 r = currentR, g = currentG, b = currentB, opacity = currentA,
                 hasOpacity = not noAlpha,
@@ -4110,6 +4174,7 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
                     SetColor(r, g, b, a)
                 end,
                 cancelFunc = function(prev)
+                    finishEdit = nil
                     SetColor(prev.r, prev.g, prev.b, noAlpha and 1 or originalA)
                 end,
             })

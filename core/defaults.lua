@@ -2938,6 +2938,14 @@ local defaults = {
 
             position = { offsetX = -400, offsetY = 0 },
             raidPosition = { offsetX = -400, offsetY = 0 },
+            friendlyBosses = {
+                enabled = false,
+                width = 180, height = 36,
+                growDirection = "DOWN", spacing = 2,
+                position = { offsetX = -280, offsetY = 180 },
+                healthBarColor = { 0.1, 0.65, 0.45, 1 },
+                fontSize = 12,
+            },
             raidPerSizePositions = false,
             raidSizeOffsets = {
                 small  = { offsetX = 0, offsetY = 0 },
@@ -2995,6 +3003,10 @@ local defaults = {
                     healthTextColor = { 1, 1, 1, 1 },
                     healthFillDirection = "HORIZONTAL",
                     hideHealthPercentSymbol = false,
+                    fadeHealthy = false,
+                    fadeThreshold = 90,
+                    healthyAlpha = 0.5,
+                    revealDispellable = true,
                 },
                 power = {
                     showPowerBar = true,
@@ -3055,6 +3067,12 @@ local defaults = {
                     showTargetMarker = true, targetMarkerSize = 14, targetMarkerAnchor = "TOPRIGHT", targetMarkerOffsetX = -2, targetMarkerOffsetY = -2,
                     showThreatBorder = true, threatBorderSize = 3, threatColor = { 1, 0, 0, 0.8 }, threatFillOpacity = 0.15,
                     showPhaseIcon = true, phaseSize = 16, phaseAnchor = "BOTTOMLEFT", phaseOffsetX = 2, phaseOffsetY = 2,
+                    showAFK = false, afkSize = 14, afkAnchor = "BOTTOM", afkOffsetX = 0, afkOffsetY = 2,
+                    showMainTank = false, mainTankSize = 12, mainTankAnchor = "TOPLEFT", mainTankOffsetX = 16, mainTankOffsetY = -2,
+                    showMainAssist = false, mainAssistSize = 12, mainAssistAnchor = "TOPLEFT", mainAssistOffsetX = 16, mainAssistOffsetY = -2,
+                    showCombat = false, combatSize = 14, combatAnchor = "BOTTOMRIGHT", combatOffsetX = -2, combatOffsetY = 2,
+                    showPvPObjective = false, pvpObjectiveSize = 16, pvpObjectiveAnchor = "TOPRIGHT", pvpObjectiveOffsetX = -18, pvpObjectiveOffsetY = -2,
+                    showPing = false, pingSize = 18, pingAnchor = "CENTER", pingOffsetX = -18, pingOffsetY = 0,
                 },
                 healer = {
                     dispelOverlay = {
@@ -3062,6 +3080,7 @@ local defaults = {
                         opacity = 0.8, fillOpacity = 0.18, borderSize = 3,
                         gradientStartOpacity = 1, gradientEndOpacity = 0,
                         showIcon = false, iconSize = 20, iconOpacity = 1,
+                        maxIcons = 1, iconSpacing = 2, iconGrowDirection = "LEFT",
                         iconAnchor = "TOPRIGHT", iconOffsetX = 0, iconOffsetY = 0,
                         colors = {
                             Magic   = { 0.2, 0.6, 1.0, 1 },
@@ -3152,6 +3171,10 @@ local defaults = {
                     healthTextColor = { 1, 1, 1, 1 },
                     healthFillDirection = "HORIZONTAL",
                     hideHealthPercentSymbol = false,
+                    fadeHealthy = false,
+                    fadeThreshold = 90,
+                    healthyAlpha = 0.5,
+                    revealDispellable = true,
                 },
                 power = {
                     showPowerBar = true,
@@ -3220,6 +3243,12 @@ local defaults = {
                     showTargetMarker = true, targetMarkerSize = 14, targetMarkerAnchor = "TOPRIGHT", targetMarkerOffsetX = -2, targetMarkerOffsetY = -2,
                     showThreatBorder = true, threatBorderSize = 3, threatColor = { 1, 0, 0, 0.8 }, threatFillOpacity = 0.15,
                     showPhaseIcon = true, phaseSize = 16, phaseAnchor = "BOTTOMLEFT", phaseOffsetX = 2, phaseOffsetY = 2,
+                    showAFK = false, afkSize = 14, afkAnchor = "BOTTOM", afkOffsetX = 0, afkOffsetY = 2,
+                    showMainTank = false, mainTankSize = 12, mainTankAnchor = "TOPLEFT", mainTankOffsetX = 16, mainTankOffsetY = -2,
+                    showMainAssist = false, mainAssistSize = 12, mainAssistAnchor = "TOPLEFT", mainAssistOffsetX = 16, mainAssistOffsetY = -2,
+                    showCombat = false, combatSize = 14, combatAnchor = "BOTTOMRIGHT", combatOffsetX = -2, combatOffsetY = 2,
+                    showPvPObjective = false, pvpObjectiveSize = 16, pvpObjectiveAnchor = "TOPRIGHT", pvpObjectiveOffsetX = -18, pvpObjectiveOffsetY = -2,
+                    showPing = false, pingSize = 18, pingAnchor = "CENTER", pingOffsetX = -18, pingOffsetY = 0,
                 },
                 healer = {
                     dispelOverlay = {
@@ -3227,6 +3256,7 @@ local defaults = {
                         opacity = 0.8, fillOpacity = 0.18, borderSize = 3,
                         gradientStartOpacity = 1, gradientEndOpacity = 0,
                         showIcon = false, iconSize = 20, iconOpacity = 1,
+                        maxIcons = 1, iconSpacing = 2, iconGrowDirection = "LEFT",
                         iconAnchor = "TOPRIGHT", iconOffsetX = 0, iconOffsetY = 0,
                         colors = {
                             Magic   = { 0.2, 0.6, 1.0, 1 },
