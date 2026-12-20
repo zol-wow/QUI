@@ -377,12 +377,12 @@ function Overrides:Refresh(force)
 end
 
 function Overrides:SetLayoutMode(active)
-    local anchors = self.tree and self.tree.frameAnchoring
+    local hadOverrides = self.tree ~= nil
     self.paused = active
     self:Refresh(true)
-    -- Layout Mode snapshots frame geometry immediately. A throttled anchor
-    -- refresh would leave the effective offsets on screen for that snapshot.
-    if active and anchors and _G.QUI_ApplyAllFrameAnchors and not InCombatLockdown() then
+    -- Layout Mode snapshots geometry immediately. Size changes affect
+    -- dependent anchors even when no offset was overridden.
+    if active and hadOverrides and _G.QUI_ApplyAllFrameAnchors and not InCombatLockdown() then
         _G.QUI_ApplyAllFrameAnchors(true)
     end
 end

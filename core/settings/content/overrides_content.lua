@@ -292,10 +292,15 @@ local function BuildOverrides(content)
         table.sort(options, function(a, b) return a.text < b.text end)
         return options
     end
+    -- A parked profile copy can replace the rules in the same profile.
+    -- Rule indices are meaningful only for the store that was evaluated.
+    local function HasResults()
+        return Overrides.profile == profile and Overrides.store == original
+    end
     local function UpdateValueLabel()
         local field = fields[form.path]
         if not field then return end
-        local sourceIndex = Overrides.winners and Overrides.winners[form.path]
+        local sourceIndex = HasResults() and Overrides.winners and Overrides.winners[form.path]
         local winner = sourceIndex and store.rules[sourceIndex]
         local source = winner and winner.name or ns.L["Base"]
         if Overrides:IsPinned(form.path) then source = ns.L["Pinned"] end
@@ -339,9 +344,10 @@ local function BuildOverrides(content)
     UpdateStatus = function()
         local choices = { Option(0, ns.L["New Override"]) }
         local active, winning = {}, {}
-        for _, i in pairs(Overrides.winners or {}) do winning[i] = true end
+        local current = HasResults()
+        for _, i in pairs(current and Overrides.winners or {}) do winning[i] = true end
         for i, rule in ipairs(store.rules) do
-            local matched = Overrides.matches and Overrides.matches[i]
+            local matched = current and Overrides.matches and Overrides.matches[i]
             local suffix = not rule.enabled and ns.L["Disabled"] or winning[i] and ns.L["Active"]
                 or matched and ns.L["Matched, no changes"] or ns.L["Inactive"]
             choices[#choices + 1] = Option(i, ("%d. %s  ·  %s"):format(i, rule.name, suffix))
@@ -350,8 +356,12 @@ local function BuildOverrides(content)
         rules:SetOptions(choices)
         local context = Overrides.activities[Overrides.activity] or ns.L["Unknown"]
         if Overrides.specName then context = Overrides.specName .. " / " .. context end
-        status._label:SetText(Overrides.error or ns.L["%s  ·  Active overrides: %s"]:format(context,
-            #active > 0 and table.concat(active, ", ") or ns.L["None"]))
+        if current then
+            status._label:SetText(Overrides.error or ns.L["%s  ·  Active overrides: %s"]:format(context,
+                #active > 0 and table.concat(active, ", ") or ns.L["None"]))
+        else
+            status._label:SetText(ns.L["Finish combat, Layout Mode or the pending profile change before editing overrides."])
+        end
         if statusCard._quiRefreshSettingsRows then statusCard._quiRefreshSettingsRows() end
         UpdateValueLabel()
     end
