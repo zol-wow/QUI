@@ -65,6 +65,11 @@ function Names.Validate(text)
     if hasName then return text end
 end
 
+function Names.OverrideKey(name, realm)
+    if not realm then return Fold(name) end
+    return Fold(name .. "-" .. realm:gsub("[%s%-']", ""))
+end
+
 function Names.ParseOverrides(text)
     if IsSecretValue(text) then return nil end -- @secret-policy: reject-secret-value
     if type(text) ~= "string" or #text > 4096 or text:find("[%c|]") then return nil end
@@ -76,10 +81,7 @@ function Names.ParseOverrides(text)
         owner, label = strtrim(owner), strtrim(label)
         if owner == "" or #owner > 128 or not Names.Validate(label) then return nil end
         local name, realm = owner:match("^([^-]+)%-(.+)$")
-        if realm then
-            owner = name .. "-" .. realm:gsub(" ", "")
-        end
-        result[Fold(owner)] = label
+        result[Names.OverrideKey(name or owner, realm)] = label
     end
     return result
 end

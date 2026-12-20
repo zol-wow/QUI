@@ -10,6 +10,8 @@ Frames.Nicknames = Nicknames
 local PREFIX = "QUI_GF_NICK"
 -- Leave time for one ticker interval before the three-minute display limit.
 local INTERVAL, LIFETIME, THROTTLE = 90, 175, 5
+-- Allow some jitter between consecutive announcements from a peer.
+local RECEIVE_GAP = 3
 local events = CreateFrame("Frame")
 local profile, personal, overrides, listening, publishing
 local channel, ticker, registered
@@ -50,9 +52,9 @@ local function Identity(unit)
         if _G.RegionalUniqueNamesEnabled and _G.RegionalUniqueNamesEnabled() then
             return name, guid, name
         end
-        if not realm or realm == "" then realm = GetNormalizedRealmName() end
     end
-    if not realm or realm == "" then return end
+    if not realm or realm == "" then realm = GetNormalizedRealmName() end
+    if IsSecretValue(realm) or not realm or realm == "" then return end
     return name .. "-" .. realm, guid, name, realm
 end
 
@@ -65,7 +67,7 @@ function Nicknames.ForUnit(unit)
     local owner, guid, name, realm = Identity(unit)
     if not owner then return end
     if overrides then
-        local label = overrides[ns.Helpers.FoldUTF8(owner)]
+        local label = overrides[Names.OverrideKey(name, realm)]
         if not label and realm == GetNormalizedRealmName() then label = overrides[ns.Helpers.FoldUTF8(name)] end
         if label then return label end
     end
@@ -120,7 +122,7 @@ local function Receive(prefix, payload, distribution, sender)
     if owner ~= sender or guid ~= member.guid then return end
 
     local changed = member.label ~= label or now >= member.expires
-    member.nextUpdate = now + THROTTLE
+    member.nextUpdate = now + RECEIVE_GAP
     member.expires = now + LIFETIME
     if changed then
         member.label = label
