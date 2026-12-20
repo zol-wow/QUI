@@ -1312,6 +1312,21 @@ local function AddFilterStripConfig(ctx, element)
     end
 end
 
+-- Copies and the editor must agree on implicit values before a display
+-- is expanded, including for previously unopened specialization buckets.
+function AurasEditor.PrepareTrackedDisplay(element)
+    local display = element.displayType
+    if display ~= "healthTint" and display ~= "square" and display ~= "bar" and display ~= "border" then return end
+    if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
+    if display == "healthTint" and type(element.healthTint) ~= "table" then
+        element.healthTint = {}
+    elseif display == "bar" and type(element.bar) ~= "table" then
+        element.bar = { thickness = 12, length = 48 }
+    elseif display == "border" and type(element.border) ~= "table" then
+        element.border = { thickness = 2 }
+    end
+end
+
 local function AddTrackedTypeConfig(ctx, element, skip)
     local GUI = ctx.GUI
     local row = ctx.AddFormRow
@@ -1322,8 +1337,6 @@ local function AddTrackedTypeConfig(ctx, element, skip)
     local displayType = element.displayType or "icon"
     local missing = caps.showWhenMissing and element.showWhenMissing == true
     if displayType == "healthTint" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.healthTint) ~= "table" then element.healthTint = {} end
         row(ns.L["Tint Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
             description = missing and ns.L["Color applied to the health bar when no tracked buff matches."]
                 or ns.L["Color tint applied across the health bar while the aura is active."],
@@ -1334,7 +1347,6 @@ local function AddTrackedTypeConfig(ctx, element, skip)
             }))
         end
     elseif displayType == "square" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         if not (skip and skip.iconSize) then
             row(ns.L["Square Size"], GUI:CreateFormSlider(ctx.detailArea, nil, 4, 40, 1, "iconSize", element, onChange, { deferOnDrag = true }, {
                 description = ns.L["Pixel size of the colored square."],
@@ -1357,8 +1369,6 @@ local function AddTrackedTypeConfig(ctx, element, skip)
             }))
         end
     elseif displayType == "bar" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.bar) ~= "table" then element.bar = { thickness = 12, length = 48 } end
         if not caps.containerLayout then
             row(ns.L["Anchor"], GUI:CreateFormDropdown(ctx.detailArea, nil, NINE_POINT_OPTIONS, "anchor", element, onChange, {
                 description = ns.L["Where on the frame the bar is anchored."],
@@ -1423,8 +1433,6 @@ local function AddTrackedTypeConfig(ctx, element, skip)
             }))
         end
     elseif displayType == "border" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.border) ~= "table" then element.border = { thickness = 2 } end
         row(ns.L["Border Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
             description = missing and ns.L["Outline color when no tracked buff matches."]
                 or ns.L["Outline color drawn around the frame while the aura is active."],
@@ -1460,7 +1468,6 @@ local function AddTrackedEssentialRows(ctx, element)
     if displayType == "icon" then
         AddIconSizeRow(ctx, element)
     elseif displayType == "square" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         row(ns.L["Square Size"], GUI:CreateFormSlider(ctx.detailArea, nil, 4, 40, 1, "iconSize", element, onChange, { deferOnDrag = true }, {
             description = ns.L["Pixel size of the colored square."],
         }))
@@ -1468,8 +1475,6 @@ local function AddTrackedEssentialRows(ctx, element)
             description = ns.L["Fill color of the colored square."],
         }))
     elseif displayType == "bar" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.bar) ~= "table" then element.bar = { thickness = 12, length = 48 } end
         row(ns.L["Bar Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
             description = ns.L["Fill color of the bar while the aura is active."],
         }))
@@ -1487,6 +1492,7 @@ local function AddTrackedConfig(ctx, element)
     local caps = ctx.caps
     local simple = caps.simpleMode == true
 
+    AurasEditor.PrepareTrackedDisplay(element)
     AddTrackedSpellListEditor(ctx, element)
 
     local displayOptions = BuildTrackedDisplayOptions(caps.trackedDisplayTypes)

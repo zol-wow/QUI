@@ -192,6 +192,10 @@ local function FindBinding(parent, target, path)
     end
 end
 
+local SPOTLIGHT_ACTIONS = {
+    enabled = true, filterTank = true, filterHealer = true, filterMode = true, orientation = true,
+}
+
 local LAYOUT_ACTIONS = {
     orientation = true, sortMethod = true, sortByRole = true, sortByClass = true,
 }
@@ -224,7 +228,9 @@ function History.Bind(host, mode)
             path = FindBinding(root.raidSizeOffsets, target, { "raidSizeOffsets" })
         end
         if not path then return end
-        if path[2] ~= "spotlight" and not (path[2] == "layout" and LAYOUT_ACTIONS[key]) then
+        local compound = (path[2] == "spotlight" and SPOTLIGHT_ACTIONS[key])
+            or (path[2] == "layout" and LAYOUT_ACTIONS[key])
+        if not compound then
             path[#path + 1] = key
         end
         return Begin(mode, path)

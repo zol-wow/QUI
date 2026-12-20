@@ -2608,6 +2608,17 @@ PrepareCopyDefaults = function(key, settings, mode)
         EnsureSubTable(settings, "elements")
         AuraModel.EnsureSeeded(settings, mode)
         EnsureSubTable(settings.elements, "*")
+        if AurasEditor and AurasEditor.PrepareTrackedDisplay then
+            for _, bucket in pairs(settings.elements) do
+                if type(bucket) == "table" then
+                    for _, element in ipairs(bucket) do
+                        if type(element) == "table" and element.mode == "tracked" then
+                            AurasEditor.PrepareTrackedDisplay(element)
+                        end
+                    end
+                end
+            end
+        end
     end
 end
 
