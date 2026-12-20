@@ -456,6 +456,8 @@ end
 
 local pickerHooked
 function History.BeginGesture(widget, picker)
+    -- Opening a new picker can replace the callbacks without hiding the old one.
+    if picker and gesture and gesture.picker then gesture:Finish() end
     local edit = History.Begin(widget)
     if not edit then return end
     gesture = edit
