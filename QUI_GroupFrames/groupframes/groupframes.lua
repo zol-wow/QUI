@@ -2623,6 +2623,87 @@ local function UpdateAnchorFrames()
     end
 end
 
+-- Track only mixed-class damage dealers seen while ordering the current
+-- roster. GUIDs survive a slot swap. Never inspect a unit to fill a gap.
+do
+    local members = {}
+    local generation = 0
+
+    function _state.BeginDamageRoster()
+        generation = generation + 1
+    end
+
+    function _state.PruneDamageRoster()
+        for guid, member in pairs(members) do
+            if member.generation ~= generation then members[guid] = nil end
+        end
+    end
+
+    function _state.ClearDamageRoster()
+        wipe(members)
+    end
+
+    function _state.DamageType(plan, role, classFile, unit, rosterName)
+        if not plan.damage or role ~= "DAMAGER" then return end
+        local kind = Order.DamageType(classFile)
+        if kind or classFile == "UNKNOWN" or not unit or InCombatLockdown() then return kind end
+        if rosterName and not _state.UnitNameMatchesRoster(unit, rosterName) then return end
+        if _state.IsPlayerUnit(unit) then
+            local specID = Helpers.GetCurrentSpecID()
+            if not IsSecretValue(specID) then return Order.DamageType(classFile, specID) end
+            return
+        end
+        local guid = UnitGUID(unit)
+        if IsSecretValue(guid) or not guid then return end
+        local member = members[guid]
+        if not member or member.classFile ~= classFile then
+            member = { classFile = classFile }
+            members[guid] = member
+        end
+        member.generation = generation
+        return member.kind
+    end
+
+    local function OnInspectReady(guid, unit)
+        if not _state.cachedModuleEnabled or InCombatLockdown() or IsSecretValue(guid) then return end
+        local member = members[guid]
+        if not member or IsSecretValue(unit) or not unit then return end
+        local current = UnitGUID(unit)
+        if IsSecretValue(current) or current ~= guid then return end
+        local getSpec = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization or GetInspectSpecialization
+        if not getSpec then return end
+        local specID = getSpec(unit)
+        local kind
+        if not IsSecretValue(specID) then kind = Order.DamageType(member.classFile, specID) end
+        if member.kind ~= kind then
+            member.kind = kind
+            _state.ScheduleMemberOrder()
+        end
+    end
+    if ns.TooltipInspect and ns.TooltipInspect.RegisterInspectReadyCallback then
+        ns.TooltipInspect:RegisterInspectReadyCallback(OnInspectReady)
+    end
+
+    function _state.DamageSpecChanged(unit)
+        local raid = IsInRaid()
+        local layout = GetLayoutSettings(raid)
+        if not layout or not Order.SplitDPS(layout, raid) then return end
+        if IsSecretValue(unit) or not unit then
+            wipe(members)
+        elseif unit ~= "player" then
+            local guid = UnitGUID(unit)
+            if IsSecretValue(guid) or not guid then
+                wipe(members)
+            elseif members[guid] then
+                members[guid].kind = nil
+            elseif not _state.IsPlayerUnit(unit) then
+                return
+            end
+        end
+        _state.ScheduleMemberOrder()
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Party include-list (hidden players active). The secure header only honors
 -- nameList when NEITHER groupFilter nor roleFilter is set, and its nameList
@@ -2638,6 +2719,7 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
     local entries = {}
     local plan = Order.Resolve(layout, false, true)
     local needRole = layout.hideDPS == true or plan.byRole
+    local split = plan.damage and not IsInRaid()
     for i = 1, #PARTY_NAMELIST_UNITS do
         local unit = PARTY_NAMELIST_UNITS[i]
         if UnitExists(unit) then
@@ -2662,13 +2744,14 @@ local function BuildPartyNameListEntries(layout, hiddenSet)
                     keep = role == "TANK" or role == "HEALER"
                 end
                 if keep then
-                    local classFile
-                    if plan.byClass then
+                    local classFile = "UNKNOWN"
+                    if plan.byClass or split then
                         local _, token = UnitClass(unit)
                         if not IsSecretValue(token) then classFile = Order.Class(token) end
                     end
                     entries[#entries + 1] = {
-                        name = name, role = role, index = i, classFile = classFile or "UNKNOWN", sortName = name,
+                        name = name, role = role, index = i, classFile = classFile, sortName = name,
+                        damageType = split and _state.DamageType(plan, role, classFile, unit),
                     }
                 end
             end
@@ -2882,12 +2965,12 @@ _state.SetHeaderAttributeIfChanged = function(header, name, value)
     end
 end
 
--- SecureGroupHeaderTemplate supports one grouping key. For two keys, ask it
+-- SecureGroupHeaderTemplate supports one grouping key. For extra keys, ask it
 -- to display a permutation of its current members once, outside combat. Restore
 -- its live filters synchronously without triggering another layout. The next
 -- secure roster event can immediately admit newcomers with the primary order.
 do
-local function ReadMember(unit, slot)
+local function ReadMember(plan, unit, slot)
     local name, classFile, role
     local raidIndex = unit:match("^raid(%d+)$")
     if raidIndex then
@@ -2901,7 +2984,14 @@ local function ReadMember(unit, slot)
         role = UnitGroupRolesAssigned(unit)
     end
     if IsSecretValue(name) or not name or IsSecretValue(classFile) or IsSecretValue(role) then return end
-    return { name = name, index = slot, classFile = Order.Class(classFile), role = Order.Role(role) }
+    -- A spec change can merge two previously split groups without a native
+    -- roster update. Break new ties by the original unit index or name.
+    classFile, role = Order.Class(classFile), Order.Role(role)
+    return {
+        name = name, slot = slot, classFile = classFile, role = role, sortName = name,
+        index = tonumber(raidIndex or unit:match("^party(%d+)$")) or 0,
+        damageType = _state.DamageType(plan, role, classFile, unit, raidIndex and name),
+    }
 end
 
 local function ApplySecondaryOrder(header)
@@ -2918,7 +3008,7 @@ local function ApplySecondaryOrder(header)
         local unit = child and child:GetAttribute("unit")
         if IsSecretValue(unit) then return end
         if not unit then break end
-        local member = ReadMember(unit, i)
+        local member = ReadMember(plan, unit, i)
         if not member or seen[member.name] then return end
         seen[member.name] = true
         entries[i] = member
@@ -2927,7 +3017,7 @@ local function ApplySecondaryOrder(header)
     local names, changed = {}, false
     for i, member in ipairs(entries) do
         names[i] = member.name
-        if member.index ~= i then changed = true end
+        if member.slot ~= i then changed = true end
     end
     if not changed then return end
 
@@ -2943,11 +3033,8 @@ local function ApplySecondaryOrder(header)
     if roleFilter then header:SetAttributeNoHandler("roleFilter", roleFilter) end
 end
 
--- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility. The secure
--- header also rebinds on any UNIT_NAME_UPDATE, even for an unrelated unit.
-local function OnHeaderEvent(header, event)
-    if event ~= "UNIT_NAME_UPDATE" or _state.orderRefreshPending or not header._quiSecondaryOrder
-        or not header:IsVisible() then return end
+function _state.ScheduleMemberOrder()
+    if _state.orderRefreshPending then return end
     if InCombatLockdown() then
         _pending.visibilityUpdate = true
         return
@@ -2955,8 +3042,20 @@ local function OnHeaderEvent(header, event)
     _state.orderRefreshPending = true
     C_Timer.After(0, function()
         _state.orderRefreshPending = nil
-        _state.ApplyMemberOrder()
+        if InCombatLockdown() then
+            _pending.visibilityUpdate = true
+        else
+            _state.RefreshMemberOrder()
+        end
     end)
+end
+
+-- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility. The secure
+-- header also rebinds on any UNIT_NAME_UPDATE, even for an unrelated unit.
+local function OnHeaderEvent(header, event)
+    if event == "UNIT_NAME_UPDATE" and header._quiSecondaryOrder and header:IsVisible() then
+        _state.ScheduleMemberOrder()
+    end
 end
 
 function _state.ConfigureMemberOrder(header, plan, group)
@@ -3070,6 +3169,21 @@ local function ConfigureRaidGroupHeaders()
     end
 
     return sections
+end
+
+-- Spec changes affect only member order. Rebuild existing include lists or
+-- reapply the extra priorities without scheduling a full roster refresh.
+function _state.RefreshMemberOrder()
+    local db = GetSettings()
+    if not db or not db.enabled or QUI_GF.testMode then return end
+    local raid = IsInRaid()
+    if raid and _state.UseRaidNameListSections(db) then
+        ConfigureRaidGroupHeaders()
+    elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
+        ConfigurePartyHeader(QUI_GF.headers.party)
+    else
+        _state.ApplyMemberOrder()
+    end
 end
 
 function _state.UpdateRaidGroupLabel(header, g, layout)
@@ -3764,6 +3878,7 @@ GetRaidDisplaySections = function()
                 subgroup = subgroup or 0,
                 classFile = classFile,
                 role = role,
+                damageType = _state.DamageType(plan, role, classFile, unitMatchesRoster and unit),
                 isPlayer = isPlayer,
                 sortName = sortName,
                 sortRealm = sortRealm,
@@ -4008,6 +4123,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     local selfHeader = QUI_GF.headers.self
     local useRaidSections = UseRaidSectionHeaders(db)
 
+    _state.BeginDamageRoster()
     if QUI_GF.headers.party then ConfigurePartyHeader(QUI_GF.headers.party) end
 
     if useRaidSections then
@@ -4094,6 +4210,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     end
 
     _state.ApplyMemberOrder()
+    _state.PruneDamageRoster()
     _pending.initSafe = false
 
     if skipDeferredRefresh then return end
@@ -4661,6 +4778,13 @@ end
 local function OnEvent(self, event, arg1, ...)
     if not QUI_GF.initialized then return end
 
+    if event == "PLAYER_SPECIALIZATION_CHANGED" then
+        if not _state.cachedModuleEnabled then return end
+        _state.DamageSpecChanged(arg1)
+        if not IsSecretValue(arg1) and (not arg1 or arg1 == "player") then ResolveRangeSpells() end
+        return
+    end
+
     if event == "READY_CHECK" then
         if not _state.cachedModuleEnabled then return end
         if QUI_GF._readyCheckHideTimer then
@@ -4953,6 +5077,7 @@ local function OnEvent(self, event, arg1, ...)
             UpdateAnchorFrames()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        _state.ClearDamageRoster()
         C_Timer.After(0.5, function()
             -- ADDON_LOADED may precede player/roster data on a cold login.
             -- Keep this pending if visibility updates must wait for combat.
@@ -4966,7 +5091,7 @@ local function OnEvent(self, event, arg1, ...)
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         C_Timer.After(0.5, _state.SweepTrackedSlotAssist)
 
-    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED" then
+    elseif event == "SPELLS_CHANGED" then
         ResolveRangeSpells()
     end
 end
@@ -5163,6 +5288,7 @@ end
 
 local function UnregisterEvents()
     eventFrame:UnregisterAllEvents()
+    _state.ClearDamageRoster()
     _state.unitEventRegistrationEnabled = false
     _state.UnregisterAllUnitEventFrames()
 end

@@ -22,6 +22,7 @@ local activeRequest = nil
 local activeTimeout = nil
 local queuedRequest = nil
 local refreshCallbacks = {}
+local inspectReadyCallbacks = {}
 local suppressedGUIDs = {}
 
 local function GetInspectFrame()
@@ -402,6 +403,14 @@ function TooltipInspect:RegisterRefreshCallback(callback)
     return true
 end
 
+-- Passive consumers can read an already matched unit before inspection data
+-- is cleared, even when no item level is available to cache.
+function TooltipInspect:RegisterInspectReadyCallback(callback)
+    if type(callback) ~= "function" then return false end
+    inspectReadyCallbacks[#inspectReadyCallbacks + 1] = callback
+    return true
+end
+
 function TooltipInspect:GetCachedPlayerData(unit)
     if not unit or not UnitExists(unit) then return nil end
 
@@ -538,6 +547,9 @@ eventFrame:SetScript("OnEvent", function(_, event, guid)
     local preferredUnit = activeRequest and IsSafeGUID(activeRequest.guid) and Helpers.SafeCompare(activeRequest.guid, guid) == true and activeRequest.unit or nil
     local unit = ResolveLiveUnit(guid, preferredUnit)
     if unit then
+        for _, callback in ipairs(inspectReadyCallbacks) do
+            ns.SafeCall("best-effort-style", callback, guid, unit)
+        end
         local itemLevel, isRestricted = ReadInspectedItemLevel(unit)
         if isRestricted then
             MarkGUIDSuppressed(guid)
