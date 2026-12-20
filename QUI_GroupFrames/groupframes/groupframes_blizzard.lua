@@ -191,10 +191,16 @@ end
 
 local function StripUnitFrameEvents(frame)
     if not frame then return end
+    local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
+    if status and status.watchPings then status.ObserveCompactFrame(frame) end
     ns.SafeCall("best-effort-style", function()
         frame:UnregisterAllEvents()
     end)
     strippedFrames[frame] = true
+end
+
+function QUI_GFB:ForEachSuppressedFrame(callback)
+    for frame in pairs(strippedFrames) do callback(frame) end
 end
 
 local function RestoreUnitFrameEvents(frame)
