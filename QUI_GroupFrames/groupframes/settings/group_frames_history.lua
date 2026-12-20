@@ -106,6 +106,33 @@ local function Snapshot(root, path, keys)
     if IsData(value, {}) then return Helpers.DeepCopy(value), true end
 end
 
+-- A setting can be pinned after the edit. Color channels and other
+-- nested changes inherit the pin on their parent control.
+local function IsPinned(field)
+    local pins = ns.Settings.Pins
+    local store = pins and pins:GetStore()
+    if not store or not next(store.entries) then return false end
+    local key = "quiGroupFrames"
+    for _, part in ipairs(field.path) do
+        key = key .. "." .. part
+        if store.entries[key] then return true end
+    end
+    -- Replacing an entire table must not orphan a pin on a nested control.
+    if type(field.before) == "table" or type(field.after) == "table" then
+        local prefix = key .. "."
+        for pinned in pairs(store.entries) do
+            if type(pinned) == "string" and pinned:sub(1, #prefix) == prefix then return true end
+        end
+    end
+    return false
+end
+
+-- A single control can also change dependent fields, such as the two
+-- growth directions. Only independent sections of a copy can be split.
+local function CanSkipPinned(field, isCopy)
+    return isCopy and field.path[2] ~= "layout" and field.path[2] ~= "auras"
+end
+
 local function Begin(mode, path, keys)
     local root = CurrentDB()
     if not root then return end
@@ -119,8 +146,15 @@ local function Begin(mode, path, keys)
         if not ok then return end
         local changes = {}
         Diff(changes, path, before, after)
+        local isCopy = keys ~= nil
+        for i = #changes, 1, -1 do
+            if IsPinned(changes[i]) then
+                if not CanSkipPinned(changes[i], isCopy) then return end
+                table.remove(changes, i)
+            end
+        end
         if #changes == 0 then return end
-        undo[#undo + 1] = { mode = mode, changes = changes }
+        undo[#undo + 1] = { mode = mode, changes = changes, isCopy = isCopy }
         if #undo > LIMIT then table.remove(undo, 1) end
         redo = {}
         Changed()
@@ -216,27 +250,6 @@ local function Matches(value, stored)
     return true
 end
 
--- A setting can be pinned after the edit. Color channels and other
--- nested changes inherit the pin on their parent control.
-local function IsPinned(field)
-    local pins = ns.Settings.Pins
-    local store = pins and pins:GetStore()
-    if not store or not next(store.entries) then return false end
-    local key = "quiGroupFrames"
-    for _, part in ipairs(field.path) do
-        key = key .. "." .. part
-        if store.entries[key] then return true end
-    end
-    -- Replacing an entire table must not orphan a pin on a nested control.
-    if type(field.before) == "table" or type(field.after) == "table" then
-        local prefix = key .. "."
-        for pinned in pairs(store.entries) do
-            if type(pinned) == "string" and pinned:sub(1, #prefix) == prefix then return true end
-        end
-    end
-    return false
-end
-
 function History.Replay(forward)
     local canUndo, canRedo = History.Available()
     if (forward and not canRedo) or (not forward and not canUndo) then return end
@@ -260,8 +273,7 @@ function History.Replay(forward)
             return
         end
         if IsPinned(field) then
-            -- An aura list edit can move several indices in one step.
-            if path[2] == "auras" and path[3] == "elements" then
+            if not CanSkipPinned(field, entry.isCopy) then
                 Changed()
                 return
             end
