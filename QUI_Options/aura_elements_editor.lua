@@ -61,10 +61,21 @@ local WHAT_TO_SHOW_LABELS = {
     custom       = ns.L["Custom…"],
 }
 
-local function WhatToShowOptions(auraType)
+local DEBUFF_RANK_OPTIONS = {
+    { value = 1, text = ns.L["1 (First)"] },
+    { value = 2, text = "2" },
+    { value = 3, text = "3" },
+    { value = 4, text = ns.L["4 (Last)"] },
+    { value = 0, text = ns.L["Independent"] },
+}
+
+local function WhatToShowOptions(auraType, debuffPriority)
     local out = {}
     for _, key in ipairs(E.WhatToShowKeys(auraType)) do
         out[#out + 1] = { value = key, text = WHAT_TO_SHOW_LABELS[key] or key }
+    end
+    if debuffPriority and auraType == "HARMFUL" then
+        out[#out + 1] = { value = "bossMagic", text = ns.L["Boss Magic debuffs"] }
     end
     out[#out + 1] = { value = "custom", text = WHAT_TO_SHOW_LABELS.custom }
     return out
@@ -321,6 +332,19 @@ local function GetElementLabel(element)
         name = name .. " +" .. tostring(#spells - 1)
     end
     return name, GetSpellTexture(first)
+end
+
+local function IsBossMagic(element)
+    if element.auraType == "HARMFUL" and element.gateBossAura
+        and element.dispelFilterMode == "include" and type(element.dispelTypes) == "table"
+        and element.dispelTypes.Magic and element.filterMode == "off"
+        and not (element.gateRoleAura or element.gatePriorityAura or element.gateEncounterDebuffs
+            or element.gateBossOrRoleAura or element.onlyMine or element.gateStealable) then
+        for key, enabled in pairs(element.dispelTypes) do
+            if key ~= "Magic" and enabled then return false end
+        end
+        return true
+    end
 end
 
 local function EffectiveWhatToShow(element)
@@ -1013,9 +1037,10 @@ end
 local function AddWhatToShowRow(ctx, element)
     local state = sectionState(element)
     local derived = state.manualCustom and "custom" or EffectiveWhatToShow(element)
+    if not state.manualCustom and ctx.caps.debuffPriority and IsBossMagic(element) then derived = "bossMagic" end
     local whatToShowProxy = { whatToShow = derived, _quiTransientOptionsProxy = true }
     ctx.AddFormRow(ns.L["What to Show"], ctx.GUI:CreateFormDropdown(ctx.detailArea, nil,
-        WhatToShowOptions(element.auraType), "whatToShow", whatToShowProxy, function()
+        WhatToShowOptions(element.auraType, ctx.caps.debuffPriority), "whatToShow", whatToShowProxy, function()
             local key = whatToShowProxy.whatToShow
             if key == "custom" then
                 state.manualCustom = true
@@ -1023,7 +1048,13 @@ local function AddWhatToShowRow(ctx, element)
                 return
             end
             state.manualCustom = false
-            E.ApplyWhatToShow(element, key)
+            if key == "bossMagic" then
+                E.ApplyWhatToShow(element, "boss")
+                element.dispelFilterMode = "include"
+                element.dispelTypes = { Magic = true }
+            else
+                E.ApplyWhatToShow(element, key)
+            end
             ctx.NotifyChanged()
             ctx.rebuild()
         end, {
@@ -1044,6 +1075,19 @@ local function AddFilterStripConfig(ctx, element)
 
     if caps.fixedAuraType then
         element.auraType = caps.fixedAuraType
+    end
+
+    if caps.debuffPriority and element.auraType == "HARMFUL" then
+        local dropdown = GUI:CreateFormDropdown(ctx.detailArea, nil, DEBUFF_RANK_OPTIONS,
+            "debuffPriority", element, function()
+                ctx.NotifyChanged()
+                rebuild()
+            end, {
+                description = ns.L["Automatic Debuff Priority fills 1 first and 4 last. Equal priorities follow list order. Independent strips can repeat debuffs and never reserve them."],
+                keywords = { "priority", "order", "debuff", "duplicate" },
+            })
+        if dropdown.UpdateVisual and element.debuffPriority == nil then dropdown.UpdateVisual(4) end
+        row(ns.L["Debuff Strip Priority"], dropdown, true)
     end
 
     -- Simple Mode hoists the strip's identity — what it shows and how big —
@@ -1975,6 +2019,12 @@ local function RebuildList(ctx)
         row:Show()
 
         local label, icon = GetElementLabel(element)
+        if ctx.caps.debuffPriority and ctx.auras.automaticDebuffPriority == true
+            and element.mode == "filterStrip" and element.auraType == "HARMFUL" then
+            local rank = element.debuffPriority or 4
+            local title = IsBossMagic(element) and ns.L["Boss Magic debuffs"] or WHAT_TO_SHOW_LABELS[EffectiveWhatToShow(element)]
+            label = (rank == 0 and ns.L["Independent"] or tostring(rank)) .. " · " .. label .. " · " .. title
+        end
         row.name:ClearAllPoints()
         if icon then
             row.icon:SetTexture(icon)

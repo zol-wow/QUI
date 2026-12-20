@@ -3026,7 +3026,17 @@ local function RenderAurasSection(sectionHost, ctx)
     local debuffBorderCheckbox = gui:CreateFormCheckbox(card.frame, nil, "debuffBorderByType", auras, refresh, {
         description = ns.L["Color debuff icon borders by dispel type (Magic, Curse, Poison, Disease, Bleed). Reuses your Dispel Overlay colors. Works in combat."],
     })
-    card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Debuff Border by Type"], debuffBorderCheckbox))
+    local priority = gui:CreateFormCheckbox(card.frame, nil, "automaticDebuffPriority", auras, function()
+        refreshAuras()
+        ScheduleTabRepaint(ctx)
+    end, {
+        description = ns.L["Show each debuff once across ranked strips. The first matching strip with space wins. While aura data is restricted, strips use their normal filters and duplicates may appear."],
+        keywords = { "automatic", "debuff", "priority", "exclude", "duplicates", "dispellable", "boss", "magic" },
+    })
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Debuff Border by Type"], debuffBorderCheckbox),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Automatic Debuff Priority"], priority)
+    )
 
     if isSpecBucket then
         local overrideToggle = gui:CreateFormCheckbox(card.frame, nil, nil, nil, function(val)
@@ -3051,6 +3061,9 @@ local function RenderAurasSection(sectionHost, ctx)
     end
     builder.CloseCard(card)
 
+    if auras.automaticDebuffPriority == true then
+        builder.Description(ns.L["Give each debuff strip a priority and its own position. For example, set Boss Magic debuffs to 1 with one icon, Dispellable by me to 2, and All to 3. Ties follow list order. During aura restrictions the same debuff may appear in multiple strips."])
+    end
     builder.Spacer(6)
     builder.Header(ns.L["Tracked Auras"])
 
@@ -3073,6 +3086,7 @@ local function RenderAurasSection(sectionHost, ctx)
                 trackedDisplayTypes = { icon = true, square = true, bar = true, healthTint = true, border = true },
                 cancelEligible      = false,
                 maxStripElements    = 4,
+                debuffPriority      = true,
                 allowSpecOverride   = true,
                 defaultBucketFn     = AuraDefaults and function()
                     return AuraDefaults.DefaultStripBucket(groupFrames.contextMode)

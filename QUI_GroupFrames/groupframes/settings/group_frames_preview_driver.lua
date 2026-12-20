@@ -958,13 +958,17 @@ local function ColorComponents(color)
         color.a or color[4] or 1
 end
 
-local function MakePreviewDispelColor(vdb)
+local function MakePreviewDispelColor(vdb, assigned)
     local healer = vdb and vdb.healer
     local overlay = healer and healer.dispelOverlay
     local palette = (overlay and type(overlay.colors) == "table" and overlay.colors)
         or DispelPalette()
-    return function(_, index, profile)
+    return function(element, index, profile)
         local dispelType = DISPEL_CYCLE[((index - 1) % #DISPEL_CYCLE) + 1]
+        if assigned and assigned[element] then
+            dispelType = assigned[element][index].dispelName
+            if not dispelType then return end
+        end
         local colors = profile and type(profile.dispelColors) == "table"
             and profile.dispelColors or nil
         return ColorComponents((colors and colors[dispelType]) or palette[dispelType])
@@ -1029,11 +1033,26 @@ local function RenderFrameAuras(f, member, auras, now)
         end
     end
     if Preview then
-        Preview.Show(auraHost, previewElements, {
+        local priority = ns.QUI_GFDebuffPriority
+        local assigned = auras.automaticDebuffPriority == true and priority and priority.Preview(previewElements)
+        local options = {
             resolve = MakeAuraPin(f, profileOverrides),
             icon = MakePlaceholderIcon,
-            dispelColor = MakePreviewDispelColor(vdb),
-        })
+            dispelColor = MakePreviewDispelColor(vdb, assigned),
+        }
+        if assigned then
+            local pin = options.resolve
+            options.resolve = function(element)
+                local profile, anchor, x, y, corner = pin(element)
+                if profile and assigned[element] then profile.maxIcons = #assigned[element] end
+                return profile, anchor, x, y, corner
+            end
+            options.icon = function(element, index)
+                if assigned[element] then return assigned[element][index].icon end
+                return MakePlaceholderIcon(element, index)
+            end
+        end
+        Preview.Show(auraHost, previewElements, options)
     end
 
     local prev = f._previewAuraIDs
