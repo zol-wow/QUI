@@ -1168,7 +1168,7 @@ local function RenderAuraRowsSection(sectionHost, ctx)
     local refresh = RefreshNameplates
 
     builder.Header(ns.L["Auras"])
-    builder.Description(ns.L["Aura icon rows above the nameplate. Each row's filtering, spell lists and text styling live in its own block below."])
+    builder.Description(ns.L["Add a tracked aura, then choose Health Bar Tint and Debuffs (Harmful) to color the bar by active or missing debuffs. The preview shows the highest priority tint."])
 
     local masterCard = builder.Card()
     local masterToggle = gui:CreateFormCheckbox(masterCard.frame, nil, "enabled", auras, refresh, {
@@ -1215,6 +1215,7 @@ local function RenderAuraRowsSection(sectionHost, ctx)
             durationDecimals    = true,
             roleGate            = false,
             healthTintAnimation = false,
+            debuffTintConditions = true,
             allowSpecOverride   = false,
             defaultBucketFn     = NP.DefaultNameplateBucket,
         },

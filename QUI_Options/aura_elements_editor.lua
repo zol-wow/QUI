@@ -939,6 +939,12 @@ local function AddTrackedSpellListEditor(ctx, element)
         ctx._trackedMapViews[element] = mapView
     end
     for _, sid in ipairs(element.spells) do mapView[sid] = true end
+    local missing = type(element.healthTint) == "table" and element.healthTint.missing
+    if ctx.caps.debuffTintConditions and type(missing) == "table" then
+        for id in pairs(missing) do
+            if not mapView[id] then missing[id] = nil end
+        end
+    end
 
     local function ResolveTrackedSpellID(spellID)
         return E.ResolveTrackedSpellID and E.ResolveTrackedSpellID(spellID) or spellID
@@ -1303,6 +1309,51 @@ local function AddFilterStripConfig(ctx, element)
     end
 end
 
+local TINT_MATCH_OPTIONS = {
+    { value = "any", text = ns.L["Any condition"] },
+    { value = "all", text = ns.L["All conditions"] },
+}
+local TINT_STATE_OPTIONS = {
+    { value = "active", text = ns.L["Active"] },
+    { value = "missing", text = ns.L["Missing"] },
+}
+
+local function AddDebuffTintConditions(ctx, element)
+    local cfg = element.healthTint
+    if cfg.match ~= "all" then cfg.match = "any" end
+    if type(cfg.priority) ~= "number" then cfg.priority = 0 end
+    if type(cfg.missing) ~= "table" then cfg.missing = {} end
+    local gui = ctx.GUI
+    ctx.AddFormRow(ns.L["Match Debuffs"], gui:CreateFormDropdown(ctx.detailArea, nil,
+        TINT_MATCH_OPTIONS, "match", cfg, ctx.onChange, {
+            description = ns.L["Any needs one matching state. All requires every state at once. For example, choose All with one active debuff and another missing."],
+            keywords = { "health bar tint", "missing debuffs", "active", "any", "all", "combination" },
+        }))
+    ctx.AddFormRow(ns.L["Tint Priority"], gui:CreateFormSlider(ctx.detailArea, nil,
+        0, 5, 1, "priority", cfg, ctx.onChange, { deferOnDrag = true }, {
+            description = ns.L["Higher priorities draw on top. At equal priority the first debuff tint in the list is on top. Lower tints can show through transparent colors."],
+        }))
+    local hint = gui:CreateLabel(ctx.detailArea,
+        ns.L["Only My Cast includes your pet. Missing requires readable aura data and may be unavailable in combat."],
+        11, ctx.C.textMuted)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(true)
+    hint:SetNonSpaceWrap(true)
+    ctx.AddDetailWidget(hint, 34, true)
+    for _, id in ipairs(element.spells) do
+        local name = GetSpellName(id) or ns.L["Spell"]
+        local selection = { _quiTransientOptionsProxy = true, [id] = cfg.missing[id] and "missing" or "active" }
+        ctx.AddFormRow(name .. " (" .. tostring(id) .. ")", gui:CreateFormDropdown(ctx.detailArea, nil,
+            TINT_STATE_OPTIONS, id, selection, function(value)
+                cfg.missing[id] = value == "missing" or nil
+                ctx.onChange()
+            end, {
+                description = ns.L["Choose whether this debuff must be active or missing for its condition to match."],
+                searchable = false,
+            }), true)
+    end
+end
+
 local function AddTrackedTypeConfig(ctx, element, skip)
     local GUI = ctx.GUI
     local row = ctx.AddFormRow
@@ -1314,8 +1365,11 @@ local function AddTrackedTypeConfig(ctx, element, skip)
     if displayType == "healthTint" then
         if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         if type(element.healthTint) ~= "table" then element.healthTint = {} end
+        local conditions = caps.debuffTintConditions and element.auraType == "HARMFUL"
+        if conditions then AddDebuffTintConditions(ctx, element) end
         row(ns.L["Tint Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
-            description = ns.L["Color tint applied across the health bar while the aura is active."],
+            description = conditions and ns.L["Color and opacity applied when the debuff conditions match."]
+                or ns.L["Color tint applied across the health bar while the aura is active."],
         }))
         if caps.healthTintAnimation ~= false then
             row(ns.L["Tint Animation"], GUI:CreateFormDropdown(ctx.detailArea, nil, HEALTH_TINT_ANIMATION_OPTIONS, "animation", element.healthTint, onChange, {
@@ -1483,7 +1537,10 @@ local function AddTrackedConfig(ctx, element)
     end, {
         description = ns.L["How this tracked aura displays: an icon strip, a colored square, a duration bar, or a health-bar tint."],
     }))
-    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, onChange, {
+    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, function()
+        onChange()
+        if caps.debuffTintConditions and element.displayType == "healthTint" then rebuild() end
+    end, {
         description = ns.L["Whether this tracked aura is a helpful buff or a harmful debuff."],
     }))
     row(ns.L["Only My Cast"], GUI:CreateFormCheckbox(ctx.detailArea, nil, "onlyMine", element, onChange, {

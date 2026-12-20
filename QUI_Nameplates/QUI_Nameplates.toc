@@ -16,6 +16,7 @@ nameplates\plate_colors.lua
 nameplates\plate_health.lua
 nameplates\plate_castbar.lua
 nameplates\plate_auras.lua
+nameplates\plate_debuff_tints.lua
 nameplates\plate_extras.lua
 nameplates\plate_power.lua
 nameplates\friendly.lua

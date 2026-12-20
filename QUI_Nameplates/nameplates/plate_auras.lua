@@ -28,9 +28,7 @@ local function GetAuraSkin()
     return _G.QUI and _G.QUI.AuraSkin
 end
 
-local function AttachFeederTint(slotFrame, element)
-    local container = slotFrame and slotFrame.GetParent and slotFrame:GetParent()
-    local plate = container and container.GetParent and container:GetParent()
+function NPAuras.StyleTint(slotFrame, plate, element, level)
     local healthBar = plate and plate.healthBar
     local fill = healthBar and healthBar.GetStatusBarTexture and healthBar:GetStatusBarTexture()
     if not fill then return end
@@ -38,7 +36,9 @@ local function AttachFeederTint(slotFrame, element)
     local cover = slotFrame._quiFeederTint
     if not cover then
         cover = slotFrame:CreateTexture(nil, "OVERLAY")
-        if cover.SetIgnoreParentAlpha then cover:SetIgnoreParentAlpha(true) end
+        -- Shared feeder slots are alpha-muted. Dedicated tint frames and
+        -- previews should follow the plate's normal fading.
+        if not level and cover.SetIgnoreParentAlpha then cover:SetIgnoreParentAlpha(true) end
         slotFrame._quiFeederTint = cover
     end
 
@@ -50,7 +50,13 @@ local function AttachFeederTint(slotFrame, element)
     cover:SetAlpha(color[4] or 1)
     cover:Show()
     slotFrame:SetFrameStrata(healthBar:GetFrameStrata())
-    slotFrame:SetFrameLevel((healthBar:GetFrameLevel() or 1) + 1)
+    slotFrame:SetFrameLevel((healthBar:GetFrameLevel() or 1) + (level or 1))
+end
+
+local function AttachFeederTint(slotFrame, element)
+    local container = slotFrame and slotFrame.GetParent and slotFrame:GetParent()
+    local plate = container and container.GetParent and container:GetParent()
+    NPAuras.StyleTint(slotFrame, plate, element)
 end
 
 local function DetachFeederTint(slotFrame)
@@ -141,6 +147,7 @@ ApplyElementPass = function(plate, allowCreate)
     local elements = NPAuras.ResolveElements(settings)
     if NP.IsLightweightMode(plate.npRenderMode) then elements = {} end
 
+    if NP.DebuffTints then NP.DebuffTints.Apply(plate, elements) end
     AuraSurface.ApplyElementPass(plate, elements, {
         unit = plate.unit,
         allowCreate = allowCreate == true,
@@ -180,6 +187,7 @@ function NPAuras.ApplyAppearance(plate)
 end
 
 function NPAuras.Clear(plate)
+    if NP.DebuffTints then NP.DebuffTints.Clear(plate) end
     local pool = plate and plate._quiAuraContainers
     if not pool then return end
     for i = 1, #pool do

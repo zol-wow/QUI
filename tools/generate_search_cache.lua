@@ -2277,6 +2277,11 @@ local function capture_expanded_aura_editors()
             for _, shape in ipairs({"icon", "square", "bar", "healthTint"}) do
                 if not caps or not caps.trackedDisplayTypes or caps.trackedDisplayTypes[shape] then
                     variants[#variants + 1] = E.NewTrackedElement({12345, 67890}, shape)
+                    if shape == "healthTint" and caps and caps.debuffTintConditions then
+                        local debuffs = E.NewTrackedElement({12345, 67890}, shape)
+                        debuffs.auraType = "HARMFUL"
+                        variants[#variants + 1] = debuffs
+                    end
                 end
             end
         end
