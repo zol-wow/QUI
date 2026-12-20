@@ -765,7 +765,9 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
     if isRaid and showRoles and groupBy ~= "ROLE" and not plan.custom then
         builder.Description(ns.L["Your saved raid layout keeps its previous sorting until you move a role or change a sort option."])
     end
-    if plan.damage then
+    if plan.damage and ns.Client and ns.Client.isForever then
+        builder.Description(ns.L["On Forever, talent groups may not identify a melee or ranged specialization. Players whose damage type is unknown sort last within DPS. Sorting uses available data outside combat and never requests inspections."])
+    elseif plan.damage then
         builder.Description(ns.L["Classes with both melee and ranged DPS come last within DPS until their specialization is known. QUI uses available inspect data without requesting inspections. The split updates outside combat."])
     elseif showRoles and showClasses then
         builder.Description(ns.L["After a roster change in combat, only the first order applies until combat ends."])

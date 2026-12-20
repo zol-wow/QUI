@@ -2623,19 +2623,44 @@ local function UpdateAnchorFrames()
     end
 end
 
--- Track only mixed-class damage dealers seen while ordering the current
--- roster. GUIDs survive a slot swap. Never inspect a unit to fill a gap.
+-- Keep passive results (including inspections without an item level) while
+-- their GUID stays in the group. Role and frame visibility can both change.
 do
     local members = {}
-    local generation = 0
+    local inspector = ns.TooltipInspect
 
-    function _state.BeginDamageRoster()
-        generation = generation + 1
+    function _state.MemberOrderActive(raid)
+        -- The first header layout can run before Initialize finishes.
+        if QUI_GF.testMode then return false end
+        if not (_pending.initSafe or _state.inInitSafeWindow) and
+            (not QUI_GF.initialized or not _state.cachedModuleEnabled) then return false end
+        local db = GetSettings()
+        if not db or not db.enabled then return false end
+        local scope = db[raid and "raid" or "party"]
+        return not scope or scope.enabled ~= false
+    end
+
+    local function SplitActive(raid)
+        local layout = GetLayoutSettings(raid)
+        return layout and Order.SplitDPS(layout, raid) and _state.MemberOrderActive(raid)
     end
 
     function _state.PruneDamageRoster()
+        if not next(members) or InCombatLockdown() then return end
+        local raid = IsInRaid()
+        if not SplitActive(raid) then
+            wipe(members)
+            return
+        end
+        local prefix = raid and "raid" or "party"
+        local count = raid and GetNumGroupMembers() or GetNumSubgroupMembers()
+        for i = 1, count do
+            local guid = UnitGUID(prefix .. i)
+            if not IsSecretValue(guid) and members[guid] then members[guid].present = true end
+        end
         for guid, member in pairs(members) do
-            if member.generation ~= generation then members[guid] = nil end
+            if not member.present then members[guid] = nil end
+            member.present = nil
         end
     end
 
@@ -2647,6 +2672,7 @@ do
         if not plan.damage or role ~= "DAMAGER" then return end
         local kind = Order.DamageType(classFile)
         if kind or classFile == "UNKNOWN" or not unit or InCombatLockdown() then return kind end
+        if not _state.MemberOrderActive(IsInRaid()) then return end
         if rosterName and not _state.UnitNameMatchesRoster(unit, rosterName) then return end
         if _state.IsPlayerUnit(unit) then
             local specID = Helpers.GetCurrentSpecID()
@@ -2657,44 +2683,48 @@ do
         if IsSecretValue(guid) or not guid then return end
         local member = members[guid]
         if not member or member.classFile ~= classFile then
-            member = { classFile = classFile }
+            -- A previous tooltip hover may still suppress a new inspection.
+            -- This lookup must never queue work or read live inspection data.
+            local cached = inspector and inspector:GetCachedPlayerData(unit)
+            member = { classFile = classFile, kind = Order.DamageType(classFile, cached and cached.specID) }
             members[guid] = member
         end
-        member.generation = generation
         return member.kind
     end
 
-    local function OnInspectReady(guid, unit)
-        if not _state.cachedModuleEnabled or InCombatLockdown() or IsSecretValue(guid) then return end
+    local function OnInspectReady(guid, unit, data)
+        if InCombatLockdown() or IsSecretValue(guid) then return end
         local member = members[guid]
-        if not member or IsSecretValue(unit) or not unit then return end
+        if not member or IsSecretValue(unit) or not unit or not SplitActive(IsInRaid()) then return end
         local current = UnitGUID(unit)
         if IsSecretValue(current) or current ~= guid then return end
-        local getSpec = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization or GetInspectSpecialization
-        if not getSpec then return end
-        local specID = getSpec(unit)
-        local kind
-        if not IsSecretValue(specID) then kind = Order.DamageType(member.classFile, specID) end
+        local specID
+        if data then
+            specID = data.specID
+        else
+            specID = inspector:ReadInspectedSpecID(unit)
+        end
+        -- An incomplete response says nothing about a previous good read.
+        if not specID then return end
+        local kind = Order.DamageType(member.classFile, specID)
         if member.kind ~= kind then
             member.kind = kind
             _state.ScheduleMemberOrder()
         end
     end
-    if ns.TooltipInspect and ns.TooltipInspect.RegisterInspectReadyCallback then
-        ns.TooltipInspect:RegisterInspectReadyCallback(OnInspectReady)
+    if inspector and inspector.RegisterInspectReadyCallback then
+        inspector:RegisterInspectReadyCallback(OnInspectReady)
     end
 
     function _state.DamageSpecChanged(unit)
+        if IsSecretValue(unit) or type(unit) ~= "string" then return end
         local raid = IsInRaid()
-        local layout = GetLayoutSettings(raid)
-        if not layout or not Order.SplitDPS(layout, raid) then return end
-        if IsSecretValue(unit) or not unit then
-            wipe(members)
-        elseif unit ~= "player" then
+        if not SplitActive(raid) then return end
+        if unit ~= "player" then
+            if not unit:match(raid and "^raid%d+$" or "^party%d+$") then return end
             local guid = UnitGUID(unit)
-            if IsSecretValue(guid) or not guid then
-                wipe(members)
-            elseif members[guid] then
+            if IsSecretValue(guid) or not guid then return end
+            if members[guid] then
                 members[guid].kind = nil
             elseif not _state.IsPlayerUnit(unit) then
                 return
@@ -3034,7 +3064,7 @@ local function ApplySecondaryOrder(header)
 end
 
 function _state.ScheduleMemberOrder()
-    if _state.orderRefreshPending then return end
+    if _state.orderRefreshPending or not _state.MemberOrderActive(IsInRaid()) then return end
     if InCombatLockdown() then
         _pending.visibilityUpdate = true
         return
@@ -3042,20 +3072,21 @@ function _state.ScheduleMemberOrder()
     _state.orderRefreshPending = true
     C_Timer.After(0, function()
         _state.orderRefreshPending = nil
-        if InCombatLockdown() then
-            _pending.visibilityUpdate = true
-        else
-            _state.RefreshMemberOrder()
-        end
+        _state.RefreshMemberOrder()
     end)
 end
 
--- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility. The secure
--- header also rebinds on any UNIT_NAME_UPDATE, even for an unrelated unit.
-local function OnHeaderEvent(header, event)
-    if event == "UNIT_NAME_UPDATE" and header._quiSecondaryOrder and header:IsVisible() then
+-- The native OnShow rebinds children even when only a parent was hidden.
+-- Wait until all secure handlers have run before restoring extra priorities.
+local function ScheduleVisibleOrder(header)
+    if header._quiSecondaryOrder and header:IsVisible() then
         _state.ScheduleMemberOrder()
     end
+end
+
+-- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility.
+local function OnHeaderEvent(header, event)
+    if event == "UNIT_NAME_UPDATE" then ScheduleVisibleOrder(header) end
 end
 
 function _state.ConfigureMemberOrder(header, plan, group)
@@ -3071,6 +3102,7 @@ function _state.ConfigureMemberOrder(header, plan, group)
         if not header._quiOrderHook then
             header._quiOrderHook = true
             header:HookScript("OnEvent", OnHeaderEvent)
+            header:HookScript("OnShow", ScheduleVisibleOrder)
         end
     elseif header._quiSecondaryOrder then
         header._quiSecondaryOrder = nil
@@ -3174,15 +3206,37 @@ end
 -- Spec changes affect only member order. Rebuild existing include lists or
 -- reapply the extra priorities without scheduling a full roster refresh.
 function _state.RefreshMemberOrder()
-    local db = GetSettings()
-    if not db or not db.enabled or QUI_GF.testMode then return end
     local raid = IsInRaid()
+    if not _state.MemberOrderActive(raid) then return end
+    if InCombatLockdown() then
+        _pending.visibilityUpdate = true
+        return
+    end
+    local db = GetSettings()
     if raid and _state.UseRaidNameListSections(db) then
         ConfigureRaidGroupHeaders()
     elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
         ConfigurePartyHeader(QUI_GF.headers.party)
     else
         _state.ApplyMemberOrder()
+    end
+    -- Each target button keeps its partyNtarget unit when header children
+    -- swap. Their unit attribute hooks have now updated the member map.
+    if not raid and ns.QUI_GroupFramePartyTargets then
+        ns.QUI_GroupFramePartyTargets:Reanchor(QUI_GF)
+    end
+    -- Child hooks update the unit and strips. A standalone permutation has
+    -- no deferred roster pass to redraw the other aura elements.
+    local auras = ns.QUI_GroupFrameAuras
+    if auras and auras.RefreshFrame then
+        for _, frames in pairs(QUI_GF.unitFrameMap) do
+            for _, frame in ipairs(frames) do
+                if frame._quiRosterAuraDirty and frame:IsVisible() then
+                    auras:RefreshFrame(frame)
+                    frame._quiRosterAuraDirty = nil
+                end
+            end
+        end
     end
 end
 
@@ -4123,7 +4177,6 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     local selfHeader = QUI_GF.headers.self
     local useRaidSections = UseRaidSectionHeaders(db)
 
-    _state.BeginDamageRoster()
     if QUI_GF.headers.party then ConfigurePartyHeader(QUI_GF.headers.party) end
 
     if useRaidSections then
@@ -4216,8 +4269,10 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     if skipDeferredRefresh then return end
 
     C_Timer.After(0, function()
+        if not QUI_GF.initialized then return end
         ApplyChildFrameLayout()
         RebuildUnitFrameMap()
+        if ns.QUI_GroupFramePartyTargets then ns.QUI_GroupFramePartyTargets:Reanchor(QUI_GF) end
         QUI_GF:RefreshAllFrames()
         UpdateAnchorFrames()
 
@@ -5077,8 +5132,8 @@ local function OnEvent(self, event, arg1, ...)
             UpdateAnchorFrames()
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
-        _state.ClearDamageRoster()
         C_Timer.After(0.5, function()
+            if not QUI_GF.initialized or not _state.cachedModuleEnabled then return end
             -- ADDON_LOADED may precede player/roster data on a cold login.
             -- Keep this pending if visibility updates must wait for combat.
             _pending.headerRosterRefresh = true

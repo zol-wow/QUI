@@ -136,8 +136,8 @@ function Order.Section(plan, role, classFile, subgroup)
     return tostring(subgroup or 0), subgroup or 99
 end
 
--- Both preview rosters include mixed classes. Use representative sample
--- specs so the party shows both priorities without consulting live units.
+-- Forever talent groups need not identify a damage specialization. Leave
+-- mixed preview classes unresolved there unless a known spec was supplied.
 local previewSpecs = { DRUID = 103, SHAMAN = 262, HUNTER = 254, DEMONHUNTER = 577 }
 
 function Order.SortPreview(members, layout, isRaid, db, hasHidden)
@@ -146,12 +146,13 @@ function Order.SortPreview(members, layout, isRaid, db, hasHidden)
     local useList = hasHidden or (isRaid and (selfFirst or ((layout.groupBy or "GROUP") ~= "GROUP"
         and (layout.limitGroupsByRaidSize or layout.hideBenchGroupsInMythic))))
     local plan = Order.Resolve(layout, isRaid, useList)
+    local useSampleSpecs = not (ns.Client and ns.Client.isForever)
     local ownSection
     for _, m in ipairs(members) do
         m.index, m.isPlayer, m.sortName = m.sourceIndex, m.isSelf, m.name
         m.role, m.classFile = Order.Role(m.role), Order.Class(m.class)
         if plan.damage and m.role == "DAMAGER" then
-            m.damageType = Order.DamageType(m.classFile, m.specID or previewSpecs[m.classFile])
+            m.damageType = Order.DamageType(m.classFile, m.specID or (useSampleSpecs and previewSpecs[m.classFile]))
         end
         local _, section = Order.Section(plan, m.role, m.classFile, m.group)
         m.section = section
