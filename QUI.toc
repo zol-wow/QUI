@@ -173,6 +173,7 @@ core\aura_preview.lua
 # settings styling. Lives in core because BOTH QUI_GroupFrames (runtime) and
 # QUI_Options (settings preview) consume it.
 core\group_frame_chrome.lua
+core\group_frame_nicknames.lua
 core\group_frame_order.lua
 
 

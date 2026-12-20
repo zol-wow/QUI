@@ -1069,21 +1069,33 @@ function QUI_GFCC:RegisterAllFrames()
     local GF = ns.QUI_GroupFrames
     if not GF or not GF.headers then return end
 
-    for _, headerKey in ipairs({"party", "raid", "self"}) do
-        RegisterHeaderChildren(GF.headers[headerKey])
+    if not GF.IsScopeEnabled or GF:IsScopeEnabled("party") then
+        RegisterHeaderChildren(GF.headers.party)
+        RegisterHeaderChildren(GF.headers.self)
     end
 
-    if GF.raidGroupHeaders then
-        for _, header in ipairs(GF.raidGroupHeaders) do
-            RegisterHeaderChildren(header)
+    if not GF.IsScopeEnabled or GF:IsScopeEnabled("raid") then
+        RegisterHeaderChildren(GF.headers.raid)
+        if GF.raidGroupHeaders then
+            for _, header in ipairs(GF.raidGroupHeaders) do
+                RegisterHeaderChildren(header)
+            end
+        end
+        RegisterHeaderChildren(GF.spotlightHeader)
+    end
+
+    local bosses = ns.QUI_GroupFrameFriendlyBosses
+    if bosses and bosses.buttons then
+        for _, button in ipairs(bosses.buttons) do
+            SetupFrameClickCast(button)
         end
     end
-
-    RegisterHeaderChildren(GF.spotlightHeader)
     local pets = ns.QUI_GroupFramePets
     if pets then
-        for _, header in pairs(pets.headers) do
-            RegisterHeaderChildren(header)
+        for scope, header in pairs(pets.headers) do
+            if not GF.IsScopeEnabled or GF:IsScopeEnabled(scope) then
+                RegisterHeaderChildren(header)
+            end
         end
     end
 

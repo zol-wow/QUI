@@ -362,6 +362,69 @@ local function SyncSymbols(state, host, settings, slots, filter, canCreate, secr
     return complete
 end
 
+-- A separate actionable slot can lift the health fill out of a faded frame
+-- even when the overlay is off or its filter also shows non-actionable types.
+-- Only the outer container receives health and range alpha. The native slot
+-- owns presence and color, and follows the real bar's fill by anchoring.
+local function StyleHealthReveal(slot, fill, colors)
+    PrepareSlot(slot)
+    local texture = slot._quiRevealFill or slot:CreateTexture(nil, "BACKGROUND")
+    slot._quiRevealFill = texture
+    slot:ClearDispelTypeTextures()
+    texture:ClearAllPoints()
+    texture:SetAllPoints(fill)
+    texture:SetTexture(fill:GetTexture())
+    slot:AddDispelTypeTexture(texture, {
+        style = STYLE_PRESERVE_ASSET,
+        showWhenHarmful = true,
+        showWhenHelpful = false,
+        showWithoutDispelType = true,
+        customDispelColorMap = F.BuildColorMap(colors),
+    })
+end
+
+function F.SyncHealthReveal(frame, unit, health, healer)
+    local container = frame._quiHealthReveal
+    if not (health and health.fadeHealthy == true and health.revealDispellable ~= false
+            and (tonumber(health.healthyAlpha) or 0.5) < 1) then
+        if container then
+            container:SetAlpha(0)
+            container:SetEnabled(false)
+        end
+        return true
+    end
+    local bar = frame.healthBar
+    local fill = bar and bar:GetStatusBarTexture()
+    if not fill then return false end
+    local overlay = healer and healer.dispelOverlay
+    local colors = overlay and overlay.colors
+    if not container then
+        container = CreateFrame("AuraContainer", nil, frame, "CustomAuraContainerTemplate")
+        container:SetSize(1, 1)
+        container:SetPoint("TOPLEFT", frame, "TOPLEFT")
+        container:SetFrameLevel(bar:GetFrameLevel())
+        container:SetIgnoreParentAlpha(true)
+        container:SetAlpha(0)
+        container:SetUnit(unit)
+        -- The native provider calls initializeFrame before applying access
+        -- restrictions. This is the only styling window for a combat join.
+        container.revealSlot = container:AddAuraSlot("healthReveal", BY_ME_FILTER, {
+            initializeFrame = function(slot) StyleHealthReveal(slot, fill, colors) end,
+        })
+        frame._quiHealthReveal = container
+    else
+        container:SetUnit(unit)
+        if InCombat() or AurasAreSecret() then
+            container:SetEnabled(true)
+            return false
+        end
+        container:SetFrameLevel(bar:GetFrameLevel())
+        StyleHealthReveal(container.revealSlot, fill, colors)
+    end
+    container:SetEnabled(true)
+    return true
+end
+
 -- Container visibility = configured AND alive. Aura presence stays fully
 -- engine-driven inside the slots; this only mirrors the legacy rule that a
 -- nonexistent or dead/ghost unit wears no dispel visuals. Show/Hide touch the

@@ -39,6 +39,7 @@ end
 local function EngineRendersElement(element)
     if not element then return false end
     local mode = element.mode
+    if mode == "tracked" and element.showWhenMissing == true then return false end
     if mode == "missingRaidBuff" then return true end
     -- Readable matches retain the single winning outline for overlapping
     -- borders and support debuffs that the client can't filter on allies.
@@ -50,6 +51,7 @@ QUI_GFA.EngineRendersElement = EngineRendersElement
 -- Passive art on a secure slot. No visibility callbacks or presence reads.
 local function FeederRendersElement(element)
     return element ~= nil and element.mode == "tracked"
+        and element.showWhenMissing ~= true
         and (element.displayType == "healthTint" or element.displayType == "border")
 end
 QUI_GFA.FeederRendersElement = FeederRendersElement
@@ -1068,6 +1070,7 @@ local function RenderFrameElements(frame, cache, dirty)
 
     if not auras or auras.enabled == false then
         if ns.QUI_GFBorderFeeder then ns.QUI_GFBorderFeeder.Clear(frame) end
+        if ns.QUI_GFMissingAuras then ns.QUI_GFMissingAuras.Clear(frame) end
         ReleaseAllRenderedElements(frame, Render)
         return
     end
@@ -1220,6 +1223,7 @@ function QUI_GFA.ApplyRangeGate(frame, inRange)
         if not (unit and GF and GF.CheckUnitRange) then return end
         inRange = GF.CheckUnitRange(unit)
     end
+    if frame._quiMissingAuras then ns.QUI_GFMissingAuras.ApplyRange(frame, inRange) end
     local mouseEnabled = false
     if not IsSecretValue(inRange) then mouseEnabled = inRange ~= false end
     local replay
@@ -1248,10 +1252,11 @@ QueueContainerCombatWork = function(frame)
     AuraGlue.QueueRegenWork(frame, ReplayContainerCombatWork)
 end
 
-local _activeElems, _activeBorders = {}, {}
+local _activeElems, _activeBorders, _activeMissing = {}, {}, {}
 local function ResolveContainerElements(frame)
     wipe(_activeElems)
     wipe(_activeBorders)
+    wipe(_activeMissing)
     local auras = GetFrameAuraSettings(frame)
     if not auras or auras.enabled == false then return _activeElems, _activeBorders end
     AuraModel.EnsureSeeded(auras, BucketFnFor(frame))
@@ -1260,7 +1265,9 @@ local function ResolveContainerElements(frame)
     local role, isSelf = FrameRoleGate(frame)
     for i = 1, #elements do
         local e = elements[i]
-        if e.mode == "tracked" and e.displayType == "border" then
+        if e.mode == "tracked" and e.showWhenMissing == true then
+            _activeMissing[#_activeMissing + 1] = e
+        elseif e.mode == "tracked" and e.displayType == "border" then
             _activeBorders[#_activeBorders + 1] = e
         elseif (e.mode == "filterStrip" or e.mode == "tracked")
             and AuraModel.ElementAppliesToRole(e, role, isSelf) then
@@ -1290,6 +1297,9 @@ local function ApplyElementPass(frame, allowCreate)
         and ns.QUI_GroupFrameAuraBorderCurve(frame._isRaid) or nil
     local profileOverrides = QUI_GFA.ProfileOverrides(auras, GetDB(), "groupauras", curve)
     local elems, borders, role, isSelf = ResolveContainerElements(frame)
+    if ns.QUI_GFMissingAuras then
+        ns.QUI_GFMissingAuras.Sync(frame, unit, _activeMissing, role, isSelf)
+    end
     local BorderFeeder = ns.QUI_GFBorderFeeder
     if BorderFeeder and not BorderFeeder.Sync(frame, unit, borders, role, isSelf) then
         QueueContainerCombatWork(frame)
@@ -1335,6 +1345,9 @@ local function ApplyElementPass(frame, allowCreate)
     if Feeder then
         local vdb = GetVisualDBForFrame(frame)
         local health = vdb and vdb.health
+        if not Feeder.SyncHealthReveal(frame, unit, health, vdb and vdb.healer) then
+            QueueContainerCombatWork(frame)
+        end
         if not Feeder.Sync(frame, unit, allowCreate == true, vdb and vdb.healer,
                 health and health.healthFillDirection) then
             QueueContainerCombatWork(frame)
@@ -1363,6 +1376,10 @@ end
 QUI_GFA.UpdateStripContainers = UpdateStripContainers
 
 function QUI_GFA.TrackedAssistStale(frame)
+    local missing = frame and frame._quiMissingAuras
+    if missing and missing.unit and ns.QUI_GFMissingAuras.Eligible(missing.unit) ~= missing.eligible then
+        return true
+    end
     local pool = frame and frame._quiAuraContainers
     if not pool then return false end
     local AuraSlots = ns.AuraSlots
@@ -1392,6 +1409,7 @@ end
 
 local function DisableStripContainers(frame)
     if not frame then return end
+    if ns.QUI_GFMissingAuras then ns.QUI_GFMissingAuras.Clear(frame) end
     if ns.QUI_GFBorderFeeder then ns.QUI_GFBorderFeeder.Clear(frame) end
     local pool = frame._quiAuraContainers
     if not pool or #pool == 0 then return end
@@ -1577,6 +1595,8 @@ if ns.AuraEvents then
         if not frames then return end
         local nFrames = #frames
         if nFrames == 0 then return end
+        -- A fade exception is independent of aura strips and overlay settings.
+        if GF.UpdateFadeDispel then GF.UpdateFadeDispel(frames) end
         if not AnyVisibleFrameHasActiveAuraConsumers(frames, nFrames) then
             if auraStats then auraStats.noConsumerSkips = auraStats.noConsumerSkips + 1 end
             return
@@ -1669,26 +1689,32 @@ end
 -- dispatch, and need not produce a readable UNIT_AURA. The shared router
 -- requests fresh scans on lift.
 do
-    local pending = false
-    local function RefreshBorderContext()
-        pending = false
+    local pending, spellsChanged = false, false
+    local function RefreshTrackedContext()
+        local refreshSpells = spellsChanged
+        pending, spellsChanged = false, false
         local GF = ns.QUI_GroupFrames
         local borders = ns.QUI_GFBorderFeeder
-        if not (borders and GF and GF.unitFrameMap) then return end
+        if not (GF and GF.unitFrameMap) then return end
         local restricted = AurasAreSecret()
         for unit, frames in pairs(GF.unitFrameMap) do
             for _, frame in ipairs(frames) do
                 local state = frame._quiBorderFeeder
-                if state and state.unit == unit then
-                    if restricted then
+                local missing = frame._quiMissingAuras
+                local hasBorder = state and state.unit == unit
+                local hasMissing = missing and missing.unit == unit
+                if hasBorder or hasMissing then
+                    if hasBorder and restricted then
                         local cache = unitAuraCache[unit]
                         if cache then cache.hasFullScan = false end
                         borders.UpdateSource(frame, false)
                     end
                     local role, isSelf = FrameRoleGate(frame)
-                    if state.role ~= role or state.isSelf ~= isSelf then
+                    if (hasBorder and (state.role ~= role or state.isSelf ~= isSelf))
+                        or (hasMissing and (refreshSpells or missing.role ~= role or missing.isSelf ~= isSelf
+                            or missing.eligible ~= ns.QUI_GFMissingAuras.Eligible(unit))) then
                         UpdateStripContainers(frame)
-                        if not restricted then QUI_GFA:RefreshFrame(frame) end
+                        if hasBorder and not restricted then QUI_GFA:RefreshFrame(frame) end
                     end
                 end
             end
@@ -1698,10 +1724,13 @@ do
     events:RegisterEvent("ADDON_RESTRICTION_STATE_CHANGED")
     events:RegisterEvent("GROUP_ROSTER_UPDATE")
     events:RegisterEvent("PLAYER_ROLES_ASSIGNED")
-    events:SetScript("OnEvent", function()
+    events:RegisterEvent("SPELLS_CHANGED")
+    events:RegisterEvent("COOLDOWN_VIEWER_DATA_LOADED")
+    events:SetScript("OnEvent", function(_, event)
+        if event == "SPELLS_CHANGED" or event == "COOLDOWN_VIEWER_DATA_LOADED" then spellsChanged = true end
         if pending then return end
         pending = true
-        C_Timer.After(0, RefreshBorderContext)
+        C_Timer.After(0, RefreshTrackedContext)
     end)
 end
 
