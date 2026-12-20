@@ -1314,10 +1314,14 @@ end
 
 -- Copies and the editor must agree on implicit values before a display
 -- is expanded, including for previously unopened specialization buckets.
-function AurasEditor.PrepareTrackedDisplay(element)
+function AurasEditor.PrepareTrackedDisplay(element, groupFrames)
     local display = element.displayType
     if display ~= "healthTint" and display ~= "square" and display ~= "bar" and display ~= "border" then return end
-    if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
+    -- Keep absent colors implicit for displays whose native fallback is white.
+    local implicitWhite = groupFrames and (display == "square" or element.showWhenMissing == true)
+    if type(element.color) ~= "table" then
+        if implicitWhite then element.color = nil else element.color = { 0.2, 0.8, 0.2, 1 } end
+    end
     if display == "healthTint" and type(element.healthTint) ~= "table" then
         element.healthTint = {}
     elseif display == "bar" and type(element.bar) ~= "table" then
@@ -1492,7 +1496,7 @@ local function AddTrackedConfig(ctx, element)
     local caps = ctx.caps
     local simple = caps.simpleMode == true
 
-    AurasEditor.PrepareTrackedDisplay(element)
+    AurasEditor.PrepareTrackedDisplay(element, caps.showWhenMissing)
     AddTrackedSpellListEditor(ctx, element)
 
     local displayOptions = BuildTrackedDisplayOptions(caps.trackedDisplayTypes)

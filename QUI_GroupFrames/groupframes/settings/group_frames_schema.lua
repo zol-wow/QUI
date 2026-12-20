@@ -1449,10 +1449,6 @@ local function RenderSpotlightSection(sectionHost, ctx)
     end
 
     local function onSpotlightChange(structural)
-        if spotlight.enabled and not spotlight.filterTank and not spotlight.filterHealer then
-            spotlight.filterTank = true
-        end
-
         local layoutMode = ns.QUI_LayoutMode
         if layoutMode and layoutMode.SetElementEnabled then
             layoutMode:SetElementEnabled("spotlightFrames", spotlight.enabled == true)
@@ -1460,15 +1456,23 @@ local function RenderSpotlightSection(sectionHost, ctx)
 
         RefreshSpotlight()
         if UpdateSpotlightRows then UpdateSpotlightRows() end
-        if structural then
+        if structural == true then
             NotifyProvider("spotlightFrames", true)
             RequestTabRepaint(ctx)
         end
     end
 
+    local function onFilterChange(structural)
+        if spotlight.enabled and not spotlight.filterTank and not spotlight.filterHealer then
+            spotlight.filterTank = true
+        end
+
+        onSpotlightChange(structural)
+    end
+
     local enableCard = builder.Card()
     local enableCheckbox = gui:CreateFormCheckbox(enableCard.frame, nil, "enabled", spotlight, function()
-        onSpotlightChange()
+        onFilterChange()
     end, {
         description = ns.L["Enable a separate Spotlight group for pinned raid members."],
     })
@@ -1479,17 +1483,17 @@ local function RenderSpotlightSection(sectionHost, ctx)
     builder.Header(ns.L["Filter"])
     local filterCard = builder.Card()
     local filterModeDropdown = gui:CreateFormDropdown(filterCard.frame, nil, SPOTLIGHT_FILTER_OPTIONS, "filterMode", spotlight, function()
-        onSpotlightChange(true)
+        onFilterChange(true)
     end, {
         description = ns.L["Pin members by role or by a manual character-name list."],
     })
     filterCard.AddRow(track(optionsAPI.BuildSettingRow(filterCard.frame, ns.L["Filter By"], filterModeDropdown)))
 
     if spotlight.filterMode == "ROLE" then
-        local tankCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterTank", spotlight, onSpotlightChange, {
+        local tankCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterTank", spotlight, onFilterChange, {
             description = ns.L["Include tanks in the Spotlight group."],
         })
-        local healerCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterHealer", spotlight, onSpotlightChange, {
+        local healerCheckbox = gui:CreateFormCheckbox(filterCard.frame, nil, "filterHealer", spotlight, onFilterChange, {
             description = ns.L["Include healers in the Spotlight group."],
         })
         filterCard.AddRow(
@@ -2613,7 +2617,7 @@ PrepareCopyDefaults = function(key, settings, mode)
                 if type(bucket) == "table" then
                     for _, element in ipairs(bucket) do
                         if type(element) == "table" and element.mode == "tracked" then
-                            AurasEditor.PrepareTrackedDisplay(element)
+                            AurasEditor.PrepareTrackedDisplay(element, true)
                         end
                     end
                 end
