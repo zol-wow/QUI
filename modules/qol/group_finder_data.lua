@@ -27,7 +27,7 @@ function Finder.InCombat()
 end
 
 function Finder.Available()
-    if not api or Finder.InCombat() then return false end
+    if not api or Finder.InCombat() or Finder.chatPending then return false end
     if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
         local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
         return ok and Flag(locked) == false
@@ -51,8 +51,12 @@ local function Providers(data, classes)
     if not missing then return 0 end
 end
 
-local lust = { "shaman", "mage", "hunter", "evoker" }
-local resurrection = { "druid", "deathknight", "warlock", "paladin" }
+local lust = { "shaman", "mage", "hunter" }
+local resurrection = { "druid", "warlock", "paladin" }
+if not forever then
+    lust[#lust + 1] = "evoker"
+    resurrection[#resurrection + 1] = "deathknight"
+end
 local soloRoles = { tank = "LEADER_ROLE_TANK", healer = "LEADER_ROLE_HEALER", dps = "LEADER_ROLE_DAMAGER" }
 local function Composition(data)
     local counts = Fetch(api.GetSearchResultMemberCounts, data.id)
@@ -157,7 +161,7 @@ local function Member(id, index, privacy)
     return data
 end
 
-local function Empowered()
+function Finder.Empowered()
     if not _G.LFGListUtil_IsEntryEmpowered then return false end
     local ok, enabled = pcall(_G.LFGListUtil_IsEntryEmpowered)
     return ok and Flag(enabled) == true
@@ -165,7 +169,7 @@ end
 
 function Finder.Applicants(panel, cfg)
     local rows = {}
-    if not Empowered() or not api.GetApplicantMemberInfo then return rows end
+    if not Finder.Empowered() or not api.GetApplicantMemberInfo then return rows end
     local list = Readable(panel.applicants)
     if not list then return rows end
     for i = 1, #list do
@@ -208,7 +212,7 @@ function Finder.Activate(panel, cfg, row)
         return element and Number(element.resultID) == row.id
     end
     if row.applicant then
-        if cfg.applicants == true and Empowered() then box:ScrollToElementDataByPredicate(Matches) end
+        if cfg.applicants == true and Finder.Empowered() then box:ScrollToElementDataByPredicate(Matches) end
         return
     end
     if secret(panel.searching) or panel.searching then return end

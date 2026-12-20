@@ -5,17 +5,21 @@ ns.GroupFinder = Finder
 
 -- Only these symbols can be read. All numbers count present players unless
 -- the field describes an opening, the leader or the listing itself.
-Finder.classes = {
+local allClasses = {
     "DEATHKNIGHT", "DEMONHUNTER", "DRUID", "EVOKER", "HUNTER", "MAGE",
     "MONK", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR",
 }
+-- Keep imported expressions valid across clients, but only query the active roster.
+Finder.classes = ns.Client and ns.Client.isForever and {
+    "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR",
+} or allClasses
 local fields = {
     tank = true, healer = true, dps = true, members = true,
     opentank = true, openhealer = true, opendps = true,
     rating = true, required = true, pvp = true, ilvl = true, age = true,
     hasbl = true, hasbr = true,
 }
-for _, class in ipairs(Finder.classes) do fields[class:lower()] = true end
+for _, class in ipairs(allClasses) do fields[class:lower()] = true end
 
 local compare = {
     ["="]  = function(a, b) return a == b end,

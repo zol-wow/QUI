@@ -214,10 +214,11 @@ local function BuildFilter(view)
     local box = Field(frame, 10, 34, WIDTH - 105, 256)
     view.box = box
     local function Save(cfg, value)
+        if cfg.expression ~= value then view.page, view.revealed = 1, false end
         cfg.expression = value
         local gui = _G.QUI and _G.QUI.GUI
         if gui and gui.RefreshWidgetInstances then gui:RefreshWidgetInstances() end
-        if box:HasFocus() then box:ClearFocus() else RefreshView(view, true) end
+        if box:HasFocus() then box:ClearFocus() else RefreshView(view) end
     end
     view.review = Button(frame, WIDTH - 106, 58, 96, "", function()
         view.reviewOnly = not view.reviewOnly
@@ -236,7 +237,7 @@ local function BuildFilter(view)
         Save(cfg, value)
     end)
     box:SetScript("OnEditFocusLost", function()
-        if frame:IsVisible() then RefreshView(view, true) end
+        if frame:IsVisible() then RefreshView(view) end
     end)
     Button(frame, WIDTH - 88, 34, 78, ns.L["Clear"], function()
         local cfg = Settings()
@@ -317,6 +318,9 @@ local function Stop(view)
         for _, button in ipairs(view.buttons) do
             UI.HideTooltipOption(button)
             button.data, button.pressed = nil, nil
+            button.title:SetText("")
+            button.tag:SetText("")
+            button.stats:SetText("")
         end
     end
 end
@@ -461,6 +465,7 @@ function Finder.Refresh()
         if forever then
             Attach(_G.LFGBrowseFrame)
         elseif list then
+            watcher:RegisterEvent("PARTY_LEADER_CHANGED")
             Attach(list.SearchPanel)
             Attach(list.ApplicationViewer, true)
             if not Finder.InCombat() then AttachNotes(_G.LFGListApplicationDialog) end
@@ -474,28 +479,67 @@ function Finder.Refresh()
     RefreshNotes()
 end
 
-local queued, resetPage
-watcher:SetScript("OnEvent", function(_, event, addon)
+local queued
+local function RefreshLists()
+    queued = nil
+    for panel, view in pairs(views) do
+        if panel:IsVisible() then RefreshView(view) end
+    end
+    if notes and notes:IsShown() and not Finder.Available() then RefreshNotes() end
+end
+
+local function SyncAvailability()
+    local available = Finder.Available()
+    for panel, view in pairs(views) do
+        if panel:IsVisible() and (not view.frame or view.frame:IsShown() ~= available) then
+            RefreshView(view)
+        end
+    end
+    -- Quick Join can open the dialog independently of either list.
+    if notes and notes:GetParent():IsVisible() and notes:IsShown() ~= available then RefreshNotes() end
+end
+
+local function CheckRestrictions()
+    Finder.chatPending = nil
+    SyncAvailability()
+end
+
+watcher:SetScript("OnEvent", function(_, event, arg1, state)
     if event == "ADDON_LOADED" then
-        if addon == "Blizzard_GroupFinder" or addon == "Blizzard_GroupFinder_VanillaStyle" then Finder.Refresh() end
+        if arg1 == "Blizzard_GroupFinder" or arg1 == "Blizzard_GroupFinder_VanillaStyle" then Finder.Refresh() end
     elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_REGEN_DISABLED" then
         -- Suspend on the event itself, even before lockdown is observable.
         Finder.combatStarted = event == "PLAYER_REGEN_DISABLED"
         Finder.Refresh()
+    elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        -- Activation is announced before the lockdown API reflects it.
+        if Helpers.HasSecretValue(arg1, state) or not arg1
+            or (arg1 == Enum.AddOnRestrictionType.Chat and state ~= Enum.AddOnRestrictionState.Inactive) then
+            Finder.chatPending = true
+            SyncAvailability()
+        end
+        C_Timer.After(0, CheckRestrictions)
     else
-        if event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then resetPage = true end
-        if queued then return end
-        -- Let native lists settle and combine bursts of per-result updates.
-        for panel in pairs(views) do
+        local completed = event == "LFG_LIST_SEARCH_RESULTS_RECEIVED"
+        local permissions = event == "PARTY_LEADER_CHANGED" or event == "GROUP_ROSTER_UPDATE"
+        if queued and not completed and not permissions then return end
+        for panel, view in pairs(views) do
             if panel:IsVisible() then
-                queued = true
-                C_Timer.After(0.1, function()
-                    queued = nil
-                    for _, view in pairs(views) do RefreshView(view, resetPage) end
-                    resetPage = nil
-                    if not Finder.Available() then RefreshNotes() end
-                end)
-                break
+                -- Apply the reset to this search now. The timer may outlive the window.
+                if completed and not view.applicants then
+                    view.page, view.revealed = 1, false
+                    if view.cover then UpdateCover(view, Settings()) end
+                elseif permissions and view.applicants and (view.revealed or (view.rows and #view.rows > 0))
+                    and not Finder.Empowered() then
+                    -- Revoke access immediately even when a refresh is already pending.
+                    Stop(view)
+                    if view.cover then UpdateCover(view, Settings()) end
+                end
+                -- Let native lists settle and combine bursts of per-result updates.
+                if not queued then
+                    queued = true
+                    C_Timer.After(0.1, RefreshLists)
+                end
             end
         end
     end

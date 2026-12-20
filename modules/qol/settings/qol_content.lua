@@ -1335,8 +1335,8 @@ local function BuildGroupFinder(L, db)
     s.AddRow(Slider("minRating", ns.L["Minimum Leader Rating"], 0, 5000, 50, ns.L["Minimum overall dungeon score of the group leader."]),
         Slider("maxItemLevel", ns.L["Max Required Item Level"], 0, 1000, 1, ns.L["Hide groups that require a higher item level."]))
     s.AddRow(Slider("maxAge", ns.L["Max Listing Age (min)"], 0, 120, 1, ns.L["Hide listings older than this many minutes."]))
-    s.AddRow(Check("requireBL", ns.L["Require Bloodlust"], ns.L["Look for a shaman, mage, hunter or evoker."]),
-        Check("requireBR", ns.L["Require Battle Resurrection"], ns.L["Look for a druid, death knight, warlock or paladin."]))
+    s.AddRow(Check("requireBL", ns.L["Require Bloodlust"], ns.L["Look for a shaman, mage or hunter. Retail also counts evokers."]),
+        Check("requireBR", ns.L["Require Battle Resurrection"], ns.L["Look for a druid, warlock or paladin. Retail also counts death knights."]))
     L.closeSection(s)
     L.intro(ns.L["Try hasBL and hasBR and healer > 0, or (tank or healer) and not mage. Use AND, OR, NOT, parentheses and comparisons with whole numbers. An unknown value cannot satisfy a test, even with NOT."])
     L.intro(ns.L["Use tank, healer, dps, members or a class name without spaces for counts. openTank, openHealer and openDps count vacancies. rating is the leader's dungeon score. required, pvp and ilvl are listing requirements. age is in seconds."])
