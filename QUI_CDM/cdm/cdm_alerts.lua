@@ -162,6 +162,13 @@ end
 function Alerts.OnStateChanged(frame, state)
     local entry = frame and frame._spellEntry
     if not (entry and type(state) == "table") then return end
+    local source = entry._alertSource
+    if (source and source.talentConditions ~= entry.talentConditions
+        and ns.CDMTalentConditions.Supports(entry.viewerType, nil, source))
+        or (entry.talentConditions ~= nil and not ns.CDMTalentConditions.AllowsAlert(entry)) then
+        frame._quiAlertState = nil
+        return
+    end
     local unavailable = IsUnavailable(state)
     local auraActive = IsAuraActive(state)
     local previous = frame._quiAlertState
@@ -343,7 +350,8 @@ function Alerts.ReconcileNativeSounds(disabled)
             end
             entries = entries or (settings.containerType == "customBar" and settings.entries or settings.ownedSpells) or {}
             for _, entry in ipairs(entries) do
-                if entry.enabled ~= false then
+                if type(entry) == "table" and entry.quiAlerts and entry.enabled ~= false and (entry.talentConditions == nil
+                    or ns.CDMTalentConditions.MatchesEntry(containerKey, entry, settings)) then
                     for eventKey in pairs(auraEvents) do
                         local selection, reason = ResolveNativeSelection(entry, eventKey)
                         local key = EventKey(entry, eventKey)
