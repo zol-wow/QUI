@@ -47,9 +47,16 @@ function NPPresets.Snapshot(settings)
     return snap
 end
 
+local function ResetSettingsHistory()
+    local history = _G.QUI and _G.QUI.GUI and _G.QUI.GUI.SettingsHistory
+    if history then history.Reset() end
+end
+
 function NPPresets.ApplySnapshot(settings, snap)
     if type(settings) ~= "table" or type(snap) ~= "table" then return false end
     local complete = NPPresets.Snapshot(snap)
+    -- Both manual and automatic profile switches refill live tables in place.
+    ResetSettingsHistory()
     for k in pairs(settings) do
         if not EXCLUDED_KEYS[k] and complete[k] == nil then
             settings[k] = nil
@@ -238,6 +245,7 @@ function NPPresets.SaveProfile(name)
     if name == "" or name == NPPresets.RESERVED_NAME then return false end
     local store = NPPresets.GetProfileStore()
     if not store then return false end
+    if NPPresets.GetLastAppliedProfile() ~= name then ResetSettingsHistory() end
     store[name] = NPPresets.Snapshot(NP.GetSettings())
     SetLastApplied(name)
     return true, name

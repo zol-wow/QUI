@@ -343,6 +343,55 @@ local function ActivatePreviewBody(body)
     RefreshPreviewPanel()
 end
 
+-- When the group editor supplies its own history, shortcuts must restore
+-- its context and refresh the same surfaces as the editor's buttons.
+local function BindHistory(context, repaint)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not GUI.SettingsHistory or not context then return end
+    GUI.SettingsHistory.BindEditor(context.row, function(forward)
+        local mode, sections = history.Replay(forward)
+        if not mode then return false end
+        if State.invalidateTabBodies then State.invalidateTabBodies() end
+        context.dropdown:SetValue(mode, true)
+        if mode ~= State.contextMode then
+            SetContextMode(mode)
+        elseif State.repaintTabs then
+            State.repaintTabs(false)
+        end
+        if repaint then repaint() end
+        ns.QUI_GroupFramesSettingsSchema.RefreshHistory(mode, sections)
+        return true
+    end, repaint and history)
+end
+
+-- Search and other pages can expose the same saved controls without
+-- inheriting the group tab's form hook. Give the edit to one owner.
+local function BeginExternalEdit(widget, path)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not history.Bind then return end
+    local key = path[3] or widget._syncDBKey
+    local mode = type(key) == "string" and key:match("^raid") and "raid" or "party"
+    local host = {}
+    history.Bind(host, mode)
+    local finish = host._quiBeginFormEdit(widget)
+    if not finish then return end
+    return function()
+        finish()
+        return {
+            widget = widget,
+            footer = history,
+            replay = function(forward)
+                local group, sections = history.Replay(forward)
+                if not group then return false end
+                if State.invalidateTabBodies then State.invalidateTabBodies() end
+                GUI:RefreshWidgetInstances()
+                ns.QUI_GroupFramesSettingsSchema.RefreshHistory(group, sections)
+                return true
+            end,
+        }
+    end
+end
+
 local function BindPreviewBody(body, getContextMode)
     if not body then return end
     body._gfPreviewContextGetter = getContextMode
@@ -411,6 +460,7 @@ local function BuildTileBody(body, _, _, feature)
     })
 
     body._gfInlinePreview = true
+    BindHistory(contextDropdown)
     BindPreviewBody(body, function()
         local db = contextDropdown and contextDropdown.dropdownDB
         return (db and db._contextMode) or State.contextMode
@@ -552,6 +602,8 @@ local function InvalidateTabBodies()
 end
 
 ns.QUI_GroupFramesSettingsSurface = {
+    BindHistory = BindHistory,
+    BeginExternalEdit = BeginExternalEdit,
     GetNavigationContext = function()
         return { providerKey = NormalizeContextMode(State.contextMode) == "raid" and "raidFrames" or "partyFrames" }
     end,

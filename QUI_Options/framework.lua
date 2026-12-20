@@ -1899,6 +1899,10 @@ end
 
 local confirmDialog = nil
 
+function GUI:IsConfirmationShown()
+    return confirmDialog and confirmDialog:IsVisible()
+end
+
 function GUI:ShowConfirmation(options)
 
     if not confirmDialog then
@@ -2995,6 +2999,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local initialValue = options.value
     local isSyncingVisual = false
     local liveGroup
+    local displayedText
 
     local function GetValue()
         if dbTable and dbKey then
@@ -3013,6 +3018,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local function UpdateVisual(val)
         isSyncingVisual = true
         editBox:SetText(val or "")
+        displayedText = editBox:GetText()
         isSyncingVisual = false
     end
 
@@ -3022,6 +3028,12 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
             nextVal = tostring(nextVal)
         end
 
+        -- Enter and focus loss can both commit the same display text. A blur
+        -- must not materialize a missing override or replace a newer value.
+        if source == editBox and dbTable and dbKey then
+            if nextVal == displayedText then return end
+            displayedText = nextVal
+        end
         local edit = not skipOnChange and GUI.SettingsHistory and GUI.SettingsHistory.Begin(container)
         container.value = nextVal
         if dbTable and dbKey then
@@ -4168,7 +4180,9 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
                 local a = noAlpha and 1 or ColorPickerFrame:GetColorAlpha()
                 if edit and r == currentR and g == currentG and b == currentB and (noAlpha or a == originalA) then
                     edit:RestoreColor(false)
-                elseif not edit or edit:PreviewColor(r, g, b, a) then
+                elseif edit then
+                    edit:PreviewColor(SetColor, r, g, b, a)
+                else
                     SetColor(r, g, b, a)
                 end
             end
@@ -5033,7 +5047,8 @@ function GUI:HandleSearchDescriptorChange(descriptor)
         and registry:GetFeature(descriptor.featureId)
         or nil
 
-    if feature and type(feature.apply) == "function" then
+    local handled = self.SettingsHistory and self.SettingsHistory.ApplySearch(descriptor)
+    if not handled and feature and type(feature.apply) == "function" then
         ns.SafeCall("bulkhead", feature.apply)
     end
 

@@ -88,6 +88,9 @@ local function BuildAurasGroupContent(host, ctx, section)
         })
         local rowHeight = (built and built.row and built.row.GetHeight and built.row:GetHeight()) or 30
         y = rowHeight + 8
+        if GFSurface and GFSurface.BindHistory then
+            GFSurface.BindHistory(built, function() ctx:RerenderSection(section.id) end)
+        end
     end
 
     local editorHost = CreateFrame("Frame", nil, host)

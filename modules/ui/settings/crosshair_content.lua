@@ -11,6 +11,16 @@ local RenderAdapters = Settings and Settings.RenderAdapters
 local MakeLayout = ns.QUI_ModulesSettingsLayout.MakeLayout
 local row = ns.QUI_ModulesSettingsLayout.Row
 
+local function ApplyLineColor(ch)
+    ch.r, ch.g, ch.b, ch.a = ch.lineColor[1], ch.lineColor[2], ch.lineColor[3], ch.lineColor[4]
+    Shared.RefreshCrosshair()
+end
+
+if GUI.SettingsHistory then
+    GUI.SettingsHistory.RegisterCompound("crosshair.lineColor", { "r", "g", "b", "a" },
+        function() Shared.RefreshCrosshair() end, ApplyLineColor)
+end
+
 local function BuildCrosshairTab(tabContent)
     local db = Shared.GetDB()
     if not db then return end
@@ -257,8 +267,7 @@ local function BuildCrosshairTab(tabContent)
             ch.lineColor = { ch.r or 0.286, ch.g or 0.929, ch.b or 1, ch.a or 1 }
         end
         local apLineW = GUI:CreateFormColorPicker(sAp.frame, nil, "lineColor", ch, function()
-            ch.r, ch.g, ch.b, ch.a = ch.lineColor[1], ch.lineColor[2], ch.lineColor[3], ch.lineColor[4]
-            Shared.RefreshCrosshair()
+            ApplyLineColor(ch)
         end, nil, { description = ns.L["Base color of the crosshair lines. Overridden by range tints when range checking is enabled and applicable."] })
 
         local apBorderSrcW, apBorderColW = ns.QUI_BorderControl.Attach(GUI, sAp.frame, ch, "", Shared.RefreshCrosshair,

@@ -737,6 +737,7 @@ local function RenderMemberOrder(sectionHost, ctx, builder, layout, isRaid, refr
     local classes = gui:CreateFormCheckbox(card.frame, nil, "sortByClass", layout, SortChanged, {
         description = ns.L["Use the class order below. Grouping by class always uses this order."],
     })
+    roles._historyOnChange, classes._historyOnChange = Changed, Changed
     card.AddRow(
         optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Role"], roles),
         optionsAPI.BuildSettingRow(card.frame, ns.L["Sort by Class"], classes)
@@ -852,10 +853,13 @@ local function RenderLayoutSection(sectionHost, ctx)
             NotifyProvider(groupFrames.contextMode == "raid" and "raidFrames" or "partyFrames", true)
         end
     end
-    local function onSortMethodChange()
-        ActivateRoleOrder(layout)
+    local function RefreshSort()
         refresh(true)
         RequestTabRepaint(ctx)
+    end
+    local function onSortMethodChange()
+        ActivateRoleOrder(layout)
+        RefreshSort()
     end
     local function onOrientationChange()
         if layout.orientation == "HORIZONTAL" then
@@ -871,6 +875,8 @@ local function RenderLayoutSection(sectionHost, ctx)
     local orientationDropdown = gui:CreateFormDropdown(card.frame, nil, LAYOUT_OPTIONS, "orientation", layout, onOrientationChange, {
         description = ns.L["Orient frames vertically (columns) or horizontally (rows)."],
     })
+    -- Replay already restored both growth directions and any explicit role order.
+    orientationDropdown._historyOnChange = function() refresh() end
     local spacingSlider = gui:CreateFormSlider(card.frame, nil, 0, 10, 1, "spacing", layout, refresh, { deferOnDrag = true }, {
         description = ns.L["Pixel gap between frames inside the same group."],
     })
@@ -912,6 +918,7 @@ local function RenderLayoutSection(sectionHost, ctx)
         local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
             description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
+        sortMethodDropdown._historyOnChange = RefreshSort
         local selfFirstCheckbox = gui:CreateFormCheckbox(card.frame, nil, "raidSelfFirst", groupFrames.gfdb, refresh, {
             description = ns.L["Pin your own frame to the first slot regardless of the sort order."],
         })
@@ -1011,6 +1018,7 @@ local function RenderLayoutSection(sectionHost, ctx)
         local sortMethodDropdown = gui:CreateFormDropdown(card.frame, nil, SORT_OPTIONS, "sortMethod", layout, onSortMethodChange, {
             description = ns.L["Sort units by Blizzard group index or alphabetically by name."],
         })
+        sortMethodDropdown._historyOnChange = RefreshSort
         card.AddRow(
             optionsAPI.BuildSettingRow(card.frame, ns.L["Always Show Self First"], selfFirstCheckbox),
             optionsAPI.BuildSettingRow(card.frame, ns.L["Sort Method"], sortMethodDropdown)
@@ -1413,6 +1421,7 @@ local function RenderSpotlightSection(sectionHost, ctx)
     end, {
         description = ns.L["Stack Spotlight frames vertically (column) or horizontally (row)."],
     })
+    orientationDropdown._historyOnChange = RefreshSpotlight
     local spacingSlider = gui:CreateFormSlider(layoutCard.frame, nil, 0, 10, 1, "spacing", spotlight, onSpotlightChange, { deferOnDrag = true }, {
         description = ns.L["Pixel gap between adjacent Spotlight frames."],
     })
