@@ -2702,7 +2702,7 @@ do
         if data then
             specID = data.specID
         else
-            specID = inspector:ReadInspectedSpecID(unit)
+            specID = inspector:ReadInspectedSpecID(unit, guid)
         end
         -- An incomplete response says nothing about a previous good read.
         if not specID then return end
@@ -2899,7 +2899,9 @@ local function ConfigurePartyHeader(header)
     end
 
     local nameListInfo = _state.GetPartyNameListInfo(layout, db)
+    header._quiNameListOrder = nameListInfo ~= nil
     if nameListInfo then
+        _state.WatchMemberOrder(header)
         -- Include-list mode (hidden players configured): drive the header
         -- from a computed nameList. Ordering discipline mirrors the raid
         -- section path — set nameList/sortMethod FIRST so no intermediate
@@ -3079,7 +3081,7 @@ end
 -- The native OnShow rebinds children even when only a parent was hidden.
 -- Wait until all secure handlers have run before restoring extra priorities.
 local function ScheduleVisibleOrder(header)
-    if header._quiSecondaryOrder and header:IsVisible() then
+    if (header._quiSecondaryOrder or header._quiNameListOrder) and header:IsVisible() then
         _state.ScheduleMemberOrder()
     end
 end
@@ -3087,6 +3089,15 @@ end
 -- GROUP_ROSTER_UPDATE already goes through UpdateHeaderVisibility.
 local function OnHeaderEvent(header, event)
     if event == "UNIT_NAME_UPDATE" then ScheduleVisibleOrder(header) end
+end
+
+-- A hidden header defers rebinding its children until the native OnShow.
+-- Include lists also need target anchors and aura displays refreshed then.
+function _state.WatchMemberOrder(header)
+    if header._quiOrderHook then return end
+    header._quiOrderHook = true
+    header:HookScript("OnEvent", OnHeaderEvent)
+    header:HookScript("OnShow", ScheduleVisibleOrder)
 end
 
 function _state.ConfigureMemberOrder(header, plan, group)
@@ -3099,11 +3110,7 @@ function _state.ConfigureMemberOrder(header, plan, group)
 
     if plan.secondary then
         header._quiSecondaryOrder = plan
-        if not header._quiOrderHook then
-            header._quiOrderHook = true
-            header:HookScript("OnEvent", OnHeaderEvent)
-            header:HookScript("OnShow", ScheduleVisibleOrder)
-        end
+        _state.WatchMemberOrder(header)
     elseif header._quiSecondaryOrder then
         header._quiSecondaryOrder = nil
         _state.RefreshHeaderRoster(header)
@@ -3164,7 +3171,9 @@ local function ConfigureRaidGroupHeaders()
             _state.SetHeaderAttributeIfChanged(header, "sortDir", "ASC")
 
             if useNameListSections or g > groupLimit then header._quiSecondaryOrder = nil end
+            header._quiNameListOrder = section ~= nil
             if section then
+                _state.WatchMemberOrder(header)
                 local unitsPerColumn = math_max(1, math_min(section.memberCount, GetRaidSectionUnitsPerColumn(layout)))
                 _state.SetHeaderAttributeIfChanged(header, "maxColumns", math_max(1, math.ceil(section.memberCount / unitsPerColumn)))
                 _state.SetHeaderAttributeIfChanged(header, "unitsPerColumn", unitsPerColumn)

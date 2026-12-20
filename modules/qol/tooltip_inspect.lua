@@ -110,7 +110,7 @@ local function PruneCache()
     end
 end
 
-local function GetCacheEntry(guid)
+local function GetCacheEntry(guid, includeSpecOnly)
     if not guid then return nil end
 
     local entry = cache[guid]
@@ -121,6 +121,7 @@ local function GetCacheEntry(guid)
         return nil
     end
 
+    if not entry.itemLevel and not includeSpecOnly then return nil end
     TouchCacheEntry(entry)
     return entry
 end
@@ -132,28 +133,30 @@ local function StoreCacheEntry(guid, data)
     end
 
     local itemLevel = tonumber(data.itemLevel)
-    if not itemLevel or itemLevel <= 0 then return end
+    if (not itemLevel or itemLevel <= 0) and not data.specID then return end
 
-    local entry = GetCacheEntry(guid)
+    local entry = GetCacheEntry(guid, true)
     if not entry then
         entry = {}
         cache[guid] = entry
         cacheSize = cacheSize + 1
     end
 
-    entry.itemLevel = itemLevel
+    if itemLevel then
+        entry.itemLevel = itemLevel
+        entry.className = data.className
+        entry.classToken = data.classToken
+        suppressedGUIDs[guid] = nil
+    end
     -- A partial response can refresh gear without a readable specialization.
     -- A real spec change evicts this entry before another hover.
     if data.specID then
         entry.specID = data.specID
         entry.specName = data.specName
     end
-    entry.className = data.className
-    entry.classToken = data.classToken
-    entry.timestamp = GetTime()
+    if not entry.timestamp or (itemLevel and data.specID) then entry.timestamp = GetTime() end
     TouchCacheEntry(entry)
     PruneCache()
-    suppressedGUIDs[guid] = nil
 end
 
 local function ResolveTooltipUnit(tooltip)
@@ -317,14 +320,23 @@ end
 
 -- Only valid for the matched unit during INSPECT_READY. This never initiates
 -- an inspection and is also usable when the item level is unavailable.
-function TooltipInspect:ReadInspectedSpecID(unit)
+function TooltipInspect:ReadInspectedSpecID(unit, guid)
     local getSpec = C_SpecializationInfo and C_SpecializationInfo.GetInspectSpecialization or GetInspectSpecialization
     if not getSpec or InCombatLockdown() or Helpers.IsSecretValue(unit) or not unit then return end
     local ok, specID = pcall(getSpec, unit)
     if not ok then return end
     if issecretvalue and issecretvalue(specID) then return end -- @secret-policy: reject-secret-ids
     if type(specID) ~= "number" then return end
-    if specID and specID > 0 then return specID end
+    if specID and specID > 0 then
+        -- A subscriber may read a spec before gear is available. Retain
+        -- that result without suppressing a later hover for the gear.
+        if guid and IsSafeGUID(guid) then
+            local specName
+            if GetSpecializationInfoByID then specName = select(2, GetSpecializationInfoByID(specID)) end
+            StoreCacheEntry(guid, { specID = specID, specName = specName })
+        end
+        return specID
+    end
 end
 
 local function GetSpecData(unit, useInspectData)
