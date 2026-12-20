@@ -3226,6 +3226,7 @@ function _state.RefreshMemberOrder()
         -- A newly resolved name can add or remove a whole section. Keep
         -- visibility in sync so an empty header cannot become unfiltered.
         _state.ShowRaidGroupHeaders()
+        UpdateAnchorFrames()
     elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
         ConfigurePartyHeader(QUI_GF.headers.party)
     else
