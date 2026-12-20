@@ -796,7 +796,7 @@ local function ShowStripTooltip(icon)
         GameTooltip:SetOwner(icon, e.tooltipAnchor or "ANCHOR_BOTTOMLEFT", e.tooltipAnchorX or 0, e.tooltipAnchorY or 0)
     end
     ns.SafeCall("secret-probe", GameTooltip.SetUnitAuraByAuraInstanceID, GameTooltip,
-        icon._stripUnit, icon._auraInstanceID, "HARMFUL")
+        icon._stripUnit, icon._auraInstanceID, e.nameplateOnly and "HARMFUL|INCLUDE_NAME_PLATE_ONLY" or "HARMFUL")
 end
 
 -- A readable strip can temporarily replace a native group. Keep its icons
@@ -808,7 +808,6 @@ local function StyleStrip(icon, element)
         -- Stack counts remain visible on permanent auras with no cooldown.
         local text = CreateFrame("Frame", nil, icon)
         text:SetAllPoints(icon)
-        text:SetFrameLevel(cd:GetFrameLevel() + 1)
         icon._stripText = text
         icon._stripStack = text:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
         icon:SetMouseMotionEnabled(true)
@@ -817,6 +816,8 @@ local function StyleStrip(icon, element)
         icon:SetScript("OnLeave", HideStripTooltip)
         icon:SetScript("OnHide", HideStripTooltip)
     end
+    -- SetFrameLevel pins the child even when a pooled icon changes hosts.
+    icon._stripText:SetFrameLevel(cd:GetFrameLevel() + 1)
     local duration, stack = element.duration or {}, element.stack or {}
     ConfigureCountdown(cd, duration.show ~= false)
     if ns.AuraSkin.BuildDurationTextOptions then
@@ -845,6 +846,13 @@ local function StyleStrip(icon, element)
         icon.icon:SetPoint("TOPLEFT", icon, "TOPLEFT", inset, -inset)
         icon.icon:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -inset, inset)
         SkinBase().ApplyPixelBackdrop(icon, inset, false, false, element.borderColor)
+        if inset > 0 then
+            local edges = icon._quiTypeBorder
+            edges.top:SetHeight(inset)
+            edges.bottom:SetHeight(inset)
+            edges.left:SetWidth(inset)
+            edges.right:SetWidth(inset)
+        end
     end
 end
 
@@ -920,8 +928,10 @@ local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, 
         if changed and GameTooltip and GameTooltip:IsOwned(icon) then ShowStripTooltip(icon) end
         local color = element.borderColor
         if color then br, bg, bb, ba = color[1], color[2], color[3], color[4] or 1 end
-        if element.hideBorder or icon._quiBridged then borderCurve, ba = nil, 0 end
-        local ring = borderCurve and element.dispelColors and element.dispelColors[auraData.dispelName]
+        if element.hideBorder or element.borderSize == 0 or icon._quiBridged then borderCurve, ba = nil, 0 end
+        local school = auraData.dispelName
+        if not school and element.dispelBorderMode ~= "all" then borderCurve = nil end
+        local ring = borderCurve and element.dispelColors and element.dispelColors[school or "None"]
         if ring then br, bg, bb, ba, borderCurve = ring.r, ring.g, ring.b, 1, nil end
     end
     icon:SetAlpha(1)

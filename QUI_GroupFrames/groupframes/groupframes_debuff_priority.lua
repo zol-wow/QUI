@@ -110,6 +110,9 @@ local function CanMatchSpell(plan, unit, sid)
         allowed = true
     else
         if plan.assist == nil then
+            -- Even an unreadable reaction must be retried on the next
+            -- flags/faction event. Never-secret spells need no such work.
+            plan.needsReaction = true
             plan.assist = CanAssist(unit)
             if plan.assist == nil then return nil end
         end
@@ -167,7 +170,7 @@ function Priority.Assign(plan, debuffs, unit, sampleFilter)
     local claimed, queue = plan.claimed, plan.queue
     wipe(claimed)
     if plan.identity then wipe(plan.identity) end
-    plan.assist = nil
+    plan.assist, plan.needsReaction = nil, nil
     plan.lastCustom = nil
     local test = sampleFilter or InFilter
     for i = 1, #debuffs do

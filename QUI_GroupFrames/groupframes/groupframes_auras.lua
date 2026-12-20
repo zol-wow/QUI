@@ -402,17 +402,13 @@ local function ResolveAuraBucket(unit, auraData)
     if IsSecretValue(instID) then return nil end -- @secret-policy: reject-secret-ids — rescan instead of probing
     if instID and IsAuraFilteredOut then
         local buffFiltered = IsAuraFilteredOut(unit, instID, "HELPFUL") -- @secret-safe: caller-gated: ResolveAuraBucket runs only from the delta path behind the 766 AurasAreSecret gate
-        if not IsSecretValue(buffFiltered) and buffFiltered ~= nil then
-            if buffFiltered == false then
-                return "buffs"
-            end
-            local debuffFiltered = IsAuraFilteredOut(unit, instID, "HARMFUL") -- @secret-safe: caller-gated: same delta-path AurasAreSecret gate as the HELPFUL probe above
-            if not IsSecretValue(debuffFiltered) and debuffFiltered ~= nil then
-                if debuffFiltered == false then
-                    return "debuffs"
-                end
-            end
-        end
+        if IsSecretValue(buffFiltered) or type(buffFiltered) ~= "boolean" then return nil end
+        if not buffFiltered then return "buffs" end
+        local debuffFiltered = IsAuraFilteredOut(unit, instID, "HARMFUL") -- @secret-safe: caller-gated: same delta-path AurasAreSecret gate as the HELPFUL probe above
+        if IsSecretValue(debuffFiltered) or type(debuffFiltered) ~= "boolean" then return nil end
+        -- Nameplate-only additions can report isHarmful despite being
+        -- absent from both ordinary scans. Keep the same cache membership.
+        return debuffFiltered and "filtered" or "debuffs"
     end
 
     local isHelpful = SafeValue(auraData.isHelpful, nil)
@@ -803,13 +799,15 @@ local function ScanUnitAuras(unit)
     return cache
 end
 
-local _deltaSummary = { helpful = false, harmful = false,
-                        spellsUncertain = false, spells = {} }
+local _deltaSummary = { helpful = false, harmful = false, uncached = false,
+                        spellsUncertain = false, spells = {}, buffRefreshes = {} }
 local function ResetDeltaSummary()
     _deltaSummary.helpful = false
     _deltaSummary.harmful = false
+    _deltaSummary.uncached = false
     _deltaSummary.spellsUncertain = false
     wipe(_deltaSummary.spells)
+    wipe(_deltaSummary.buffRefreshes)
 end
 local function SummaryAddSpell(auraData)
     if not auraData then _deltaSummary.spellsUncertain = true; return end
@@ -821,7 +819,7 @@ local function SummaryAddSpell(auraData)
     end
 end
 
-local function ApplyAuraDelta(unit, updateInfo, needFresh)
+local function ApplyAuraDelta(unit, updateInfo, refreshDebuffs)
     local cache = unitAuraCache[unit]
     if not cache or not cache.hasFullScan or cache.incompleteDebuffs or type(updateInfo) ~= "table" then
         return false
@@ -847,7 +845,7 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
             auraStats.deltaMixedDeltas = auraStats.deltaMixedDeltas + 1
         end
     end
-    local skipUpdatedFetches = not needFresh and nUpdated > 0
+    local skipUpdatedFetches = not refreshDebuffs and nUpdated > 0
         and (nAdded > 0 or nRemoved > 0)
         and C_UnitAuras
         and C_UnitAuras.GetAuraDuration
@@ -858,13 +856,16 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
             local bucketName = ResolveAuraBucket(unit, auraData)
             if not bucketName then
                 return false
-            end
-            AppendAuraToBucket(unit, cache, bucketName, auraData)
-            SummaryAddSpell(auraData)
-            if bucketName == "buffs" then
-                buffsDirty = true
+            elseif bucketName == "filtered" then
+                _deltaSummary.uncached = true
             else
-                debuffsDirty = true
+                AppendAuraToBucket(unit, cache, bucketName, auraData)
+                SummaryAddSpell(auraData)
+                if bucketName == "buffs" then
+                    buffsDirty = true
+                else
+                    debuffsDirty = true
+                end
             end
         end
     end
@@ -888,14 +889,21 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
                     bucketName = "debuffs"
                 end
 
-                if bucketName then
+                if refreshDebuffs and bucketName == "buffs" and C_UnitAuras.GetAuraDuration then
+                    -- Keep just these IDs for cooldowns. Ranked debuffs
+                    -- already rebind their timers when they are drawn.
+                    if auraStats then auraStats.deltaUpdatedSkipped = auraStats.deltaUpdatedSkipped + 1 end
+                    local refreshes = _deltaSummary.buffRefreshes
+                    refreshes[#refreshes + 1] = instID
+                    SummaryAddSpell(cache.buffsByID[instID])
+                elseif bucketName then
                     if auraStats then auraStats.deltaFreshFetches = auraStats.deltaFreshFetches + 1 end
                     local freshAura = GetAuraByInstanceID(unit, instID)
                     if IsSecretValue(freshAura) then
                         -- @secret-policy: reject-secret-value
                         return false
                     end
-                    if not freshAura or (needFresh and (not Helpers.CanAccessTable(freshAura)
+                    if not freshAura or (refreshDebuffs and (not Helpers.CanAccessTable(freshAura)
                         or IsSecretValue(freshAura.auraInstanceID) or freshAura.auraInstanceID ~= instID)) then
                         return false
                     end
@@ -909,7 +917,7 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
                     else
                         debuffsDirty = true
                     end
-                elseif needFresh then
+                elseif refreshDebuffs then
                     return false
                 else
                     _deltaSummary.spellsUncertain = true
@@ -936,6 +944,7 @@ local function ApplyAuraDelta(unit, updateInfo, needFresh)
                 SummaryAddSpell(rd)
             end
             if not rb and not rd then
+                _deltaSummary.uncached = true
                 _deltaSummary.spellsUncertain = true
             end
         end
@@ -1098,7 +1107,7 @@ local function RenderFrameElements(frame, cache, dirty)
     if plan then
         if not auras or auras.enabled == false or auras.automaticDebuffPriority ~= true or plan.unit ~= unit then
             ClearPriority(frame)
-        elseif not dirty or dirty.harmful or dirty.spellsUncertain then
+        elseif not dirty or dirty.harmful or (plan.includeNameplate and dirty.uncached) then
             Priority.Update(frame, unit, cache)
         end
     end
@@ -1566,6 +1575,18 @@ local function HasPriorityPlan(frames, nFrames)
     return false
 end
 
+-- Known buff refreshes cannot change debuff order or overflow. Unknown
+-- instances may belong to a nameplate-inclusive strip, so refresh those.
+local function CanUseRefreshPath(frames, nFrames, cache, updated)
+    if not HasPriorityPlan(frames, nFrames) then return true end
+    if cache.incompleteDebuffs then return false end
+    for i = 1, #updated do
+        local id = updated[i]
+        if IsSecretValue(id) or not cache.buffsByID[id] then return false end
+    end
+    return true
+end
+
 local function ProcessUnitAuraSetChange(unit, updateInfo)
     local GF = ns.QUI_GroupFrames
     if not GF or not GF.initialized then return end
@@ -1580,8 +1601,8 @@ local function ProcessUnitAuraSetChange(unit, updateInfo)
         triedDelta = true
         -- A refresh can change eligibility, sort order and overflow, even
         -- when the aura set itself is unchanged.
-        local fresh = updateInfo.updatedAuraInstanceIDs and HasPriorityPlan(frames, nFrames)
-        cacheUpdated = ApplyAuraDelta(unit, updateInfo, fresh)
+        local refreshDebuffs = updateInfo.updatedAuraInstanceIDs and HasPriorityPlan(frames, nFrames)
+        cacheUpdated = ApplyAuraDelta(unit, updateInfo, refreshDebuffs)
     elseif type(updateInfo) == "table" and updateInfo.isFullUpdate then
         if auraStats then auraStats.fullUpdateEvents = auraStats.fullUpdateEvents + 1 end
     end
@@ -1608,12 +1629,13 @@ local function ProcessUnitAuraSetChange(unit, updateInfo)
         end
     end
 
-    if cacheUpdated and Render and type(updateInfo) == "table"
-        and updateInfo.updatedAuraInstanceIDs
-        and (updateInfo.addedAuras or updateInfo.removedAuraInstanceIDs)
-    then
+    if dirty and Render and updateInfo.updatedAuraInstanceIDs then
         local updated = updateInfo.updatedAuraInstanceIDs
-        if Render.RefreshUpdatedBars then
+        local buffs = dirty.buffRefreshes
+        if #buffs > 0 and Render.RefreshUpdatedIcons then
+            Render:RefreshUpdatedIcons(frames, nFrames, unit, buffs)
+        end
+        if Render.RefreshUpdatedBars and (#buffs > 0 or updateInfo.addedAuras or updateInfo.removedAuraInstanceIDs) then
             if Render:RefreshUpdatedBars(frames, nFrames, unit, updated) then
                 if auraStats then auraStats.mixedIconRefreshes = auraStats.mixedIconRefreshes + 1 end
             end
@@ -1656,31 +1678,30 @@ if ns.AuraEvents then
             return
         end
 
+        local cache = unitAuraCache[unit]
         if type(updateInfo) == "table"
             and not updateInfo.isFullUpdate
-            and not updateInfo.addedAuras
-            and not updateInfo.removedAuraInstanceIDs
+            -- The router supplies empty lists for coalesced refreshes.
+            and (not updateInfo.addedAuras or #updateInfo.addedAuras == 0)
+            and (not updateInfo.removedAuraInstanceIDs or #updateInfo.removedAuraInstanceIDs == 0)
             and updateInfo.updatedAuraInstanceIDs
-            and unitAuraCache[unit]
-            and unitAuraCache[unit].hasFullScan
-            and not HasPriorityPlan(frames, nFrames)
+            and cache and cache.hasFullScan
         then
             local updated = updateInfo.updatedAuraInstanceIDs
             local nUpdated = #updated
             if nUpdated == 0 then return end
             if AurasAreSecret() then return end
-            if auraStats then auraStats.fastUpdates = auraStats.fastUpdates + 1 end
-
-            local Render = GetRender()
-            if Render then
-                if Render.RefreshUpdatedIcons then
+            if CanUseRefreshPath(frames, nFrames, cache, updated) then
+                if auraStats then auraStats.fastUpdates = auraStats.fastUpdates + 1 end
+                local Render = GetRender()
+                if Render and Render.RefreshUpdatedIcons then
                     Render:RefreshUpdatedIcons(frames, nFrames, unit, updated)
                 end
-                if Render.RefreshUpdatedBars then
+                if Render and Render.RefreshUpdatedBars then
                     Render:RefreshUpdatedBars(frames, nFrames, unit, updated)
                 end
+                return
             end
-            return
         end
 
         if HeavyBudgetAvailable() then
@@ -1781,7 +1802,7 @@ do
         if not frames then return end
         for _, frame in ipairs(frames) do
             local plan = frame._quiDebuffPriority
-            if plan and plan.identity and #plan > 1 and plan.unit == unit and frame:IsShown() then
+            if plan and plan.needsReaction and plan.unit == unit and frame:IsShown() then
                 Priority.Update(frame, unit, unitAuraCache[unit], true)
             end
         end
