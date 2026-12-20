@@ -161,6 +161,7 @@ local function should_load_script(path)
 
     if path == "QUI_CDM/cdm/cdm_shared.lua"
         or path == "modules/qol/sound_mute_catalog.lua"
+        or path == "modules/qol/loadouts.lua"
         or path == "modules/qol/blizzard_mover.lua"
         or path == "modules/qol/blizzard_mover_frames.lua"
         or path == "QUI_Chat/chat/button_bar.lua"

@@ -4597,6 +4597,12 @@ local defaults = {
         },
     },
     char = {
+        loadouts = {
+            autoGear = false,
+            autoTalents = false,
+            rules = {},
+            preferredGroups = {},
+        },
         keybindOverrides = {},
         clickCast = {
             enabled = true,

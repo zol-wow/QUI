@@ -308,6 +308,8 @@ modules\qol\sound_mute_catalog.lua
 modules\qol\sound_mute.lua
 modules\qol\collection_fanfare.lua
 modules\qol\bonus_roll.lua
+modules\qol\loadouts.lua
+modules\qol\loadout_switching.lua
 modules\dungeon\keystone.lua
 modules\dungeon\mplus_timer.lua
 modules\dungeon\mplus_progress.lua

@@ -126,6 +126,7 @@ aura_elements_editor.lua
 ..\QUI\modules\qol\settings\xp_tracker.lua
 ..\QUI\modules\qol\settings\focus_cast_alert.lua
 ..\QUI\modules\qol\settings\qol_content.lua
+..\QUI\modules\qol\settings\loadouts.lua
 ..\QUI_Bags\bags\settings\bags_providers.lua
 ..\QUI_Bags\bags\settings\bags.lua
 ..\QUI\modules\alts\settings\alts_providers.lua

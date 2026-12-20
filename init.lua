@@ -298,6 +298,9 @@ function QUI:SlashCommandOpen(input)
             print("|cff60A5FAQUI:|r UI smoke runner did not initialize.")
         end
         return
+    elseif input and (input == "loadout" or input:match("^loadout%s")) then
+        ns.Loadouts.Command(input:match("^loadout%s*(.-)%s*$"))
+        return
     elseif input and input:match("^bonusroll%s+show%s*$") then
         if ns.BonusRoll then ns.BonusRoll.ShowPendingRoll() end
         return
