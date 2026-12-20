@@ -333,7 +333,8 @@ local function RefreshSpotlight()
         if editMode.DestroySpotlightHeader then
             editMode:DestroySpotlightHeader()
         end
-        if editMode.CreateSpotlightHeader then
+        local layout = ns.QUI_LayoutMode
+        if editMode.CreateSpotlightHeader and layout and layout.isActive and layout:IsHandleShown("spotlightFrames") then
             editMode:CreateSpotlightHeader()
         end
     end
@@ -354,6 +355,24 @@ local function NotifyProvider(providerKey, structural)
     end
 end
 
+local function RefreshScopes(mode)
+    RefreshGroupFrames(mode)
+    local layout = ns.QUI_LayoutMode
+    if layout and layout.isActive and not InCombatLockdown() then
+        -- A scope disabled at Layout Mode entry can have a parked handle
+        -- or none at all. Preserve the user's explicit hide preferences.
+        local profile = GetProfileDB()
+        local hidden = profile and profile.layoutMode and profile.layoutMode.hiddenHandles
+        for _, key in ipairs({ "partyFrames", "raidFrames", "spotlightFrames" }) do
+            if not (hidden and hidden[key]) then layout:SetHandlePreviewVisible(key, true) end
+        end
+    end
+    if _G.QUI_LayoutModeSyncHandle then
+        _G.QUI_LayoutModeSyncHandle(mode == "raid" and "partyFrames" or "raidFrames")
+        _G.QUI_LayoutModeSyncHandle("spotlightFrames")
+    end
+end
+
 function GroupFramesSchema.RefreshHistory(mode, sections)
     if sections.spotlight and mode == "raid" then
         local layout = ns.QUI_LayoutMode
@@ -364,6 +383,8 @@ function GroupFramesSchema.RefreshHistory(mode, sections)
         end
         RefreshSpotlight()
         NotifyProvider("spotlightFrames", true)
+    elseif sections.enabled then
+        RefreshScopes(mode)
     else
         RefreshGroupFrames(mode)
     end
@@ -414,8 +435,18 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
                 end,
             })
         end,
-        { description = ns.L["Replace Blizzard's party and raid frames with QUI group frames. Requires a UI reload to take effect."] }
+        { description = ns.L["Master switch for both groups. Turning it off keeps your party and raid choices."] }
     )
+
+    local function OnScopeChanged()
+        RefreshScopes(groupFrames.contextMode)
+    end
+    local partyCheck = gui:CreateFormCheckbox(card.frame, nil, "enabled", groupFrames.gfdb.party, OnScopeChanged, {
+        description = ns.L["Replace Blizzard's party frames, including raid-style party frames. Also controls solo display, party pets and party targets."],
+    })
+    local raidCheck = gui:CreateFormCheckbox(card.frame, nil, "enabled", groupFrames.gfdb.raid, OnScopeChanged, {
+        description = ns.L["Replace Blizzard's raid frames. Also controls raid pets and Spotlight."],
+    })
 
     local externalSkinCheck = gui:CreateFormCheckbox(
         card.frame,
@@ -447,11 +478,15 @@ local function RenderGeneralEnableSection(sectionHost, ctx)
         end,
         { description = "In-house skin preset (gloss + backdrop) for group-frame aura icons. Default keeps QUI's original look." }
     )
+    card.AddRow(optionsAPI.BuildSettingRow(card.frame, ns.L["Enable QUI Group Frames (Req. Reload)"], enableCheck))
     card.AddRow(
-        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable QUI Group Frames (Req. Reload)"], enableCheck),
-        optionsAPI.BuildSettingRow(card.frame, "External Skinning", externalSkinCheck)
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Party Frames"], partyCheck),
+        optionsAPI.BuildSettingRow(card.frame, ns.L["Enable Raid Frames"], raidCheck)
     )
-    card.AddRow(optionsAPI.BuildSettingRow(card.frame, "Button Skin", iconSkinDropdown))
+    card.AddRow(
+        optionsAPI.BuildSettingRow(card.frame, "External Skinning", externalSkinCheck),
+        optionsAPI.BuildSettingRow(card.frame, "Button Skin", iconSkinDropdown)
+    )
     builder.CloseCard(card)
     return builder.Height()
 end
@@ -1375,7 +1410,13 @@ local function RenderFriendlyBossesSection(sectionHost, ctx)
         return optionsAPI.BuildSettingRow(card.frame, label, control)
     end
 
-    local enabled = gui:CreateFormToggle(card.frame, nil, "enabled", cfg, Refresh, {
+    local enabled = gui:CreateFormToggle(card.frame, nil, "enabled", cfg, function()
+        -- Bosses can be the only active frames.
+        RefreshGroupFrames(groupFrames.contextMode)
+        if preview:GetValue() then
+            ns.QUI_GroupFramesPreview.SetFriendlyBossPreview(preview, cfg)
+        end
+    end, {
         description = ns.L["Target and click-cast on friendly bosses while QUI Group Frames is enabled."],
     })
     preview = gui:CreateFormToggle(card.frame, nil, nil, nil, function(show)

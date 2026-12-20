@@ -848,6 +848,7 @@ local function DestroyTestFrames(onlyType)
 end
 
 function QUI_GFEM:EnableTestMode(previewType)
+    if not ns.QUI_GroupFrames:IsScopeEnabled(previewType or "party") then return end
     if testContainers[previewType] then return end
 
     if testFramesByType[previewType] then DestroyTestFrames(previewType) end
@@ -1022,38 +1023,47 @@ local function CleanupReuseContainers()
 end
 
 function QUI_GFEM:DisableTestMode(switching, onlyType)
-    if onlyType then
-        DestroyTestFrames(onlyType)
-        CleanupReuseContainers()
-        if not testContainers.party and not testContainers.raid then
-            isTestMode = false
-            self._lastTestPreviewType = nil
-            local GF = ns.QUI_GroupFrames
-            if GF then GF.testMode = false end
-        else
-            self._lastTestPreviewType = testContainers.party and "party" or "raid"
-        end
-    else
-        DestroyTestFrames()
-        CleanupReuseContainers()
-        isTestMode = false
-        self._lastTestPreviewType = nil
-        local GF = ns.QUI_GroupFrames
-        if GF then GF.testMode = false end
+    DestroyTestFrames(onlyType)
+    CleanupReuseContainers()
+    if testContainers.party or testContainers.raid then
+        self._lastTestPreviewType = testContainers.party and "party" or "raid"
+        return
     end
 
-    if not switching and not isTestMode and isEditMode and not IsInGroup() and not IsInRaid() then
+    local wasTesting = isTestMode
+    isTestMode = false
+    self._lastTestPreviewType = nil
+    local GF = ns.QUI_GroupFrames
+    if GF then GF.testMode = false end
+    if switching then return end
+
+    if isEditMode and not IsInGroup() and not IsInRaid() then
         self:DisableEditMode()
     end
+    -- Roster and settings changes can leave live headers hidden during a
+    -- preview. Resume them once, after the last preview has closed.
+    if wasTesting and GF then GF:RefreshHeaderVisibility() end
 end
 
 function QUI_GFEM:IsTestMode()
     return isTestMode
 end
 
+local function NeedsTestFrames(previewType)
+    if previewType == "raid" then return not IsInRaid() end
+    return not IsInGroup() or IsInRaid()
+end
+
+local refreshAfterCombat = CreateFrame("Frame")
+refreshAfterCombat:SetScript("OnEvent", function(self, event)
+    self:UnregisterEvent(event)
+    QUI_GFEM:RefreshTestMode()
+end)
+
 local refreshTimer = nil
 function QUI_GFEM:RefreshTestMode()
-    if not isTestMode then return end
+    local layout = ns.QUI_LayoutMode
+    if not isTestMode and not (layout and layout.isActive) then return end
 
     if refreshTimer then
         refreshTimer:Cancel()
@@ -1061,19 +1071,33 @@ function QUI_GFEM:RefreshTestMode()
 
     refreshTimer = C_Timer.NewTimer(0.15, function()
         refreshTimer = nil
-        if not isTestMode then return end
+        if InCombatLockdown() then
+            refreshAfterCombat:RegisterEvent("PLAYER_REGEN_ENABLED")
+            return
+        end
 
-        local rebuildTypes = {}
-        for tType in pairs(testContainers) do rebuildTypes[#rebuildTypes + 1] = tType end
-        if #rebuildTypes == 0 then rebuildTypes = { self._lastTestPreviewType or "party" } end
-
-        for _, pt in ipairs(rebuildTypes) do
-            DestroyTestFrames(pt)
-            self:EnableTestMode(pt)
-            local syncKey = pt == "raid" and "raidFrames" or "partyFrames"
-            if _G.QUI_LayoutModeSyncHandle then
-                _G.QUI_LayoutModeSyncHandle(syncKey)
+        -- A scope can lose its last preview while its handle stays open.
+        -- Check the handles again here in case one closed during the delay.
+        local active = layout and layout.isActive
+        for _, pt in ipairs({ "party", "raid" }) do
+            local key = pt .. "Frames"
+            local requested = testContainers[pt] ~= nil
+            if active then requested = layout:IsHandleShown(key) and NeedsTestFrames(pt) end
+            local rebuilding = requested and ns.QUI_GroupFrames:IsScopeEnabled(pt)
+            if testContainers[pt] or rebuilding then
+                if testContainers[pt] then self:DisableTestMode(rebuilding, pt) end
+                if rebuilding then self:EnableTestMode(pt) end
+                if _G.QUI_LayoutModeSyncHandle then _G.QUI_LayoutModeSyncHandle(key) end
             end
+        end
+
+        if active then
+            if layout:IsHandleShown("spotlightFrames") and layout:IsElementEnabled("spotlightFrames") then
+                self:CreateSpotlightHeader()
+            elseif spotlightContainer then
+                self:DestroySpotlightHeader()
+            end
+            if _G.QUI_LayoutModeSyncHandle then _G.QUI_LayoutModeSyncHandle("spotlightFrames") end
         end
     end)
 end
@@ -1479,6 +1503,7 @@ function QUI_GFEM:EnableEditMode(previewType)
     if InCombatLockdown() then return end
 
     local wantType = previewType or "party"
+    if not ns.QUI_GroupFrames:IsScopeEnabled(wantType) then return end
 
     if isEditMode then
         if self._lastTestPreviewType ~= wantType then
@@ -1690,6 +1715,7 @@ function QUI_GFEM:NudgeHeader(headerKey, dx, dy)
 end
 
 function QUI_GFEM:CreateSpotlightHeader()
+    if not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return end
     local db = GetDB()
     local spot = db and db.raid and db.raid.spotlight
     if not spot or not spot.enabled then return end
@@ -1739,7 +1765,7 @@ function QUI_GFEM:CreateSpotlightHeader()
         spotlightHeader:SetAttribute("template", "SecureUnitButtonTemplate, BackdropTemplate")
         ns.QUI_GroupFrameIconLayout.ConfigureHeaderInitialization(spotlightHeader, initConfigFunc)
         spotlightHeader:SetAttribute("showRaid", true)
-        spotlightHeader:SetAttribute("showParty", true)
+        spotlightHeader:SetAttribute("showParty", false)
         spotlightHeader:SetPoint("TOPLEFT")
 
         if GF then
@@ -1822,6 +1848,13 @@ function QUI_GFEM:DestroySpotlightHeader()
     end
 
     if spotlightContainer and not spotlightContainer._editModeCreated then
+        if not IsInRaid() then
+            if InCombatLockdown() then
+                ns.QUI_GroupFrames:RefreshHeaderVisibility()
+            else
+                spotlightContainer:Hide()
+            end
+        end
         spotlightContainer = nil
         spotlightHeader = nil
         return
@@ -1857,6 +1890,7 @@ do
             group = ns.L["Group Frames"],
             order = 1,
             isOwned = true,
+            isEnabled = function() return ns.QUI_GroupFrames:IsScopeEnabled("party") end,
             getFrame = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
                 if GFEM then
@@ -1885,7 +1919,7 @@ do
             end,
             onOpen = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
-                if GFEM and (not IsInGroup() or IsInRaid()) then GFEM:EnableTestMode("party") end
+                if GFEM and NeedsTestFrames("party") then GFEM:EnableTestMode("party") end
             end,
             onClose = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
@@ -1899,6 +1933,7 @@ do
             group = ns.L["Group Frames"],
             order = 2,
             isOwned = true,
+            isEnabled = function() return ns.QUI_GroupFrames:IsScopeEnabled("raid") end,
             setGameplayHidden = function(hide)
                 local GF = ns.QUI_GroupFrames
                 local root = GF and GF.anchorFrames and GF.anchorFrames.raid
@@ -1927,7 +1962,7 @@ do
             end,
             onOpen = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
-                if GFEM and not IsInRaid() then GFEM:EnableTestMode("raid") end
+                if GFEM and NeedsTestFrames("raid") then GFEM:EnableTestMode("raid") end
             end,
             onClose = function()
                 local GFEM = ns.QUI_GroupFrameEditMode
@@ -1943,31 +1978,18 @@ do
             isOwned = true,
             isEnabled = function()
                 local db = GetGFDB()
-                if not db or db.enabled == false then return false end
+                if not db or not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return false end
                 local spot = db.raid and db.raid.spotlight
                 return spot and spot.enabled == true
             end,
             setEnabled = function(val)
                 local db = GetGFDB()
-                if not db then return end
+                if not db or not ns.QUI_GroupFrames:IsScopeEnabled("raid") then return end
                 if not db.raid then db.raid = {} end
                 if not db.raid.spotlight then db.raid.spotlight = {} end
                 db.raid.spotlight.enabled = val
                 local GF = ns.QUI_GroupFrames
-                if GF then
-                    if val then
-                        if GF.RecreateSpotlightHeader then
-                            GF:RecreateSpotlightHeader()
-                        end
-                    else
-                        if GF.spotlightHeader and not InCombatLockdown() then
-                            GF.spotlightHeader:Hide()
-                        end
-                        if GF.spotlightContainer then
-                            GF.spotlightContainer:Hide()
-                        end
-                    end
-                end
+                if GF then GF:RecreateSpotlightHeader() end
             end,
             setGameplayHidden = function(hide)
                 local container = spotlightContainer

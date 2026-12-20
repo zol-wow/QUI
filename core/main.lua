@@ -710,8 +710,8 @@ function QUICore:HookEditMode()
 
         local function ShouldSuppressEditModeFrame(name)
             if name == "PartyFrame" then
-                local gfDB = QUI.db and QUI.db.profile and QUI.db.profile.quiGroupFrames
-                return gfDB and gfDB.enabled ~= false
+                local gf = ns.QUI_GroupFrames
+                return gf and gf.initialized and gf:IsScopeEnabled("party")
             end
             return true
         end
@@ -732,12 +732,12 @@ function QUICore:HookEditMode()
                         _editModeSuppressedFrames[frame] = true
                         if frame.HighlightSystem then
                             hooksecurefunc(frame, "HighlightSystem", function(f)
-                                SuppressEditModeSelection(f)
+                                if ShouldSuppressEditModeFrame(name) then SuppressEditModeSelection(f) end
                             end)
                         end
                         if frame.SelectSystem then
                             hooksecurefunc(frame, "SelectSystem", function(f)
-                                SuppressEditModeSelection(f)
+                                if ShouldSuppressEditModeFrame(name) then SuppressEditModeSelection(f) end
                             end)
                         end
                         SuppressEditModeSelection(frame)

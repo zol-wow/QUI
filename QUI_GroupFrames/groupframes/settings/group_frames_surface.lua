@@ -46,6 +46,20 @@ end
 
 local CurrentPreviewVDB
 
+local function PreviewLabel(party, raid)
+    local title = State.contextMode == "raid" and raid or party
+    local vdb, db = CurrentPreviewVDB()
+    if db and (not db.enabled or (vdb and vdb.enabled == false)) then
+        return title .. " (" .. ns.L["Disabled"] .. ")"
+    end
+    return title
+end
+
+local function UpdatePreviewTitle()
+    local p = State.previewPanel
+    if p then p.SetTitle(PreviewLabel(ns.L["Preview — Party"], ns.L["Preview — Raid"])) end
+end
+
 local previewObserverInstalled = false
 local function InstallPreviewObserver()
     if previewObserverInstalled or not _G.QUI_SetGroupFramePreviewObserver then
@@ -59,6 +73,7 @@ local function InstallPreviewObserver()
         end
         local p = State.previewPanel
         if not p then return end
+        UpdatePreviewTitle()
         if p.RefreshControlStrip and CurrentPreviewVDB then
             p.RefreshControlStrip(CurrentPreviewVDB())
         end
@@ -195,12 +210,6 @@ local function EnsurePreviewPanel()
     return panel
 end
 
-local function UpdatePreviewTitle()
-    local p = State.previewPanel
-    if not p then return end
-    p.SetTitle(State.contextMode == "raid" and ns.L["Preview — Raid"] or ns.L["Preview — Party"])
-end
-
 local function RefreshPreviewPanel()
     if State.inlineActive and State.inlinePreview then
         local p = State.inlinePreview
@@ -236,9 +245,7 @@ local ContextSelection = FullSurface and FullSurface.CreateSelectionController
                 local vdb = CurrentPreviewVDB()
                 State.previewPanel.RefreshControlStrip(vdb)
             end
-            if State.previewPanel then
-                State.previewPanel.SetTitle(key == "raid" and ns.L["Preview — Raid"] or ns.L["Preview — Party"])
-            end
+            UpdatePreviewTitle()
 
             if State.repaintTabs then
                 State.repaintTabs(false)
@@ -517,6 +524,7 @@ local function BuildInlinePreview(parent)
         local root = Driver and Driver._state.root
         if not root or root:GetParent() ~= host or not host:IsVisible() or panel.layingOut then return end
         panel.layingOut = true
+        label:SetText(PreviewLabel(ns.L["Party"], ns.L["Raid"]))
         root:SetScale(1)
         root:ClearAllPoints()
         root:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
@@ -536,7 +544,7 @@ local function BuildInlinePreview(parent)
         panel.layingOut = nil
     end
     panel.Refresh = function()
-        label:SetText(State.contextMode == "raid" and ns.L["Raid"] or ns.L["Party"])
+        label:SetText(PreviewLabel(ns.L["Party"], ns.L["Raid"]))
         sizeButton:SetShown(State.contextMode == "raid")
         sizeButton.text:SetText(ns.L[options.tier == "small" and "Small" or options.tier == "medium" and "Medium" or "Large"])
         groupButton.text:SetText(options.single and ns.L["Full group"] or ns.L["Single frame"])

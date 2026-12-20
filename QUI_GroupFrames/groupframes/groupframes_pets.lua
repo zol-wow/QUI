@@ -148,7 +148,8 @@ local function ConfigureScope(gf, scope, selfFirst, raidFilter)
     local vdb = gf.GetVisualDB(raid)
     local cfg = vdb and vdb.pets
     local root = gf.anchorFrames[scope]
-    if not root or not cfg or not cfg.enabled then
+    if not root or not cfg or not cfg.enabled or vdb.enabled == false
+        or (gf.IsScopeEnabled and not gf:IsScopeEnabled(scope)) then
         Deactivate(scope)
         return
     end

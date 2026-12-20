@@ -3,7 +3,6 @@ local Helpers = ns.Helpers
 local GetDB = Helpers.CreateDBGetter("quiGroupFrames")
 
 local pairs = pairs
-local wipe = wipe
 local CreateFrame = CreateFrame
 local InCombatLockdown = InCombatLockdown
 local hooksecurefunc = hooksecurefunc
@@ -13,18 +12,16 @@ local QUI_GFB = {}
 ns.QUI_GroupFrameBlizzard = QUI_GFB
 
 local hiddenFrames = {}
-local strippedFrames = {}
 local hookedFrames = {}
 local mouseStates = Helpers.CreateStateTable()
-local banishStates = Helpers.CreateStateTable()
+local owned = {}
+local paused = {}
 local hiddenParent
-local stripRefreshPending
 local hideRefreshPending
-local StripBlizzardGroupEvents
 
-local function ShouldHide()
+local function ShouldHide(scope)
     local db = GetDB()
-    return db and db.enabled
+    return db and db.enabled and (not db[scope] or db[scope].enabled ~= false)
 end
 
 local function EnsureHiddenParent()
@@ -97,374 +94,303 @@ local function RestoreFrameMouse(frame)
     return true
 end
 
-local function CaptureBanishState(frame)
-    local state = banishStates[frame]
-    if not state then
-        state = {}
-        banishStates[frame] = state
-    end
-    if state.banished then return state end
+-- Hidden member frames must not run native aura/health handlers on secret
+-- values. Save the actual unit filters, including the second pet/vehicle token.
+-- UnregisterAllEvents would also discard unrelated setup and ready checks.
+local memberEvents = {
+    "UNIT_AURA", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTION",
+    "UNIT_ABSORB_AMOUNT_CHANGED", "UNIT_HEAL_ABSORB_AMOUNT_CHANGED",
+    "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "UPDATE_ACTIVE_BATTLEFIELD",
+}
 
-    local originalParent = UIParent
-    if frame.GetParent then
-        local ok, parent = ns.SafeCallMethod("best-effort-style", frame, "GetParent")
-        if ok and parent then
-            originalParent = parent
-        end
-    end
-    state.originalParent = originalParent
-    return state
-end
-
-local function BanishFrame(frame)
-    if not frame then return false end
-
-    local hidden = hiddenParent
-    local parentOK, parent
-    if hidden then
-        parentOK, parent = ns.SafeCallMethod("best-effort-style", frame, "GetParent")
-        if hiddenFrames[frame] and parentOK and parent == hidden then
-            return false
-        end
-    end
-
-    if InCombatLockdown() then
-        ns.SafeCallMethodIfPresent("best-effort-style", frame, "SetAlpha", 0)
-        hiddenFrames[frame] = true
-        QUI_GFB.pendingHide = true
-        return false
-    end
-
-    hidden = EnsureHiddenParent()
-    parentOK, parent = ns.SafeCallMethod("best-effort-style", frame, "GetParent")
-    local state = CaptureBanishState(frame)
-    local reparented = parentOK and parent == hidden
-    if not reparented then
-        reparented = ns.SafeCallMethodIfPresent("best-effort-style", frame, "SetParent", hidden) == true
-    end
-    ns.SafeCallMethodIfPresent("best-effort-style", frame, "SetAlpha", 0)
-    SuppressFrameMouse(frame)
-
-    hiddenFrames[frame] = true
-    state.banished = reparented
-    return reparented
-end
-
-local function QueueStripBlizzardGroupEvents()
-    if stripRefreshPending then return end
-    stripRefreshPending = true
-    C_Timer.After(0, function()
-        stripRefreshPending = false
-        if ShouldHide() then StripBlizzardGroupEvents() end
-    end)
-end
-
-local function QueueHideBlizzardFrames()
-    if hideRefreshPending then return end
-    hideRefreshPending = true
-    C_Timer.After(0.2, function()
-        hideRefreshPending = false
-        if InCombatLockdown() then
-            QUI_GFB.pendingHide = true
-            return
-        end
-        if ShouldHide() then QUI_GFB:HideBlizzardFrames() end
-    end)
-end
-
-local function SafeHideFrame(frame)
-    if not frame then return end
-    BanishFrame(frame)
-end
-
-local function HideSelectionHighlights(frame)
-    if not frame then return end
-    ns.SafeCall("best-effort-style", function()
-        if frame.selectionHighlight and frame.selectionHighlight.SetShown then
-            frame.selectionHighlight:SetShown(false)
-        end
-        if frame.selectionIndicator and frame.selectionIndicator.SetShown then
-            frame.selectionIndicator:SetShown(false)
-        end
-    end)
-end
-
-local function StripUnitFrameEvents(frame)
-    if not frame then return end
+local function PauseMemberEvents(frame, scope)
+    if not frame or not frame.IsEventRegistered then return end
     local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
     if status and status.watchPings then status.ObserveCompactFrame(frame) end
-    ns.SafeCall("best-effort-style", function()
-        frame:UnregisterAllEvents()
-    end)
-    strippedFrames[frame] = true
+    local saved = paused[frame]
+    if not saved then
+        saved = { scope = scope, events = {} }
+        paused[frame] = saved
+    end
+    for _, event in ipairs(memberEvents) do
+        local ok, registered, unit, other = ns.SafeCallMethod("best-effort-style", frame, "IsEventRegistered", event)
+        if ok and not Helpers.IsSecretValue(registered) and registered
+            and not Helpers.IsSecretValue(unit) and not Helpers.IsSecretValue(other) then
+            saved.events[event] = unit and { unit, other } or true
+            ns.SafeCallMethod("best-effort-style", frame, "UnregisterEvent", event)
+        end
+    end
 end
 
 function QUI_GFB:ForEachSuppressedFrame(callback)
-    for frame in pairs(strippedFrames) do callback(frame) end
-end
-
-local function RestoreUnitFrameEvents(frame)
-    if not frame or not strippedFrames[frame] then return end
-    strippedFrames[frame] = nil
-    ns.SafeCall("best-effort-style", function()
-        if CompactUnitFrame_UpdateUnitEvents then
-            CompactUnitFrame_UpdateUnitEvents(frame)
-        end
-    end)
-end
-
-StripBlizzardGroupEvents = function()
-    if PartyFrame and PartyFrame.PartyMemberFramePool then
-        for memberFrame in PartyFrame.PartyMemberFramePool:EnumerateActive() do
-            StripUnitFrameEvents(memberFrame)
-        end
-    end
-    if CompactPartyFrame then
-        for i = 1, 5 do
-            StripUnitFrameEvents(_G["CompactPartyFrameMember" .. i])
-        end
-    end
-    for i = 1, 4 do
-        StripUnitFrameEvents(_G["PartyMemberFrame" .. i])
-    end
-    for i = 1, 40 do
-        StripUnitFrameEvents(_G["CompactRaidFrame" .. i])
-    end
-end
-
-local function RestoreFrame(frame)
-    if not frame then return end
-    if InCombatLockdown() then return false end
-
-    local state = banishStates[frame]
-    if state and state.originalParent and frame.SetParent then
-        ns.SafeCallMethod("best-effort-style", frame, "SetParent", state.originalParent)
-    end
-    if state then
-        state.banished = false
-        banishStates[frame] = nil
-    end
-
-    RestoreFrameMouse(frame)
-    ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 1)
-    hiddenFrames[frame] = nil
-    return true
-end
-
-local function InstallShowHook(frame)
-    if not frame or hookedFrames[frame] then return end
-    hooksecurefunc(frame, "Show", function(self)
-        if not ShouldHide() then return end
-        SafeHideFrame(self)
-    end)
-    hookedFrames[frame] = true
-end
-
-if CompactUnitFrame_UpdateSelectionHighlight then
-    local sub = string.sub
-    hooksecurefunc("CompactUnitFrame_UpdateSelectionHighlight", function(frame)
-        if InCombatLockdown() then return end
-
-        local unit = frame.unit or frame.displayedUnit
-        if not unit then return end
-        local p4 = sub(unit, 1, 4)
-        if not (p4 == "part" or p4 == "raid" or unit == "player") then return end
-
-        if not ShouldHide() then return end
-
-        if frame.selectionHighlight and frame.selectionHighlight.SetShown then
-            frame.selectionHighlight:SetShown(false)
-        end
-        if frame.selectionIndicator and frame.selectionIndicator.SetShown then
-            frame.selectionIndicator:SetShown(false)
-        end
-    end)
-end
-
-local function SuppressBlizzardReadyCheck(frame)
-    if not frame then return end
-    if InCombatLockdown() then return end
-
-    local unit = frame.unit or frame.displayedUnit
-    if not unit then return end
-    if not (unit == "player" or unit:match("^party") or unit:match("^raid")) then return end
-
-    if not ShouldHide() then return end
-
-    if frame.readyCheckIcon then
-        frame.readyCheckIcon:SetAlpha(0)
-    end
-    if frame.readyCheckDecline then
-        frame.readyCheckDecline:SetAlpha(0)
-    end
-end
-
-if CompactUnitFrame_UpdateReadyCheck then
-    hooksecurefunc("CompactUnitFrame_UpdateReadyCheck", SuppressBlizzardReadyCheck)
+    for frame in pairs(paused) do callback(frame) end
 end
 
 if CompactUnitFrame_UpdateUnitEvents then
     hooksecurefunc("CompactUnitFrame_UpdateUnitEvents", function(frame)
-        if not frame then return end
-        if InCombatLockdown() then return end
-        if not strippedFrames[frame] then return end
-
-        StripUnitFrameEvents(frame)
+        local saved = paused[frame]
+        if saved and owned[saved.scope] then PauseMemberEvents(frame, saved.scope) end
     end)
 end
 
-local function HideBlizzardPartyFrames()
-    if PartyFrame then
-        SafeHideFrame(PartyFrame)
-        InstallShowHook(PartyFrame)
+local function RestoreMemberEvents(frame, saved)
+    paused[frame] = nil
+    for event, units in pairs(saved.events) do
+        if units == true then
+            ns.SafeCallMethod("best-effort-style", frame, "RegisterEvent", event)
+        else
+            ns.SafeCallMethod("best-effort-style", frame, "RegisterUnitEvent", event, unpack(units))
+        end
+    end
+end
+
+local function SuppressAlpha(region, state)
+    if not region then return end
+    if state.alpha[region] == nil then
+        local ok, alpha = ns.SafeCallMethodIfPresent("best-effort-style", region, "GetAlpha")
+        state.alpha[region] = ok and not Helpers.IsSecretValue(alpha) and alpha or 1
+    end
+    ns.SafeCallMethodIfPresent("best-effort-style", region, "SetAlpha", 0)
+end
+
+local function SuppressIndicators(frame)
+    local state = hiddenFrames[frame]
+    if not state or InCombatLockdown() then return end
+    SuppressAlpha(frame.selectionHighlight, state)
+    SuppressAlpha(frame.selectionIndicator, state)
+    SuppressAlpha(frame.readyCheckIcon, state)
+    SuppressAlpha(frame.readyCheckDecline, state)
+end
+
+-- Compact party members can carry raid tokens and raid previews can carry
+-- player tokens. Only touch indicators on frames we actually took over.
+if CompactUnitFrame_UpdateSelectionHighlight then
+    hooksecurefunc("CompactUnitFrame_UpdateSelectionHighlight", SuppressIndicators)
+end
+if CompactUnitFrame_UpdateReadyCheck then
+    hooksecurefunc("CompactUnitFrame_UpdateReadyCheck", SuppressIndicators)
+end
+
+local function BanishFrame(frame, scope)
+    if not frame then return end
+    local state = hiddenFrames[frame]
+    if InCombatLockdown() then
+        if state then SuppressAlpha(frame, state) end
+        QUI_GFB.pendingHide = true
+        return
     end
 
-    if CompactPartyFrame then
-        SafeHideFrame(CompactPartyFrame)
-        HideSelectionHighlights(CompactPartyFrame)
-        StripUnitFrameEvents(CompactPartyFrame)
-        InstallShowHook(CompactPartyFrame)
+    local hidden = EnsureHiddenParent()
+    local ok, parent = ns.SafeCallMethod("best-effort-style", frame, "GetParent")
+    if state and ok and parent == hidden then return end
+    if not state then
+        state = { scope = scope, originalParent = ok and parent or UIParent, alpha = {} }
+        hiddenFrames[frame] = state
+    end
+    if not ok or parent ~= hidden then
+        ns.SafeCallMethodIfPresent("best-effort-style", frame, "SetParent", hidden)
+        SuppressFrameMouse(frame)
+    end
+    SuppressAlpha(frame, state)
+    SuppressIndicators(frame)
+end
 
-        SafeHideFrame(CompactPartyFrame.borderFrame)
-        SafeHideFrame(CompactPartyFrame.title)
+local function HideFrame(frame, scope)
+    if not frame then return end
+    BanishFrame(frame, scope)
+    if not hookedFrames[frame] and frame.Show then
+        hooksecurefunc(frame, "Show", function(self)
+            local state = hiddenFrames[self]
+            if state and owned[state.scope] then BanishFrame(self, state.scope) end
+        end)
+        hookedFrames[frame] = true
+    end
+end
 
+local function RestoreFrame(frame)
+    local state = frame and hiddenFrames[frame]
+    if not state then return end
+    hiddenFrames[frame] = nil
+
+    RestoreFrameMouse(frame)
+    for region, alpha in pairs(state.alpha) do
+        ns.SafeCallMethodIfPresent("best-effort-style", region, "SetAlpha", alpha)
+    end
+    ns.SafeCallMethodIfPresent("best-effort-style", frame, "SetParent", state.originalParent)
+end
+
+local function VisitMembers(visit)
+    if owned.party then
+        local members = CompactPartyFrame and CompactPartyFrame.memberUnitFrames
         for i = 1, 5 do
-            local mf = _G["CompactPartyFrameMember" .. i]
-            if mf then
-                SafeHideFrame(mf)
-                HideSelectionHighlights(mf)
-                StripUnitFrameEvents(mf)
-                InstallShowHook(mf)
-                if mf.readyCheckIcon then ns.SafeCallMethod("best-effort-style", mf.readyCheckIcon, "SetAlpha", 0) end
-                if mf.readyCheckDecline then ns.SafeCallMethod("best-effort-style", mf.readyCheckDecline, "SetAlpha", 0) end
+            visit((members and members[i]) or _G["CompactPartyFrameMember" .. i], "party")
+        end
+        if PartyFrame and PartyFrame.PartyMemberFramePool then
+            for member in PartyFrame.PartyMemberFramePool:EnumerateActive() do
+                visit(member, "party")
             end
         end
+        for i = 1, 4 do visit(_G["PartyMemberFrame" .. i], "party") end
     end
-
-    if PartyFrame and PartyFrame.PartyMemberFramePool then
-        for memberFrame in PartyFrame.PartyMemberFramePool:EnumerateActive() do
-            SafeHideFrame(memberFrame)
-            StripUnitFrameEvents(memberFrame)
-            InstallShowHook(memberFrame)
-        end
-    end
-    for i = 1, 4 do
-        local pf = _G["PartyMemberFrame" .. i]
-        if pf then
-            SafeHideFrame(pf)
-            StripUnitFrameEvents(pf)
-            InstallShowHook(pf)
-        end
-    end
-end
-
-local function HideBlizzardRaidFrames()
-    SafeHideFrame(CompactRaidFrameContainer)
-    if CompactRaidFrameContainer then
-        InstallShowHook(CompactRaidFrameContainer)
-    end
-
-    for i = 1, 40 do
-        local rf = _G["CompactRaidFrame" .. i]
-        if rf then
-            SafeHideFrame(rf)
-            HideSelectionHighlights(rf)
-            StripUnitFrameEvents(rf)
-            InstallShowHook(rf)
-        end
-    end
-
-    for group = 1, 8 do
-        local gf = _G["CompactRaidGroup" .. group]
-        if gf then
-            SafeHideFrame(gf)
-            InstallShowHook(gf)
-        end
-        for member = 1, 5 do
-            local rf = _G["CompactRaidGroup" .. group .. "Member" .. member]
-            if rf then
-                SafeHideFrame(rf)
-                HideSelectionHighlights(rf)
-                StripUnitFrameEvents(rf)
-                InstallShowHook(rf)
+    if owned.raid then
+        for i = 1, 40 do visit(_G["CompactRaidFrame" .. i], "raid") end
+        for group = 1, 8 do
+            for member = 1, 5 do
+                visit(_G["CompactRaidGroup" .. group .. "Member" .. member], "raid")
             end
         end
     end
 end
 
-function QUI_GFB:HideBlizzardFrames()
-    if not ShouldHide() then return end
+local function HideMember(frame, scope)
+    if not frame then return end
+    HideFrame(frame, scope)
+    if not paused[frame] then
+        PauseMemberEvents(frame, scope)
+    else
+        -- A pooled member can have its events paused in combat, when
+        -- installing the ping hooks must wait for the next ownership pass.
+        local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
+        if status and status.watchPings then status.ObserveCompactFrame(frame) end
+    end
+end
 
+local function RefreshCompactHealth(frame)
+    local unit = frame.displayedUnit
+    if Helpers.IsSecretValue(unit) or not unit or not frame.healthBar or not frame.optionTable then return end
+    local exists = UnitExists(unit)
+    if Helpers.IsSecretValue(exists) or not exists then return end
+    if _G.CompactUnitFrame_UpdateMaxHealth then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateMaxHealth, frame)
+    end
+    if _G.CompactUnitFrame_UpdateHealth then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateHealth, frame)
+    end
+    if frame.statusText and _G.CompactUnitFrame_UpdateStatusText then
+        ns.SafeCall("best-effort-style", _G.CompactUnitFrame_UpdateStatusText, frame)
+    end
+end
+
+local function ReleaseUnownedFrames()
+    -- Restore subscriptions before reparenting can trigger native OnShow.
+    local released = {}
+    for frame, saved in pairs(paused) do
+        if not owned[saved.scope] then
+            RestoreMemberEvents(frame, saved)
+            if saved.events.UNIT_HEALTH or saved.events.UNIT_MAXHEALTH then
+                released[#released + 1] = frame
+            end
+        end
+    end
+    -- Parent OnShow handlers can immediately recycle or lay out their members.
+    for frame, state in pairs(hiddenFrames) do
+        if not owned[state.scope] and frame ~= PartyFrame and frame ~= CompactPartyFrame
+            and frame ~= CompactRaidFrameContainer then
+            RestoreFrame(frame)
+        end
+    end
+    if not owned.party then
+        RestoreFrame(CompactPartyFrame)
+        RestoreFrame(PartyFrame)
+    end
+    if not owned.raid then RestoreFrame(CompactRaidFrameContainer) end
+
+    -- OnShow updates event filters but misses health changes while paused.
+    -- Read the final displayed unit after the containers have recycled members.
+    for _, frame in ipairs(released) do RefreshCompactHealth(frame) end
+end
+
+function QUI_GFB:HideBlizzardFrames(onlyIfChanged)
+    self.pendingRestore = false
     if InCombatLockdown() then
         self.pendingHide = true
         return
     end
 
-    HideBlizzardPartyFrames()
-    HideBlizzardRaidFrames()
+    local party, raid = ShouldHide("party"), ShouldHide("raid")
+    -- With only one replacement, leave the inactive container under native
+    -- control. A combat conversion can show it before we can lay out headers.
+    if party ~= raid then
+        local inRaid = IsInRaid()
+        -- A filtered raid can intentionally have no visible headers.
+        raid = raid and inRaid
+        local roots = ns.QUI_GroupFrames and ns.QUI_GroupFrames.anchorFrames
+        local root = roots and roots.party
+        party = party and not inRaid and (IsInGroup() or (root and root:IsShown()))
+    end
+    -- In an arena Blizzard can put raid units in the party container. Use
+    -- its visibility rule so brawls keep the usual split between containers.
+    if _G.ShouldShowArenaParty and IsInRaid() and _G.ShouldShowArenaParty() then
+        party = raid
+    end
+    if onlyIfChanged and not self.pendingHide and owned.party == party and owned.raid == raid then return end
+    self.pendingHide = false
+    owned.party, owned.raid = party, raid
+    ReleaseUnownedFrames()
+    if owned.party then
+        HideFrame(PartyFrame, "party")
+        if CompactPartyFrame then
+            HideFrame(CompactPartyFrame, "party")
+            HideFrame(CompactPartyFrame.borderFrame, "party")
+            HideFrame(CompactPartyFrame.title, "party")
+        end
+    end
+    if owned.raid then
+        HideFrame(CompactRaidFrameContainer, "raid")
+        for group = 1, 8 do HideFrame(_G["CompactRaidGroup" .. group], "raid") end
+    end
+    VisitMembers(HideMember)
 end
 
 function QUI_GFB:RestoreBlizzardFrames()
+    self.pendingHide = false
     if InCombatLockdown() then
         self.pendingRestore = true
         return
     end
-
-    for frame in pairs(hiddenFrames) do
-        RestoreFrame(frame)
-    end
-    wipe(hiddenFrames)
-
-    for frame in pairs(strippedFrames) do
-        RestoreUnitFrameEvents(frame)
-    end
-    wipe(strippedFrames)
-
+    self.pendingRestore = false
+    owned.party, owned.raid = false, false
+    ReleaseUnownedFrames()
 end
 
-local combatFrame = CreateFrame("Frame")
-combatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-combatFrame:SetScript("OnEvent", function()
-    if QUI_GFB.pendingHide then
-        QUI_GFB.pendingHide = false
+local function RefreshOwnership()
+    local gf = ns.QUI_GroupFrames
+    if gf and not gf.initialized then return end
+    if next(hiddenFrames) or ShouldHide("party") or ShouldHide("raid") then
         QUI_GFB:HideBlizzardFrames()
     end
-    if QUI_GFB.pendingRestore then
-        QUI_GFB.pendingRestore = false
-        QUI_GFB:RestoreBlizzardFrames()
-    end
-end)
+end
 
 local blizzardEventFrame = CreateFrame("Frame")
 blizzardEventFrame:RegisterEvent("ADDON_LOADED")
 blizzardEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 blizzardEventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+blizzardEventFrame:RegisterEvent("UPDATE_ACTIVE_BATTLEFIELD")
 blizzardEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_ENABLE")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_DISABLE")
 blizzardEventFrame:SetScript("OnEvent", function(_, event, addonName)
     if event == "ADDON_LOADED" then
-        if addonName == ADDON_NAME then
-            if ShouldHide() then
-                HideBlizzardPartyFrames()
-                HideBlizzardRaidFrames()
-            end
-        elseif addonName == "Blizzard_CompactRaidFrames" then
-            if ShouldHide() and not InCombatLockdown() then
-                HideBlizzardRaidFrames()
-            end
+        if addonName == ADDON_NAME or addonName == "Blizzard_CompactRaidFrames" then
+            RefreshOwnership()
         end
         return
     end
-
-    if not ShouldHide() then return end
-
-    QueueStripBlizzardGroupEvents()
-
-    if InCombatLockdown() then
-        QUI_GFB.pendingHide = true
+    if event == "PLAYER_REGEN_ENABLED" then
+        if QUI_GFB.pendingRestore then
+            QUI_GFB:RestoreBlizzardFrames()
+        elseif QUI_GFB.pendingHide then
+            RefreshOwnership()
+        end
         return
     end
-
-    QueueHideBlizzardFrames()
+    -- An inactive replacement can own neither container until the next roster.
+    if hideRefreshPending or not (owned.party or owned.raid or ShouldHide("party") or ShouldHide("raid")) then return end
+    hideRefreshPending = true
+    -- A roster change can re-arm pooled members even during combat.
+    C_Timer.After(0, function() VisitMembers(PauseMemberEvents) end)
+    C_Timer.After(0.2, function()
+        hideRefreshPending = false
+        RefreshOwnership()
+    end)
 end)

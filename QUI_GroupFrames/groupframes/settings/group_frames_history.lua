@@ -220,6 +220,10 @@ function History.Bind(host, mode)
             if SHARED[key] then return Begin(mode, { key }) end
             return
         end
+        -- Both switches appear on each General page.
+        if key == "enabled" and (target == root.party or target == root.raid) then
+            return Begin(mode, { target == root.party and "party" or "raid", key })
+        end
         local path = FindBinding(root[mode], target, { mode })
         if not path and root.friendlyBosses then
             path = FindBinding(root.friendlyBosses, target, { "friendlyBosses" })
@@ -355,6 +359,9 @@ function History.Replay(forward)
     for _, field in ipairs(pending) do
         local path = field.path
         if path[1] == entry.mode then sections[path[2]] = true end
+        if (path[1] == "party" or path[1] == "raid") and path[2] == "enabled" then
+            sections.enabled = true
+        end
         local parent = At(root, path, #path - 1)
         parent[path[#path]] = Helpers.DeepCopy(field[desired])
     end

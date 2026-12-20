@@ -344,7 +344,6 @@ local _pending = {
     groupReflow = false,
     anchorUpdate = false,
     markerUpdate = false,
-    initSafe = true,
 }
 
 local function IsMultiHeaderMode()
@@ -358,6 +357,12 @@ end
 
 local function GetSettings()
     return GetDB()
+end
+
+-- Profiles saved before the individual switches inherit the master.
+function QUI_GF:IsScopeEnabled(scope)
+    local db = GetSettings()
+    return db and db.enabled and (not db[scope] or db[scope].enabled ~= false)
 end
 
 local function GetPartySelfFirst(db)
@@ -2273,7 +2278,7 @@ function QUI_GF.HeaderChildCreated(_, childName)
 end
 
 local function CollectHeaderUnits(header)
-    if not header or not header:IsShown() then return end
+    if not header or not header:IsVisible() then return end
     local i = 1
     while true do
         local child = header:GetAttribute("child" .. i)
@@ -2571,8 +2576,20 @@ local function GetMultiHeaderTotalSize()
     return math_max(totalW, 1), math_max(totalH, 1)
 end
 
+-- In combat the secure party header can keep showing the subgroup until
+-- raid headers take over. Yield immediately only for a native raid layout.
+function _state.SetPartyVisibilityDriver(root, condition)
+    if _state.partyVisibility == condition then return end
+    if condition then
+        RegisterStateDriver(root, "visibility", condition)
+    else
+        UnregisterStateDriver(root, "visibility")
+    end
+    _state.partyVisibility = condition
+end
+
 local function UpdateAnchorFrames()
-    if not _pending.initSafe and InCombatLockdown() then
+    if InCombatLockdown() and not _state.inInitSafeWindow then
         _pending.anchorUpdate = true
         return
     end
@@ -2588,8 +2605,19 @@ local function UpdateAnchorFrames()
     local selfOnParty = selfHdr and selfHdr:IsShown() and not IsInRaid()
 
     UpdateAnchorRoot("party", QUI_GF.headers.party, selfOnParty and selfHdr or nil, false)
+    local condition
+    if partyRoot:IsShown() and QUI_GF:IsScopeEnabled("party") then
+        local layout = GetLayoutSettings(false)
+        local showSolo = selfOnParty or (layout and layout.showSolo)
+        if not QUI_GF:IsScopeEnabled("raid") then
+            condition = showSolo and "[group:raid] hide; show" or "[group:raid] hide; [group:party] show; hide"
+        elseif not showSolo then
+            condition = "[group] show; hide"
+        end
+    end
+    _state.SetPartyVisibilityDriver(partyRoot, condition)
 
-    if UseRaidSectionHeaders(db) and IsInRaid() then
+    if QUI_GF:IsScopeEnabled("raid") and UseRaidSectionHeaders(db) and IsInRaid() then
         local root = raidRoot
 
         local mW, mH = GetMultiHeaderTotalSize()
@@ -3140,7 +3168,7 @@ function _state.UpdateRaidGroupLabel(header, g, layout)
 end
 
 local function PositionRaidGroupHeaders()
-    if InCombatLockdown() then
+    if InCombatLockdown() and not _state.inInitSafeWindow then
         _pending.groupReflow = true
         return
     end
@@ -3254,8 +3282,8 @@ end
 
 function _state.EnsureRaidHeaders()
     if InCombatLockdown() and not _state.inInitSafeWindow then return end
+    if not QUI_GF:IsScopeEnabled("raid") then return end
     local db = GetSettings()
-    if not db then return end
     local useSections = UseRaidSectionHeaders(db)
     local layout = GetLayoutSettings(true)
     local groupBy = layout and layout.groupBy or "GROUP"
@@ -3363,12 +3391,11 @@ function _state.EnsureRaidHeaders()
     _state.ApplyHUDLayering()
 end
 
-local function CreateHeaders()
+function _state.EnsurePartyHeaders()
+    if QUI_GF.headers.party or not QUI_GF:IsScopeEnabled("party") then return end
     local db = GetSettings()
-    if not db then return end
     local position = db.position
     local partyRoot = EnsureAnchorFrame("party")
-    local raidRoot = EnsureAnchorFrame("raid")
 
     local initConfigFunc = ns.QUI_GroupFrameIconLayout.HEADER_INIT_CONFIG_FUNC
 
@@ -3404,17 +3431,6 @@ local function CreateHeaders()
     partyRoot:Hide()
     ConfigurePartyHeader(partyHeader)
 
-    raidRoot:ClearAllPoints()
-    local faRaid = faDB and faDB.raidFrames
-    if faRaid and faRaid.point then
-        raidRoot:SetPoint(faRaid.point, UIParent, faRaid.relative or faRaid.point, faRaid.offsetX or 0, faRaid.offsetY or 0)
-    else
-        local raidPos = db.raidPosition
-        local raidOffX = raidPos and raidPos.offsetX or -400
-        local raidOffY = raidPos and raidPos.offsetY or 0
-        raidRoot:SetPoint("CENTER", UIParent, "CENTER", raidOffX, raidOffY)
-    end
-
     local selfHeader = CreateFrame("Frame", "QUI_SelfHeader", partyRoot, "SecureGroupHeaderTemplate")
     selfHeader:SetAttribute("template", "SecureUnitButtonTemplate,BackdropTemplate,PingableUnitFrameTemplate")
     selfHeader.QUI_OnChildCreated = QUI_GF.HeaderChildCreated
@@ -3441,12 +3457,35 @@ local function CreateHeaders()
     selfHeader:Show()
     selfHeader:Hide()
     partyRoot:Hide()
+    if QUI_GF.initialized then _state.ApplyHUDLayering() end
+end
+
+local function CreateHeaders()
+    _state.EnsurePartyHeaders()
+    if not QUI_GF:IsScopeEnabled("raid") then return end
+    local db = GetSettings()
+    local raidRoot = EnsureAnchorFrame("raid")
+    local faDB = QUI.db and QUI.db.profile and QUI.db.profile.frameAnchoring
+    raidRoot:ClearAllPoints()
+    local faRaid = faDB and faDB.raidFrames
+    if faRaid and faRaid.point then
+        raidRoot:SetPoint(faRaid.point, UIParent, faRaid.relative or faRaid.point, faRaid.offsetX or 0, faRaid.offsetY or 0)
+    else
+        local raidPos = db.raidPosition
+        local raidOffX = raidPos and raidPos.offsetX or -400
+        local raidOffY = raidPos and raidPos.offsetY or 0
+        raidRoot:SetPoint("CENTER", UIParent, "CENTER", raidOffX, raidOffY)
+    end
 
     _state.EnsureRaidHeaders()
 end
 
 local function InitSpotlightChildren(header, force)
     if not header then return 0 end
+    if InCombatLockdown() and not _state.inInitSafeWindow then
+        _pending.visibilityUpdate = true
+        return 0
+    end
 
     local s = GetSettings()
     s = s and s.raid and s.raid.spotlight
@@ -3559,8 +3598,8 @@ local function ApplySpotlightHeaderConfig(container, header, spot)
 end
 
 local function CreateSpotlightHeader()
+    if not QUI_GF:IsScopeEnabled("raid") then return end
     local db = GetSettings()
-    if not db then return end
     local spot = db.raid and db.raid.spotlight
     if not spot or not spot.enabled then return end
     if InCombatLockdown() and not _state.inInitSafeWindow then return end
@@ -3588,11 +3627,33 @@ local function CreateSpotlightHeader()
 
     container:Show()
     ns.QUI_GroupFrameIconLayout.PreallocateHeaderChildren(header, 40)
-    header:Show()
+    if IsInRaid() then
+        header:Show()
+    else
+        header:Hide()
+        if not container._previewFrames then container:Hide() end
+    end
 
     C_Timer.After(0, function()
-        InitSpotlightChildren(QUI_GF.spotlightHeader, true)
+        if header == QUI_GF.spotlightHeader then InitSpotlightChildren(header, true) end
     end)
+end
+
+-- Secure buttons survive a scope change. Release both click registries and
+-- let the next activation decorate the same buttons with the current profile.
+function _state.DeactivateHeader(header)
+    if not header then return end
+    header:Hide()
+    local cc = ns.QUI_GroupFrameClickCast
+    for i = 1, 40 do
+        local child = header:GetAttribute("child" .. i)
+        if child then
+            RemoveFrameFromMap(QUI_GF.GetFrameUnit(child), child)
+            if ClickCastFrames then ClickCastFrames[child] = nil end
+            if cc then cc:UnregisterFrame(child) end
+            child._quiDecorated = false
+        end
+    end
 end
 
 local function DestroySpotlightHeader()
@@ -3600,7 +3661,7 @@ local function DestroySpotlightHeader()
     local header = QUI_GF.spotlightHeader
     local container = QUI_GF.spotlightContainer
     if header then
-        header:Hide()
+        _state.DeactivateHeader(header)
         QUI_GF.spotlightHeader = nil
     end
     if container then
@@ -3613,7 +3674,11 @@ local function DestroySpotlightHeader()
 end
 
 function QUI_GF:RecreateSpotlightHeader()
-    if InCombatLockdown() then return end
+    if InCombatLockdown() then
+        _pending.spotlight = true
+        _pending.refreshSettings = true
+        return
+    end
     DestroySpotlightHeader()
     CreateSpotlightHeader()
 end
@@ -3867,7 +3932,7 @@ local function UpdateHeaderSizes()
         partyHdr:SetSize(w, h)
     end
 
-    if UseRaidSectionHeaders(db) and IsInRaid() then
+    if QUI_GF:IsScopeEnabled("raid") and UseRaidSectionHeaders(db) and IsInRaid() then
         local mode = GetGroupMode()
         local raidVdb = db.raid or db
         local layout = raidVdb and raidVdb.layout
@@ -3987,16 +4052,25 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     end
 
     local db = GetSettings()
-    if not db or not db.enabled then
-        if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
-        if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
-        if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
-        if QUI_GF.headers.self then QUI_GF.headers.self:Hide() end
-        if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Hide() end
-        if QUI_GF.spotlightContainer then QUI_GF.spotlightContainer:Hide() end
+    local party = QUI_GF:IsScopeEnabled("party")
+    local raid = QUI_GF:IsScopeEnabled("raid")
+    local inRaid = IsInRaid()
+    local selfHeader = QUI_GF.headers.self
+    local partyHeader = QUI_GF.headers.party
+    local raidHeader = QUI_GF.headers.raid
+
+    if not party or inRaid then
+        if partyHeader then partyHeader:Hide() end
+        if selfHeader then selfHeader:Hide() end
+    end
+    if not raid or not inRaid then
+        if raidHeader then raidHeader:Hide() end
         HideRaidGroupHeaders()
-        UpdateAnchorFrames()
-        return
+        if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Hide() end
+        -- Layout Mode borrows the live container for its preview shells.
+        if QUI_GF.spotlightContainer and (not raid or not QUI_GF.spotlightContainer._previewFrames) then
+            QUI_GF.spotlightContainer:Hide()
+        end
     end
 
     -- Native pet headers handle roster changes, including in combat.
@@ -4010,75 +4084,43 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
         return
     end
 
-    _state.EnsureRaidHeaders()
-
-    local partySelfFirst = GetPartySelfFirst(db)
-    local selfHeader = QUI_GF.headers.self
-    local useRaidSections = UseRaidSectionHeaders(db)
-
-    if QUI_GF.headers.party then ConfigurePartyHeader(QUI_GF.headers.party) end
-
-    if useRaidSections then
-    else
-        if QUI_GF.headers.raid then ConfigureRaidHeader(QUI_GF.headers.raid) end
-        HideRaidGroupHeaders()
-    end
-
-    if selfHeader then
-        _state.SetHeaderAttributeIfChanged(selfHeader, "showSolo", partySelfFirst and true or false)
-    end
-
-    if IsInRaid() then
-        if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
-        if useRaidSections then
+    if raid then _state.EnsureRaidHeaders() end
+    if raid and inRaid then
+        if UseRaidSectionHeaders(db) then
             ShowRaidGroupHeaders()
         else
-            if QUI_GF.headers.raid then QUI_GF.headers.raid:Show() end
+            raidHeader = QUI_GF.headers.raid
+            ConfigureRaidHeader(raidHeader)
+            raidHeader:Show()
             HideRaidGroupHeaders()
         end
-        if selfHeader then
-            selfHeader:Hide()
-        end
-    elseif IsInGroup() then
-        if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
-        HideRaidGroupHeaders()
-        if QUI_GF.headers.party then QUI_GF.headers.party:Show() end
-        if selfHeader then
-            if partySelfFirst then selfHeader:Show() else selfHeader:Hide() end
-        end
-    else
-        local partyLayout = GetLayoutSettings(false)
-        local showSolo = partyLayout and partyLayout.showSolo
-        if partySelfFirst then showSolo = false end
-        if showSolo then
-            if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
-            HideRaidGroupHeaders()
-            if QUI_GF.headers.party then QUI_GF.headers.party:Show() end
-        else
-            if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
-            if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
-            HideRaidGroupHeaders()
+    elseif party and not inRaid then
+        local partySelfFirst = GetPartySelfFirst(db)
+        local layout = GetLayoutSettings(false)
+        if partyHeader then
+            ConfigurePartyHeader(partyHeader)
+            if IsInGroup() or (layout and layout.showSolo and not partySelfFirst) then
+                partyHeader:Show()
+            else
+                partyHeader:Hide()
+            end
         end
         if selfHeader then
+            _state.SetHeaderAttributeIfChanged(selfHeader, "showSolo", partySelfFirst and true or false)
             if partySelfFirst then selfHeader:Show() else selfHeader:Hide() end
         end
     end
 
-    if QUI_GF.spotlightContainer then
-        if IsInRaid() then
-            QUI_GF.spotlightContainer:Show()
-            if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Show() end
-            local refreshReason = skipDeferredRefresh and "roster" or nil
-            C_Timer.After(0.2, function()
-                if InitSpotlightChildren(QUI_GF.spotlightHeader) > 0 then
-                    RebuildUnitFrameMap()
-                    QUI_GF:RefreshAllFrames(refreshReason)
-                end
-            end)
-        else
-            if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Hide() end
-            QUI_GF.spotlightContainer:Hide()
-        end
+    if raid and inRaid and QUI_GF.spotlightContainer then
+        QUI_GF.spotlightContainer:Show()
+        if QUI_GF.spotlightHeader then QUI_GF.spotlightHeader:Show() end
+        local refreshReason = skipDeferredRefresh and "roster" or nil
+        C_Timer.After(0.2, function()
+            if InitSpotlightChildren(QUI_GF.spotlightHeader) > 0 then
+                RebuildUnitFrameMap()
+                QUI_GF:RefreshAllFrames(refreshReason)
+            end
+        end)
     end
 
     local needsReveal = not _state.initialLayoutDone
@@ -4089,6 +4131,12 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     end
 
     UpdateHeaderSizes()
+
+    -- Hand off the native fallback with the layout, even when regen runs
+    -- before the delayed roster callback or the last preview just closed.
+    if party ~= raid and QUI_GF.initialized and ns.QUI_GroupFrameBlizzard then
+        ns.QUI_GroupFrameBlizzard:HideBlizzardFrames(true)
+    end
 
     if _pending.headerRosterRefresh then
         _pending.headerRosterRefresh = false
@@ -4102,13 +4150,14 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     end
 
     _state.ApplyMemberOrder()
-    _pending.initSafe = false
 
     if skipDeferredRefresh then return end
 
     C_Timer.After(0, function()
+        if not QUI_GF.initialized then return end
         ApplyChildFrameLayout()
         RebuildUnitFrameMap()
+        if ns.QUI_GroupFramePartyTargets then ns.QUI_GroupFramePartyTargets:Reanchor(QUI_GF) end
         QUI_GF:RefreshAllFrames()
         UpdateAnchorFrames()
 
@@ -4176,11 +4225,13 @@ ApplyChildFrameLayout = function()
         end
     end
 
-    for _, headerKey in ipairs({"party", "raid", "self"}) do
-        LayoutChildren(QUI_GF.headers[headerKey])
+    if QUI_GF:IsScopeEnabled("party") then
+        LayoutChildren(QUI_GF.headers.party)
+        LayoutChildren(QUI_GF.headers.self)
     end
-    for _, header in ipairs(QUI_GF.raidGroupHeaders) do
-        LayoutChildren(header)
+    if QUI_GF:IsScopeEnabled("raid") then
+        LayoutChildren(QUI_GF.headers.raid)
+        for _, header in ipairs(QUI_GF.raidGroupHeaders) do LayoutChildren(header) end
     end
 end
 
@@ -4531,7 +4582,8 @@ function _state.UpdateFrameAlpha(frame, unit, health, connected, dead)
     local state = GetFrameState(frame)
     local lifeAlpha = not connected and 0.5 or dead and 0.65 or nil
     local fade
-    if health and health.fadeHealthy == true and _state.cachedModuleEnabled then
+    if health and health.fadeHealthy == true and _state.cachedModuleEnabled
+        and not QUI_GF.pendingDisable and QUI_GF:IsScopeEnabled(frame._isRaid and "raid" or "party") then
         fade = _state.GetFadeCurves(frame._isRaid, health)
     end
     local changed = state.alphaUnit ~= unit or state.fade ~= fade or state.lifeAlpha ~= lifeAlpha
@@ -4639,6 +4691,7 @@ end
 
 local function GRU_DeferredWork()
     _state.gruDeferredPending = false
+    if not QUI_GF.initialized then return end
     RebuildUnitFrameMap()
     local playerGUID = UnitGUID("player")
     if IsSecretValue(playerGUID) then playerGUID = nil end
@@ -4689,8 +4742,7 @@ end)
 local eventFrame = CreateFrame("Frame")
 
 local function RefreshCachedEnabled()
-    local db = GetSettings()
-    _state.cachedModuleEnabled = db and db.enabled or false
+    _state.cachedModuleEnabled = QUI_GF:IsEnabled() or false
 end
 
 -- One reusable driver sleeps when idle. Only scan a family's units once its
@@ -5049,9 +5101,13 @@ local function OnEvent(self, event, arg1, ...)
             end
         end
 
-        if _pending.refreshSettings then
+        if QUI_GF.pendingDisable then
+            QUI_GF:Disable()
+            return
+        elseif _pending.refreshSettings then
             _pending.refreshSettings = false
             QUI_GF:RefreshSettings()
+            if not QUI_GF.initialized then return end
         elseif _pending.resize then
             _pending.resize = false
             local force = _pending.resizeForce
@@ -5083,6 +5139,7 @@ local function OnEvent(self, event, arg1, ...)
     elseif event == "PLAYER_ENTERING_WORLD" then
         if QUI_GF.Status then QUI_GF.Status.ClearPings() end
         C_Timer.After(0.5, function()
+            if not QUI_GF.initialized then return end
             -- ADDON_LOADED may precede player/roster data on a cold login.
             -- Keep this pending if visibility updates must wait for combat.
             _pending.headerRosterRefresh = true
@@ -5260,7 +5317,8 @@ end
 
 function _state.ConfigureStatusEvents()
     if not QUI_GF.Status then return end
-    local party, raid = GetIndicatorSettings(false), GetIndicatorSettings(true)
+    local party = QUI_GF:IsScopeEnabled("party") and GetIndicatorSettings(false)
+    local raid = QUI_GF:IsScopeEnabled("raid") and GetIndicatorSettings(true)
     QUI_GF.Status.Configure(party, raid)
     _state.SetUnitEventActive("PLAYER_FLAGS_CHANGED", (party and party.showAFK) or (raid and raid.showAFK))
     _state.SetUnitEventActive("UNIT_CLASSIFICATION_CHANGED", (party and party.showPvPObjective) or (raid and raid.showPvPObjective))
@@ -5398,30 +5456,13 @@ function QUI_GF:RefreshAllFrames(_reason)
 
 end
 
-function QUI_GF:RefreshSettings()
-    InvalidateCache()
-    RefreshCachedEnabled()
-
-    if not self.initialized then
-        return
-    end
-
-    local db = GetSettings()
-    if not db or not db.enabled then
-        self:Disable()
-        return
-    end
-
-    if self.Nicknames then self.Nicknames.Configure() end
-    if not _state.unitEventRegistrationEnabled then RegisterEvents() end
-
-    -- Repaint active bindings even if structural settings must wait for regen.
-    -- Otherwise invalidate the cached range answer for the normal refresh.
-    local deferred = InCombatLockdown() and not _state.inInitSafeWindow
+function _state.RefreshVisualSettings(deferred)
+    if QUI_GF.Nicknames then QUI_GF.Nicknames.Configure() end
     for frame, state in pairs(frameState) do
         local unit = state.groupUnit
         state.alphaUnit = nil
-        if deferred and unit and UnitExists(unit) then
+        if deferred and unit and UnitExists(unit)
+            and QUI_GF:IsScopeEnabled(frame._isRaid and "raid" or "party") then
             local health = GetHealthSettings(frame._isRaid)
             local feeder = ns.QUI_GFDispelFeeder
             if feeder then
@@ -5434,10 +5475,60 @@ function QUI_GF:RefreshSettings()
         end
     end
     StartRangeCheck()
+end
 
-    if deferred then
-        _pending.refreshSettings = true
+function QUI_GF:RefreshSettings()
+    self.pendingDisable = nil
+    if InCombatLockdown() then
+        -- Keep the current ownership and the regen listener until it is safe
+        -- to change protected headers, including when both switches go off.
+        if self.initialized then
+            InvalidateCache()
+            _state.RefreshVisualSettings(true)
+            _pending.refreshSettings = true
+        else
+            _state.DeferInitialization()
+        end
         return
+    end
+
+    InvalidateCache()
+    RefreshCachedEnabled()
+    if not self.initialized then
+        if _state.loaded and self:IsEnabled() then
+            self:Initialize()
+            if ns.QUI_GroupFrameTargetedSpells then ns.QUI_GroupFrameTargetedSpells:ApplySettings() end
+        end
+        return
+    end
+    if not self:IsEnabled() then
+        self:Disable()
+        return
+    end
+
+    if not _state.unitEventRegistrationEnabled then RegisterEvents() end
+    _state.RefreshVisualSettings(false)
+
+    local db = GetSettings()
+    if self:IsScopeEnabled("party") then
+        _state.EnsurePartyHeaders()
+    else
+        _state.DeactivateHeader(self.headers.party)
+        _state.DeactivateHeader(self.headers.self)
+    end
+    if self:IsScopeEnabled("raid") then
+        _state.EnsureRaidHeaders()
+    else
+        _state.DeactivateHeader(self.headers.raid)
+        for _, header in ipairs(self.raidGroupHeaders) do _state.DeactivateHeader(header) end
+    end
+    if _pending.spotlight then
+        _pending.spotlight = nil
+        self:RecreateSpotlightHeader()
+    elseif self:IsScopeEnabled("raid") and db.raid and db.raid.spotlight and db.raid.spotlight.enabled then
+        if not self.spotlightHeader then CreateSpotlightHeader() end
+    else
+        DestroySpotlightHeader()
     end
 
     local faDB = QUI.db and QUI.db.profile and QUI.db.profile.frameAnchoring
@@ -5473,19 +5564,6 @@ function QUI_GF:RefreshSettings()
             end
             raidRoot:SetPoint("CENTER", UIParent, "CENTER", raidOffX, raidOffY)
         end
-    end
-
-    _state.EnsureRaidHeaders()
-
-    if self.headers.party then ConfigurePartyHeader(self.headers.party) end
-    if UseRaidSectionHeaders(db) then
-        ConfigureRaidGroupHeaders()
-    else
-        if self.headers.raid then ConfigureRaidHeader(self.headers.raid) end
-    end
-    if self.headers.self then
-        local partySelfFirst = GetPartySelfFirst(db)
-        self.headers.self:SetAttribute("showSolo", partySelfFirst and true or false)
     end
 
     for _, frame in pairs(self.allFrames) do
@@ -5530,19 +5608,19 @@ function QUI_GF:RefreshSettings()
 
     UpdateHeaderVisibility()
     UpdateFrameScaling(true)
-    UpdateHeaderSizes()
+    RebuildUnitFrameMap()
     UpdateSelectiveEvents()
     _state.ConfigureStatusEvents()
 
-    if not InCombatLockdown() then
-        self:RefreshAllFrames()
-    end
+    self:RefreshAllFrames()
 
     _state.RefreshAllRaidGroupLabels()
 
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Configure(self) end
     if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Configure() end
+    if ns.QUI_GroupFrameBlizzard then ns.QUI_GroupFrameBlizzard:HideBlizzardFrames() end
+    if ns.QUI_GroupFrameTargetedSpells then ns.QUI_GroupFrameTargetedSpells:ApplySettings() end
 end
 
 function _state.ApplyHUDLayering()
@@ -5567,10 +5645,12 @@ function _state.ApplyHUDLayering()
 end
 
 function QUI_GF:Initialize()
-    local db = GetSettings()
-    if not db or not db.enabled then return end
+    if not self:IsEnabled() then return end
+    if InCombatLockdown() and not _state.inInitSafeWindow then
+        _state.DeferInitialization()
+        return
+    end
 
-    _state.inInitSafeWindow = true
     _state.initialLayoutDone = false
 
     CreateHeaders()
@@ -5603,14 +5683,19 @@ function QUI_GF:Initialize()
     if ns.QUI_GroupFrameBlizzard and ns.QUI_GroupFrameBlizzard.HideBlizzardFrames then
         ns.QUI_GroupFrameBlizzard:HideBlizzardFrames()
     end
-
-    _state.inInitSafeWindow = false
 end
 
 function QUI_GF:Disable()
-    _state.cachedModuleEnabled = false
-    if self.Nicknames then self.Nicknames.Disable() end
     _state.ResetUnitThrottles()
+    if self.Nicknames then self.Nicknames.Disable() end
+    if InCombatLockdown() then
+        for frame in pairs(frameState) do _state.ResetAlpha(frame) end
+        self.pendingDisable = true
+        return
+    end
+    self.pendingDisable = nil
+    _state.cachedModuleEnabled = false
+    gruCoalesceFrame:Hide()
     UnregisterEvents()
     -- slot — see QUI_TEST_EXTRACT ApplyOverlayBar note in task-2-report.md)
     if _state.rangeCheckTicker then
@@ -5629,26 +5714,18 @@ function QUI_GF:Disable()
     if ns.QUI_GroupFramePets then ns.QUI_GroupFramePets:Teardown() end
     if ns.QUI_GroupFrameFriendlyBosses then ns.QUI_GroupFrameFriendlyBosses:Teardown() end
 
-    if InCombatLockdown() then return end
-
-    for _, headerKey in ipairs({"party", "raid", "self"}) do
-        local header = self.headers[headerKey]
-        if header then
-            header:Hide()
-        end
-    end
-    for _, header in ipairs(self.raidGroupHeaders) do
-        if header then header:Hide() end
-    end
+    for _, header in pairs(self.headers) do _state.DeactivateHeader(header) end
+    for _, header in ipairs(self.raidGroupHeaders) do _state.DeactivateHeader(header) end
+    DestroySpotlightHeader()
+    _state.SetPartyVisibilityDriver(self.anchorFrames.party, nil)
 
     for _, proxy in pairs(self.anchorFrames) do
         proxy:Hide()
     end
 
-    if self.spotlightHeader then self.spotlightHeader:Hide() end
-    if self.spotlightContainer then self.spotlightContainer:Hide() end
-
+    wipe(self.allFrames)
     wipe(self.unitFrameMap)
+    if ns.QUI_GroupFrameTargetedSpells then ns.QUI_GroupFrameTargetedSpells:ApplySettings() end
     self.initialized = false
 
     if ns.QUI_GroupFrameBlizzard and ns.QUI_GroupFrameBlizzard.RestoreBlizzardFrames then
@@ -5659,11 +5736,24 @@ end
 local initFrame = CreateFrame("Frame")
 initFrame:RegisterEvent("ADDON_LOADED")
 
+function _state.DeferInitialization()
+    initFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+end
+
 initFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON_NAME then return end
         self:UnregisterEvent("ADDON_LOADED")
-        QUI_GF:Initialize()
+        _state.loaded = true
+        -- This login module can build its secure headers during a combat
+        -- reload. Later settings changes must wait for PLAYER_REGEN_ENABLED.
+        _state.inInitSafeWindow = true
+        local ok, err = pcall(QUI_GF.Initialize, QUI_GF)
+        _state.inInitSafeWindow = false
+        if not ok then error(err, 0) end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        self:UnregisterEvent(event)
+        QUI_GF:RefreshSettings()
     end
 end)
 
@@ -5678,13 +5768,19 @@ function QUI_GF:GetAnchorFrame(frameType)
     return nil
 end
 
+function QUI_GF:RefreshHeaderVisibility()
+    if self.initialized then UpdateHeaderVisibility() end
+end
+
 function QUI_GF:UpdateAnchorFrames()
     UpdateAnchorFrames()
 end
 
 function QUI_GF:IsEnabled()
     local db = GetSettings()
-    return db and db.enabled
+    return db and db.enabled and (not db.party or db.party.enabled ~= false
+        or not db.raid or db.raid.enabled ~= false
+        or (db.friendlyBosses ~= nil and db.friendlyBosses.enabled == true))
 end
 
 _G.QUI_RefreshGroupFrames = function()

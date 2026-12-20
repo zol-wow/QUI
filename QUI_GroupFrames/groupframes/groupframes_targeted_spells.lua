@@ -694,7 +694,8 @@ local function FeatureShouldRun()
     end
 
     local isRaid = IsInRaid() and true or false
-    return Option(isRaid, "enabled") ~= false
+    local context = ContextDB(isRaid)
+    return (not context or context.enabled ~= false) and Option(isRaid, "enabled") ~= false
 end
 
 local function RefreshRuntimeState()
