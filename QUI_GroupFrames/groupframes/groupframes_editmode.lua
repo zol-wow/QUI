@@ -221,12 +221,15 @@ local function ReleaseTestShell(frame)
     testShellPool[#testShellPool + 1] = frame
 end
 
-local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, px, texturePath, frameType)
+local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, px, texturePath, frameType, role, isSelf)
     local Model = ns.QUI_GroupFramesAuraModel
     if not Model or not Model.ActiveElementsForSpec then return end
     if Model.EnsureSeeded then Model.EnsureSeeded(auras, frameType) end
     local IconLayout = ns.QUI_GroupFrameIconLayout
     local elements = Model.ActiveElementsForSpec(auras, GetPreviewSpecID())
+    if ns.QUI_GFMissingAuras then
+        elements = ns.QUI_GFMissingAuras.Preview(frame, elements, role, isSelf, powerHeight)
+    end
     if not elements or #elements == 0 then return end
 
     for _, element in ipairs(elements) do
@@ -422,6 +425,7 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local texturePath = LSM:Fetch("statusbar", textureName) or "Interface\\TargetingFrame\\UI-StatusBar"
 
     local healthBar = RecycledBar(frame)
+    frame.healthBar = healthBar
     healthBar:SetPoint("TOPLEFT", frame, "TOPLEFT", borderSize, -borderSize)
     healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
     ns.Helpers.ApplyBarStyle(healthBar, texturePath)
@@ -747,7 +751,9 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local auraSettings = vdb.auras
     if prev and auraSettings and auraSettings.enabled ~= false then
         RenderAuraElementsPreview(frame, auraSettings, baseLevel + CHROME_LEVELS.AURA_HOST, powerHeight, px, texturePath,
-            isRaid and "raid" or "party")
+            isRaid and "raid" or "party", role, index == 1)
+    elseif ns.QUI_GFMissingAuras then
+        ns.QUI_GFMissingAuras.Clear(frame)
     end
 
     local absorbSettings = vdb.absorbs

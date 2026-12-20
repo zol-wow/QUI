@@ -976,12 +976,14 @@ local function RenderFrameAuras(f, member, auras, now)
     local Render  = ns.QUI_GroupFrameAuraRender
     local Model   = ns.QUI_GroupFramesAuraModel
     local Preview = ns.AuraPreview
+    local Missing = ns.QUI_GFMissingAuras
     local GFA     = ns.QUI_GroupFrameAuras
     if not Render or not Model or not Model.ActiveElementsForSpec then return end
     if auras and Model.EnsureSeeded then Model.EnsureSeeded(auras, state.contextMode) end
     local auraHost = f._auraHost or f
 
     if not auras or auras.enabled == false then
+        if Missing then Missing.Clear(f) end
         if Render.ReleaseAll then Render:ReleaseAll(f) end
         if Preview then Preview.Hide(auraHost) end
         f._previewAuraWork = nil
@@ -992,6 +994,9 @@ local function RenderFrameAuras(f, member, auras, now)
     local bucketKey = state.previewBucket and state.previewBucket[state.contextMode]
     if bucketKey == nil then bucketKey = GetPreviewSpecID() end
     local elements = Model.ActiveElementsForSpec(auras, bucketKey)
+    if Missing then
+        elements = Missing.Preview(f, elements, member and member.role, member and member.isSelf, f._bottomPad)
+    end
     local gfdb = Driver._GetGFDB()
     local vdb = Driver._GetContextDB(gfdb, state.contextMode)
     local profileOverrides = GFA and GFA.ProfileOverrides
