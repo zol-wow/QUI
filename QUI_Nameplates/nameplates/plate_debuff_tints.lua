@@ -7,6 +7,7 @@ NP.DebuffTints = T
 local IsSecretValue = ns.Helpers.IsSecretValue
 local FILTER = "HARMFUL|INCLUDE_NAME_PLATE_ONLY"
 local PLAYER_FILTER = FILTER .. "|PLAYER"
+local HELPFUL_FILTER = "HELPFUL|INCLUDE_NAME_PLATE_ONLY"
 
 local function IsDebuffTint(element)
     return element.mode == "tracked" and element.displayType == "healthTint"
@@ -17,15 +18,6 @@ local function Priority(element)
     local cfg = element.healthTint
     local n = type(cfg) == "table" and cfg.priority
     return type(n) == "number" and math.min(5, math.max(0, math.floor(n))) or 0
-end
-
--- A single ordinary union stays on the shared feeder path, including
--- profiles opened in the editor and saved with the default choices.
-local function NeedsConditions(element)
-    local cfg = element.healthTint
-    if type(cfg) == "table" and (cfg.match == "all" or Priority(element) > 0
-        or (type(cfg.missing) == "table" and next(cfg.missing))) then return true end
-    return type(element.onlyMineSpells) == "table" and next(element.onlyMineSpells) ~= nil
 end
 
 local function NewFilter(mine)
@@ -243,7 +235,15 @@ local function Relevant(state, info)
         for i = 1, #updated do
             local id = updated[i]
             if not ValidID(id) then return nil end
-            if state.instances[id] ~= false then dirty = true end
+            local watched = state.instances[id]
+            if watched then
+                dirty = true
+            elseif watched == nil and not dirty then
+                -- Buffs never enter the harmful snapshot. Skip the full
+                -- scan only when the client confirms a helpful aura.
+                local filtered = C_UnitAuras.IsAuraFilteredOutByInstanceID
+                dirty = not filtered or not PlainFalse(filtered(state.unit, id, HELPFUL_FILTER))
+            end
         end
     end
     return dirty
@@ -285,11 +285,25 @@ local function MatchMissing(state, rule)
     return rule.all
 end
 
+local function SetActiveEnabled(rule, enabled)
+    local container = rule.container
+    if not container or rule.activeEnabled == enabled then return end
+    -- Hiding the container defers its rebuild until the next visible
+    -- OnUpdate. Retire the slot assignment or collapse the clipping area
+    -- immediately so reopening it can't reveal the previous match.
+    if #rule.active == 1 then
+        container:SetAuraSlotEnabled("debuff", enabled)
+    elseif not enabled then
+        container:SetSize(1, 1)
+    end
+    container:SetShown(enabled)
+    rule.activeEnabled = enabled
+end
+
 local function ShowRule(rule, missing)
     -- All needs the missing checks to pass before exposing active art.
     -- Any already paints a full cover when a missing check passes.
-    local showActive = #rule.missing == 0 or (rule.all == missing)
-    if rule.container then rule.container:SetShown(showActive) end
+    SetActiveEnabled(rule, #rule.missing == 0 or (rule.all == missing))
     if rule.cover then rule.cover:SetShown(missing) end
 end
 
@@ -344,11 +358,9 @@ function T.Clear(plate)
         state.events:Hide()
     end
     for i = 1, #state.rules do
-        local c = state.rules[i].container
-        if c then
-            c:Hide()
-            c:SetEnabled(false)
-        end
+        local rule = state.rules[i]
+        SetActiveEnabled(rule, false)
+        if rule.container then rule.container:SetEnabled(false) end
     end
     for i = 1, #state.covers do state.covers[i]:Hide() end
     if state.oldTextLevel then
@@ -379,34 +391,25 @@ end
 
 function T.Apply(plate, elements)
     T.Clear(plate)
-    local found, advanced = false, false
-    for i = 1, #elements do
-        local element = elements[i]
-        if IsDebuffTint(element) then
-            -- Multiple tints need a stable draw order even when priorities tie.
-            if found or NeedsConditions(element) then advanced = true break end
-            found = true
-        end
-    end
-    if not advanced then return end
-
     local state = plate.npDebuffTints
-    if not state then
-        state = { plate = plate, rules = {}, watched = {}, instances = {}, present = {}, mine = {},
-            slots = {}, groups = {}, covers = {} }
-        plate.npDebuffTints = state
-    end
-    state.unit = plate.unit
-    -- ResolveElements returns a fresh list. Remove only the debuff tints
-    -- handled here so a second, unconditional union cannot paint over them.
+    -- Even a single default tint needs the nameplate-only filter and plate
+    -- alpha. ResolveElements returns a fresh list, so remove all debuff
+    -- tints from the shared feeder pass without touching the profile.
     for i = #elements, 1, -1 do
         local element = elements[i]
         if IsDebuffTint(element) then
+            if not state then
+                state = { plate = plate, rules = {}, watched = {}, instances = {}, present = {}, mine = {},
+                    slots = {}, groups = {}, covers = {} }
+                plate.npDebuffTints = state
+            end
             local rule = Compile(element, i)
             if rule then state.rules[#state.rules + 1] = rule end
             table.remove(elements, i)
         end
     end
+    if not state or #state.rules == 0 then return end
+    state.unit = plate.unit
     table.sort(state.rules, HigherPriority)
 
     -- Keep text above even a long list of overlapping tint rules.
