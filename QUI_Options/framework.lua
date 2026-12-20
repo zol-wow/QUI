@@ -4147,6 +4147,11 @@ function GUI:CreateFormColorPicker(parent, label, dbKey, dbTable, onChange, opti
         local currentR, currentG, currentB, currentA = GetColor()
         local originalA = currentA
         local function OpenPicker()
+            -- A declined panel hide leaves the old callbacks installed.
+            -- Finish that preview before the new picker takes its snapshot.
+            local previous = pendingColorEdit
+            pendingColorEdit = nil
+            if previous then previous() end
             local finishEdit = container._quiBeginFormEdit and container:_quiBeginFormEdit()
             if finishEdit then
                 FinishPickerOnHide(function()
