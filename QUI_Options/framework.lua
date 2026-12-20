@@ -3132,6 +3132,11 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     return container
 end
 
+local function SetSliderTrackSpan(texture, width)
+    if width > 0 then texture:SetWidth(width) end
+    texture:SetShown(width > 0)
+end
+
 function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onChange, options, registryInfo)
     if parent._hasContent ~= nil then parent._hasContent = true end
     options = options or {}
@@ -3189,15 +3194,15 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
     slider:SetHitRectInsets(-7, -7, -12, -12)
 
     local trackBg = slider:CreateTexture(nil, "BACKGROUND")
-    trackBg:SetAllPoints(slider)
+    trackBg:SetPoint("RIGHT", slider, "RIGHT", 0, 0)
+    trackBg:SetHeight(SLIDER_TRACK_HEIGHT)
     trackBg:SetColorTexture(C.sliderTrack[1], C.sliderTrack[2], C.sliderTrack[3], C.sliderTrack[4])
     slider.trackBg = trackBg
     slider.track = trackBg
 
     local trackFill = slider:CreateTexture(nil, "ARTWORK")
-    trackFill:SetPoint("TOPLEFT", slider, "TOPLEFT", 0, 0)
-    trackFill:SetPoint("BOTTOMLEFT", slider, "BOTTOMLEFT", 0, 0)
-    trackFill:SetWidth(1)
+    trackFill:SetPoint("LEFT", slider, "LEFT", 0, 0)
+    trackFill:SetHeight(SLIDER_TRACK_HEIGHT)
     trackFill:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], C.accent[4])
     slider.fill = trackFill
 
@@ -3300,7 +3305,10 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
 
         local trackWidth = slider:GetWidth()
         local x = trackWidth * pct
-        trackFill:SetWidth(math.max(1, x))
+        -- Each texture inherits the row fade, so leave the thumb area clear.
+        local radius = SLIDER_THUMB_SIZE / 2
+        SetSliderTrackSpan(trackFill, x - radius)
+        SetSliderTrackSpan(trackBg, trackWidth - x - radius)
 
         thumb:ClearAllPoints()
         thumb:SetPoint("CENTER", slider, "LEFT", x, 0)
@@ -3490,10 +3498,8 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
         end
     end)
 
-    slider:SetScript("OnSizeChanged", function(self, width, height)
-        if width and width > 0 then
-            UpdateTrackFill(GetValue())
-        end
+    slider:SetScript("OnSizeChanged", function()
+        UpdateTrackFill(GetValue())
     end)
 
     container.value = math.max(container.min, math.min(container.max, GetValue()))
