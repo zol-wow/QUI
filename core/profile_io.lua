@@ -2059,14 +2059,14 @@ local function ApplyFullProfilePayload(core, importedProfile)
 
     SyncCustomTrackerBarsToCDM(core, profile)
 
+    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
+        ns.CDMContainers.ResnapshotForCurrentSpec()
+    end
+
     if ns.Registry then
         ns.Registry:RefreshAll()
     elseif core.RefreshAll then
         core:RefreshAll()
-    end
-
-    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
-        ns.CDMContainers.ResnapshotForCurrentSpec()
     end
 
     return true, "Profile imported successfully."
@@ -2255,14 +2255,22 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
         pins:HandleSelectiveImport(core.db, selectedSpecs)
     end
 
+    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
+        if selectedLookup.cdm then
+            ns.CDMContainers.ResnapshotForCurrentSpec()
+        else
+            local keys = {}
+            if selectedLookup.cdmEssential then keys[#keys + 1] = "essential" end
+            if selectedLookup.cdmUtility then keys[#keys + 1] = "utility" end
+            if selectedLookup.cdmBuff then keys[#keys + 1] = "buff" end
+            if #keys > 0 then ns.CDMContainers.ResnapshotForCurrentSpec(keys) end
+        end
+    end
+
     if ns.Registry then
         ns.Registry:RefreshByCategories(selectedCategoryIDs)
     elseif core.RefreshAll then
         core:RefreshAll()
-    end
-
-    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
-        ns.CDMContainers.ResnapshotForCurrentSpec()
     end
 
     if usingExplicitTarget then

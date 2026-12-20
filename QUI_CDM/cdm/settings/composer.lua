@@ -2342,6 +2342,17 @@ end
 
 local talentEditor
 
+local function CurrentTalentEditor()
+    local panel = talentEditor
+    if not panel or not panel.entry then return end
+    if (activeContainer and panel.key ~= activeContainer)
+        or not GetCDMSpellData():IsTalentConditionTarget(panel.key, panel.index, panel.entry) then
+        panel:Hide()
+        return
+    end
+    return panel
+end
+
 local function TalentLabel(id)
     local name = Sources and Sources.QuerySpellName and Sources.QuerySpellName(id)
     if issecretvalue and issecretvalue(name) then name = nil end
@@ -2388,7 +2399,26 @@ local function BuildTalentEditor()
     panel.status = Label(panel, -290, 12)
     local rows = {}
 
+    local function UpdatePicker()
+        local states, visible = ns.CDMTalentConditions.GetStates()
+        if states == panel.states then return end
+        panel.states = states or {}
+        local options = {}
+        for id in pairs(visible or {}) do
+            local selected = panel.states[id]
+            options[#options + 1] = { value = id, text = TalentLabel(id) .. (selected and ("  • " .. ns.L["Selected"]) or "") }
+        end
+        table.sort(options, function(a, b) return a.text < b.text end)
+        -- SetOptions updates the button, but an expanded search menu owns
+        -- its own rows. Close that menu when replacing its backing list.
+        picker:Hide()
+        if not (visible and visible[picker.GetValue()]) then picker:SetValue(nil, true) end
+        picker:SetOptions(options)
+        picker:Show()
+    end
+
     local function Redraw()
+        UpdatePicker()
         for _, row in ipairs(rows) do row:Hide() end
         local draft = panel.draft
         local matches, problem = ns.CDMTalentConditions.Check(draft)
@@ -2442,6 +2472,7 @@ local function BuildTalentEditor()
     end
 
     local function Add(required)
+        UpdatePicker()
         local id = picker.GetValue()
         if not id or panel.states[id] == nil then
             panel.status:SetText(ns.L["Select a talent first."])
@@ -2487,16 +2518,7 @@ function ns.CDMComposer.ShowTalentConditions(key, entry, index)
     local panel = talentEditor
     panel.key, panel.entry, panel.index = key, entry, index
     panel.title:SetText(ns.L["Talent Conditions"] .. "  —  " .. GetEntryName(entry))
-    local states, visible = ns.CDMTalentConditions.GetStates()
-    panel.states = states or {}
-    local options = {}
-    for id in pairs(visible or {}) do
-        local selected = panel.states[id]
-        options[#options + 1] = { value = id, text = TalentLabel(id) .. (selected and ("  • " .. ns.L["Selected"]) or "") }
-    end
-    table.sort(options, function(a, b) return a.text < b.text end)
     panel.picker:SetValue(nil, true)
-    panel.picker:SetOptions(options)
     panel.malformed = entry.talentConditions ~= nil and type(entry.talentConditions) ~= "table"
     panel.draft = type(entry.talentConditions) == "table" and CopyTable(entry.talentConditions) or {}
     panel.Redraw()
@@ -2701,7 +2723,7 @@ RefreshEntryList = function()
     end
 
     HideOverridePanel()
-    if talentEditor then talentEditor:Hide() end
+    CurrentTalentEditor()
     if _G.QUI_EntryContextMenu then _G.QUI_EntryContextMenu:Hide() end
 
     local db = GetContainerDB(activeContainer)
@@ -3075,7 +3097,15 @@ local function ScheduleComposerCDMRefresh(delay)
     end)
 end
 
-ns.CDMComposer.RefreshTalentConditions = ScheduleComposerCDMRefresh
+function ns.CDMComposer.IsTalentEditorOpen()
+    return talentEditor and talentEditor.entry ~= nil
+end
+
+function ns.CDMComposer.RefreshTalentConditions(refreshRuntime)
+    local panel = CurrentTalentEditor()
+    if panel then panel.Redraw() end
+    if refreshRuntime then ScheduleComposerCDMRefresh() end
+end
 
 local _CDM_SETTINGS_EVENT = "Cooldown" .. "ViewerSettings.OnDataChanged"
 if EventRegistry and EventRegistry.RegisterCallback then

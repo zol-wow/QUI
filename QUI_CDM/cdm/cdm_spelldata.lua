@@ -664,6 +664,59 @@ local function ExpandResolvedAuraEntry(containerKey, resolved)
     return { resolved }
 end
 
+-- Import still seeds the recipient's cooldowns. Keep conditioned lists in
+-- place until the viewer is ready, including across a cold-load retry. A
+-- reset or spec switch replaces the list and cannot inherit this marker.
+local importedLists = setmetatable({}, { __mode = "k" })
+function CDMSpellData:PrepareImportedSnapshot(key, db)
+    db.dormantSpells = nil
+    if GetBuiltinContainerEntryKind(key) == "cooldown" and type(db.ownedSpells) == "table" then
+        for _, entry in ipairs(db.ownedSpells) do
+            if type(entry) == "table" and entry.talentConditions ~= nil then
+                importedLists[db.ownedSpells] = true
+                return
+            end
+        end
+    end
+    db.ownedSpells = nil
+end
+
+local function KeepUntrackedSpell(entry)
+    if IsSpellKnownByPlayer(entry.id) then return true end
+    local affinity = Sources and Sources.QuerySpellBookClassAffinity and Sources.QuerySpellBookClassAffinity(entry.id)
+    if affinity ~= nil then return affinity end
+    -- An unready spellbook cannot disprove a manually added talent spell.
+    return entry.source ~= BLIZZARD_CDM_ENTRY_SOURCE
+end
+
+local function RestoreImportedConditions(seeded, imported)
+    local byType = {}
+    for _, entry in ipairs(seeded) do
+        local entries = byType[entry.type] or {}
+        entries[entry.id] = entry
+        byType[entry.type] = entries
+    end
+    for _, entry in ipairs(imported) do
+        if type(entry) == "table" and entry.talentConditions ~= nil and type(entry.id) == "number" then
+            local kind = entry.type or "spell"
+            local match = byType[kind] and byType[kind][entry.id]
+            if not match and kind == "spell" and byType.spell then
+                -- A talent can replace the persistent cooldown ID on the
+                -- receiving character. The talent IDs themselves stay exact.
+                match = byType.spell[ResolveOverrideID(entry.id)] or byType.spell[ResolveBaseID(entry.id)]
+            end
+            if match then
+                match.talentConditions = entry.talentConditions
+                match.quiAlerts = entry.quiAlerts
+                match.row = entry.row or match.row
+            elseif kind ~= "spell" or KeepUntrackedSpell(entry) then
+                -- A manually added cooldown need not be tracked in this viewer.
+                seeded[#seeded + 1] = entry
+            end
+        end
+    end
+end
+
 function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     if InCombatLockdown() and not ns._inInitSafeWindow then
         return false, false
@@ -673,7 +726,8 @@ function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     local db = GetContainerDB(containerKey)
     if not db then return false, false end
 
-    if db.ownedSpells ~= nil then return false, true end
+    local imported = db.ownedSpells
+    if imported ~= nil and not importedLists[imported] then return false, true end
 
     local catalog = ns.CDMCatalog
     if not (catalog and catalog.SeedFromBlizzard) then return false, false end
@@ -682,6 +736,10 @@ function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     if not seedReady then return false, false end
     if not seeded then return false, false end
 
+    if imported then
+        RestoreImportedConditions(seeded, imported)
+        importedLists[imported] = nil
+    end
     db.ownedSpells = seeded
     local ncdm = GetNcdmDB()
     if ncdm then
@@ -1652,15 +1710,17 @@ function CDMSpellData:HasResolvableAuraForItem(itemID)
     return nil
 end
 
-function CDMSpellData:SetTalentConditions(containerKey, index, entry, rules)
-    if CombatGuard() then return false end
+function CDMSpellData:IsTalentConditionTarget(containerKey, index, entry)
     local db = GetContainerDB(containerKey)
-    local conditions = ns.CDMTalentConditions
-    if not db or not conditions.Supports(containerKey, db, entry) then return false end
+    if not db or not ns.CDMTalentConditions.Supports(containerKey, db, entry) then return false end
     local list = GetMutableEntryList(db, containerKey, false, entry._renderSpecKey)
     -- The menu can outlive a spec change, profile swap or reorder.
-    if not list or list[index] ~= entry then return false end
-    local _, problem = conditions.Check(rules)
+    return list and list[index] == entry
+end
+
+function CDMSpellData:SetTalentConditions(containerKey, index, entry, rules)
+    if CombatGuard() or not self:IsTalentConditionTarget(containerKey, index, entry) then return false end
+    local _, problem = ns.CDMTalentConditions.Check(rules)
     if problem then return false end
     entry.talentConditions = rules and next(rules) and CopyTable(rules) or nil
     FireChangeCallback()

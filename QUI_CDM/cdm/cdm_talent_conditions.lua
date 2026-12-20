@@ -64,9 +64,16 @@ local function ActiveEntry(node, committedTrees)
     if committedTrees then
         local committed = node.entryIDsWithCommittedRanks
         if not IsTable(committed) then return end
-        if #committed == 0 then return false end
-        if IsID(committed[1]) then return committed[1] end
-        return
+        if #committed > 0 then
+            if IsID(committed[1]) then return committed[1] end
+            return
+        end
+        -- Free ranks have no committed purchase. Only the excess over
+        -- purchased ranks can be counted while a new point is staged.
+        if node.activeRank == 0 then return false end
+        if not Readable(node.ranksPurchased) or type(node.ranksPurchased) ~= "number"
+            or node.ranksPurchased < 0 then return end
+        if node.activeRank <= node.ranksPurchased then return false end
     end
     -- activeRank includes granted ranks. A rank-zero node can still have an entry.
     if node.activeRank == 0 then return false end
@@ -75,9 +82,14 @@ end
 
 local function RecordSpell(tree, nodeID, node, id, entryID, active)
     MergeSelection(tree.states, id, active, entryID)
-    -- Keep inactive hero paths configurable. Other invisible copies should
-    -- neither appear in the picker nor invalidate a visible choice group.
-    if active == nil or (node.isVisible == false and node.subTreeActive ~= false) then return end
+    -- Readable off-spec copies still prove absence for shared exclusions.
+    -- Offer inactive hero paths only when available to this specialization.
+    if active == nil then return end
+    if node.subTreeID then
+        if not tree.heroPaths[node.subTreeID] then return end
+    elseif node.isVisible == false then
+        return
+    end
     if tree.visible[id] then
         tree.choices[id] = nil
     elseif #node.entryIDs > 1 then
@@ -114,7 +126,14 @@ local function ReadTree()
     if not IsTable(config) or not IsTable(config.treeIDs) then return end
     local staged = C_Traits.ConfigHasStagedChanges and C_Traits.ConfigHasStagedChanges(configID)
     if not Readable(staged) then return end
-    local tree = { configID = configID, states = {}, visible = {}, choices = {} }
+    local tree = { configID = configID, states = {}, visible = {}, choices = {}, heroPaths = {} }
+    local paths = C_ClassTalents.GetHeroTalentSpecsForClassSpec
+        and C_ClassTalents.GetHeroTalentSpecsForClassSpec(configID)
+    if IsTable(paths) then
+        for _, id in ipairs(paths) do
+            if IsID(id) then tree.heroPaths[id] = true end
+        end
+    end
     local committedTrees, heroNodes
     if staged then committedTrees, heroNodes = {}, {} end
     for _, treeID in ipairs(config.treeIDs) do
@@ -206,14 +225,19 @@ function Conditions.AllowsAlert(entry)
     return rules == nil or (IsTable(rules) and results[rules] == true)
 end
 
+local function EditorOpen()
+    return ns.CDMComposer and ns.CDMComposer.IsTalentEditorOpen and ns.CDMComposer.IsTalentEditorOpen()
+end
+
 local function Refresh()
     scheduled = false
     if InCombatLockdown() then return end
+    local refreshRuntime = pending
     pending = false
-    if ns.CDMShared and not ns.CDMShared.IsRuntimeEnabled() then return end
-    if _G.QUI_OnSpellDataChanged then _G.QUI_OnSpellDataChanged() end
+    if refreshRuntime and (not ns.CDMShared or ns.CDMShared.IsRuntimeEnabled())
+        and _G.QUI_OnSpellDataChanged then _G.QUI_OnSpellDataChanged() end
     if ns.CDMComposer and ns.CDMComposer.RefreshTalentConditions then
-        ns.CDMComposer.RefreshTalentConditions()
+        ns.CDMComposer.RefreshTalentConditions(refreshRuntime)
     end
 end
 
@@ -236,15 +260,15 @@ events:SetScript("OnEvent", function(_, event, arg1, isReload)
     if event == "PLAYER_SPECIALIZATION_CHANGED" and (not Readable(arg1) or arg1 ~= "player") then return end
     if event == "TRAIT_CONFIG_UPDATED" and snapshot and snapshot.configID
         and IsID(arg1) and arg1 ~= snapshot.configID then return end
-    if event == "PLAYER_REGEN_ENABLED" and not pending then return end
+    if event == "PLAYER_REGEN_ENABLED" and not pending and not (snapshot and snapshot.deferred)
+        and not EditorOpen() then return end
 
-    -- Loadout lists, draft changes and unreadable IDs do not confirm a new build.
-    -- Keep the last good layout and alert decisions until we can rescan.
+    -- Updates to the same config can describe a draft. Only a spec/config
+    -- switch or reload makes the last usable combat snapshot unsafe.
     if snapshot and not unavailable and InCombatLockdown()
-        and (event == "TRAIT_CONFIG_LIST_UPDATED" or event == "SELECTED_LOADOUT_CHANGED"
-            or event == "TRAIT_SUB_TREE_CHANGED" or (event == "TRAIT_CONFIG_UPDATED" and not IsID(arg1))
-            or (event == "PLAYER_ENTERING_WORLD" and not isReload)) then
-        pending = true
+        and event ~= "PLAYER_SPECIALIZATION_CHANGED" and event ~= "ACTIVE_COMBAT_CONFIG_CHANGED"
+        and not (event == "PLAYER_ENTERING_WORLD" and isReload) then
+        snapshot.deferred = true
         return
     end
     snapshot, unavailable = nil, nil
@@ -252,5 +276,5 @@ events:SetScript("OnEvent", function(_, event, arg1, isReload)
         wipe(results)
         pending = true
     end
-    if pending then ScheduleRefresh() end
+    if pending or EditorOpen() then ScheduleRefresh() end
 end)
