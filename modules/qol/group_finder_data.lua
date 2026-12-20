@@ -22,8 +22,12 @@ local function Flag(value)
     if not secret(value) and type(value) == "boolean" then return value end
 end
 
+function Finder.InCombat()
+    return Finder.combatStarted or InCombatLockdown()
+end
+
 function Finder.Available()
-    if not api or InCombatLockdown() then return false end
+    if not api or Finder.InCombat() then return false end
     if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
         local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
         return ok and Flag(locked) == false
@@ -212,6 +216,7 @@ function Finder.Activate(panel, cfg, row)
     local fresh = filter and Result(row.id, cfg, filter)
     if not fresh or not row.guid or row.guid ~= fresh.guid or row.activity ~= fresh.activity then return end
     box:ScrollToElementDataByPredicate(Matches)
+    if row.own or fresh.own then return end
     if not box.FindElementDataByPredicate or not Readable(box:FindElementDataByPredicate(Matches)) then return end
     if forever then
         local selection = panel.selectionBehavior
@@ -222,7 +227,7 @@ function Finder.Activate(panel, cfg, row)
     end
     -- Applied rows just center the native cancel control. Only Blizzard
     -- handles withdrawal, invitations, the protected note and final signup.
-    if row.applied or not fresh.available or fresh.own or fresh.censored or not fresh.activity then return end
+    if row.applied or not fresh.available or fresh.censored or not fresh.activity then return end
     if not _G.LFGListSearchPanelUtil_CanSelectResult or not _G.LFGListSearchPanel_SelectResult then return end
     local ok, selectable = pcall(_G.LFGListSearchPanelUtil_CanSelectResult, row.id)
     if not ok or Flag(selectable) ~= true then return end

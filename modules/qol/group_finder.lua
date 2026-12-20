@@ -107,7 +107,7 @@ local function ShowDetails(button)
         lines[#lines + 1] = ns.L["Bloodlust %s    Battle resurrection %s"]:format(Display(data.hasbl), Display(data.hasbr))
         if data.remaining then
             lines[#lines + 1] = ns.L["Application expires in %s. Click to locate the native cancel button."]:format(Duration(data.remaining))
-        elseif not data.applied then
+        elseif not data.applied and not data.own then
             lines[#lines + 1] = not forever and cfg.quickSignup == true
                 and ns.L["Click to open sign-up if eligible. Confirm in Blizzard's dialog."]
                 or ns.L["Click to select in the native list."]
@@ -126,7 +126,8 @@ local function ShowPage(view, page)
     view.position:SetText(("%d / %d"):format(page, pages))
     for i, button in ipairs(view.buttons) do
         local data = rows[(page - 1) * PAGE_SIZE + i]
-        if button.data then UI.HideTooltipOption(button) end
+        local hovered = data and button:IsMouseMotionFocus()
+        if button.data and not hovered then UI.HideTooltipOption(button) end
         button.data = data
         if data then
             local build = data.applicant and ApplicantText or ResultText
@@ -139,15 +140,36 @@ local function ShowPage(view, page)
             elseif data.applied then button.tag:SetTextColor(0.35, 1, 0.65)
             else button.tag:SetTextColor(UI.GetSkinTextAccent()) end
             button:Show()
+            if hovered then ShowDetails(button) end
         else
             button:Hide()
         end
     end
 end
 
+local function FrameLevel(frame)
+    local level = frame and frame:GetFrameLevel()
+    if not Helpers.IsSecretValue(level) then return level end
+end
+
+local function CoverLevel(panel)
+    -- Retail suggestions overlap the list. The deepest row icons sit four
+    -- levels above the ScrollBox. Prefer privacy if there isn't room for both.
+    local listLevel, suggestions = FrameLevel(panel.ScrollBox), FrameLevel(panel.AutoCompleteFrame)
+    if listLevel and suggestions and suggestions > listLevel + 5 then
+        return suggestions - 1
+    end
+    return (listLevel or FrameLevel(panel) or 0) + 30
+end
+
 local function UpdateCover(view, cfg)
     local privacy = cfg and cfg.privacy == true
-    view.cover:SetShown(privacy and not view.revealed or false)
+    local covered = privacy and not view.revealed or false
+    if covered then
+        local level = CoverLevel(view.panel)
+        if FrameLevel(view.cover) ~= level then view.cover:SetFrameLevel(level) end
+    end
+    view.cover:SetShown(covered)
     if not view.toggle then return end
     view.toggle:SetShown(privacy or false)
     view.toggle:SetText(view.revealed and ns.L["Cover List"] or ns.L["Reveal List"])
@@ -228,7 +250,6 @@ local function BuildCover(view)
     local cover = CreateFrame("Frame", nil, panel)
     view.cover = cover
     cover:SetAllPoints(panel.ScrollBox)
-    cover:SetFrameLevel(panel.ScrollBox:GetFrameLevel() + 30)
     cover:EnableMouse(true)
     UI.CreateBackground(cover, 0.05, 0.06, 0.08, 1)
     local message = UI.CreateText(cover, 12, nil, "")
@@ -250,7 +271,7 @@ local function BuildView(view)
     view.status = Label(frame, 10, 63, WIDTH - 20, 11)
     view.toggle = Button(frame, WIDTH - 110, 6, 100, "", function()
         local cfg = Settings()
-        if cfg and cfg.privacy == true and not InCombatLockdown() then
+        if cfg and cfg.privacy == true and not Finder.InCombat() then
             view.revealed = not view.revealed
             UpdateCover(view, cfg)
         end
@@ -307,24 +328,16 @@ RefreshView = function(view, reset)
         if view.cover then view.cover:Hide() end
         return
     end
-    -- Prepare the opaque cover before the first open, even if the player
-    -- later opens this window while the results panel is suspended.
-    if cfg.privacy == true and not view.cover and not InCombatLockdown() then BuildCover(view) end
-    if not panel:IsVisible() then
+    -- The unprotected list needs its cover even on a reload during combat.
+    if cfg.privacy == true and not view.cover then BuildCover(view) end
+    if not panel:IsVisible() or not Finder.Available() then
+        if view.frame and view.frame:IsShown() then Stop(view) end
         if view.cover then UpdateCover(view, cfg) end
         return
     end
-    if not view.frame then
-        if InCombatLockdown() then return end
-        BuildView(view)
-    end
+    if not view.frame then BuildView(view) end
     if reset then view.revealed = false end
     UpdateCover(view, cfg)
-    if not Finder.Available() then
-        Stop(view)
-        UpdateCover(view, cfg)
-        return
-    end
     if reset or not view.frame:IsShown() then
         Place(view)
         Chrome(view.frame)
@@ -444,18 +457,18 @@ function Finder.Refresh()
     watcher:UnregisterAllEvents()
     if Settings() then
         watcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-        if not InCombatLockdown() then
-            local list = _G.LFGListFrame
-            if forever then
-                Attach(_G.LFGBrowseFrame)
-            elseif list then
-                Attach(list.SearchPanel)
-                Attach(list.ApplicationViewer, true)
-                AttachNotes(_G.LFGListApplicationDialog)
-            end
+        local list = _G.LFGListFrame
+        if forever then
+            Attach(_G.LFGBrowseFrame)
+        elseif list then
+            Attach(list.SearchPanel)
+            Attach(list.ApplicationViewer, true)
+            if not Finder.InCombat() then AttachNotes(_G.LFGListApplicationDialog) end
         end
         if not next(views) then watcher:RegisterEvent("ADDON_LOADED") end
         for _, event in ipairs(events) do watcher:RegisterEvent(event) end
+    else
+        Finder.combatStarted = nil
     end
     for _, view in pairs(views) do RefreshView(view, true) end
     RefreshNotes()
@@ -466,6 +479,8 @@ watcher:SetScript("OnEvent", function(_, event, addon)
     if event == "ADDON_LOADED" then
         if addon == "Blizzard_GroupFinder" or addon == "Blizzard_GroupFinder_VanillaStyle" then Finder.Refresh() end
     elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_REGEN_DISABLED" then
+        -- Suspend on the event itself, even before lockdown is observable.
+        Finder.combatStarted = event == "PLAYER_REGEN_DISABLED"
         Finder.Refresh()
     else
         if event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then resetPage = true end
