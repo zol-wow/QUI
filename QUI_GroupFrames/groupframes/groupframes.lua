@@ -3223,7 +3223,9 @@ function _state.RefreshMemberOrder()
     end
     local db = GetSettings()
     if raid and _state.UseRaidNameListSections(db) then
-        ConfigureRaidGroupHeaders()
+        -- A newly resolved name can add or remove a whole section. Keep
+        -- visibility in sync so an empty header cannot become unfiltered.
+        _state.ShowRaidGroupHeaders()
     elseif not raid and QUI_GF.headers.party and _state.GetHiddenPlayerSet(db) then
         ConfigurePartyHeader(QUI_GF.headers.party)
     else
@@ -4093,7 +4095,7 @@ local function UpdateHeaderSizes()
     UpdateAnchorFrames()
 end
 
-local function ShowRaidGroupHeaders()
+function _state.ShowRaidGroupHeaders()
     if QUI_GF.headers.raid then QUI_GF.headers.raid:Hide() end
 
     local db = GetSettings()
@@ -4201,7 +4203,7 @@ local function UpdateHeaderVisibility(skipDeferredRefresh)
     if IsInRaid() then
         if QUI_GF.headers.party then QUI_GF.headers.party:Hide() end
         if useRaidSections then
-            ShowRaidGroupHeaders()
+            _state.ShowRaidGroupHeaders()
         else
             if QUI_GF.headers.raid then QUI_GF.headers.raid:Show() end
             HideRaidGroupHeaders()

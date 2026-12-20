@@ -157,6 +157,7 @@ local function StoreCacheEntry(guid, data)
     if not entry.timestamp or (itemLevel and data.specID) then entry.timestamp = GetTime() end
     TouchCacheEntry(entry)
     PruneCache()
+    return entry
 end
 
 local function ResolveTooltipUnit(tooltip)
@@ -595,7 +596,9 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
             MarkGUIDSuppressed(guid)
         end
         local playerData = BuildPlayerData(unit, itemLevel, true)
-        local inspected = playerData or GetCacheEntry(guid)
+        -- Publish the merged inspection, including any earlier spec-only
+        -- response, before listeners update their own roster state.
+        local inspected = playerData and StoreCacheEntry(guid, playerData) or GetCacheEntry(guid)
         if inspected and not playerData then
             -- An inspection without gear can supersede an earlier spec.
             -- Keep the original item-level expiration and hover behavior.
@@ -606,9 +609,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
             ns.SafeCall("best-effort-style", callback, guid, unit, inspected)
         end
         if playerData then
-            StoreCacheEntry(guid, playerData)
             for _, callback in ipairs(refreshCallbacks) do
-                ns.SafeCall("best-effort-style", callback, guid, playerData)
+                ns.SafeCall("best-effort-style", callback, guid, inspected)
             end
         end
     end
