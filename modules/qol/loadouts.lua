@@ -52,12 +52,15 @@ local function GroupCount()
     return count and math.min(count, 2) or 0
 end
 
+local function SpecCount()
+    if forever then return GroupCount() end
+    return GetNumSpecializations and Number(GetNumSpecializations()) or 0
+end
+
 local function SpecInfo(index)
     if forever then
-        if index <= GroupCount() then
-            if index == 1 then return index, Name(_G.DUAL_SPEC_PRIMARY) or ns.L["Primary"] end
-            return index, Name(_G.DUAL_SPEC_SECONDARY) or ns.L["Secondary"]
-        end
+        if index == 1 then return index, Name(_G.DUAL_SPEC_PRIMARY) or ns.L["Primary"] end
+        return index, Name(_G.DUAL_SPEC_SECONDARY) or ns.L["Secondary"]
     elseif Specs.GetSpecializationInfo then
         local id, name = Specs.GetSpecializationInfo(index)
         if Number(id) and id > 0 then return id, Name(name) end
@@ -66,22 +69,25 @@ end
 
 function Manager.Specializations()
     local results = {}
-    local count = forever and GroupCount() or (GetNumSpecializations and Number(GetNumSpecializations()))
-    for index = 1, count or 0 do
+    for index = 1, SpecCount() do
         local id, name = SpecInfo(index)
         if id and name then results[#results + 1] = { value = id, text = name } end
     end
     return results
 end
 
-function Manager.Context()
+local function CurrentSpec()
     local getIndex = Specs.GetSpecialization
     if forever then getIndex = Specs.GetActiveSpecGroup end
-    if not getIndex or not GetInstanceInfo then return end
+    if not getIndex then return end
     local index = Number(getIndex())
-    if not index or index == 0 then return end
-    local spec, name = SpecInfo(index)
-    if not spec or not name then return end
+    -- Retail's Initial spec is outside the list of assignable specs.
+    if index and index > 0 and index <= SpecCount() then return SpecInfo(index) end
+end
+
+function Manager.Context()
+    local spec, name = CurrentSpec()
+    if not spec or not name or not GetInstanceInfo then return end
     local _, kind, difficulty = GetInstanceInfo()
     if not Name(kind) then return end
     if kind == "party" and not forever and _G.C_DelvesUI and _G.C_DelvesUI.HasActiveDelve then
@@ -169,6 +175,13 @@ function Manager.SelectedBuild(spec)
     end
 end
 
+-- Swapping temporarily locks items. After sending a set, only read back
+-- its identity and equipped state. The preflight checks no longer apply.
+function Manager.GearEquipped(saved)
+    local option = EquipmentInfo(saved.id)
+    return option and option.text == saved.name and option.equipped == true
+end
+
 function Manager.CheckGear(saved)
     local option = Manager.Match(Manager.Equipment(), saved)
     if not option then return nil, ns.L["Equipment set missing or renamed. Select it again."] end
@@ -185,10 +198,28 @@ end
 local confirm = ns.L["Review and apply the build in Talents, then try again."]
 local unavailable = ns.L["Talent data unavailable. Open Talents and try again."]
 
-local function NoEdits(id)
-    if not Number(id) or not Traits.ConfigHasStagedChanges then return false end
+local function Staged(id)
+    if not Number(id) or not Traits.ConfigHasStagedChanges then return end
     local ok, staged = ns.SafeCall("compat", Traits.ConfigHasStagedChanges, id)
-    return ok and H.SafeValue(staged) == false
+    if ok then return H.SafeValue(staged) end
+end
+
+-- A native load may be waiting for Apply even without staged node edits.
+-- Only consult an already loaded window. Never load or mutate its controls.
+local function NativeBusy()
+    local spells = _G.PlayerSpellsFrame
+    if H.IsSecretValue(spells) or (spells and not Readable(spells)) then return true end
+    local frame = spells and spells.TalentsFrame
+    if H.IsSecretValue(frame) or (frame and not Readable(frame)) then return true end
+    if not frame then return false end
+    if H.SafeValue(frame.isConfigReadyToApply, true) then return true end
+    local function Busy(method)
+        local ok, busy = ns.SafeCallMethodIfPresent("compat", frame, method)
+        return ok == false or H.SafeValue(busy, true)
+    end
+    -- Forever's SpecFrame lacks the activation method used by the Retail tab.
+    return Busy("IsCommitInProgress") or Busy("HasAnyPendingChanges")
+        or (not forever and Busy("IsSpecActivationInProgress"))
 end
 
 local function BuildString(id)
@@ -198,37 +229,86 @@ local function BuildString(id)
 end
 
 function Manager.CheckTalents(task, current)
+    if NativeBusy() then return nil, confirm end
     if forever then
         if task.spec > GroupCount() then return nil, unavailable end
         if task.spec == current then return true end
         if not Specs.SetActiveSpecGroup or not Specs.GetCombatConfigIDForSpecGroup then return nil, unavailable end
-        if not NoEdits(Specs.GetCombatConfigIDForSpecGroup(current))
-            or not NoEdits(Specs.GetCombatConfigIDForSpecGroup(task.spec)) then return nil, confirm end
+        local target = Specs.GetCombatConfigIDForSpecGroup(task.spec)
+        -- An unlocked group gets its first config on activation.
+        if Staged(Specs.GetCombatConfigIDForSpecGroup(current)) ~= false
+            or H.IsSecretValue(target) or (target ~= nil and Staged(target) ~= false) then return nil, confirm end
         return false
     end
 
-    local builds = Manager.Builds(task.spec)
-    local target = Manager.Match(builds, task.build)
-    if not target then return nil, ns.L["Talent build missing or renamed. Select it again."] end
     if not Talents.GetActiveConfigID or not Talents.GetLastSelectedSavedConfigID
         or not Talents.GetStarterBuildActive then return nil, unavailable end
     local active = Number(Talents.GetActiveConfigID())
-    if not active or not NoEdits(active) then return nil, confirm end
-    local selected = Manager.SelectedBuild(task.spec)
     -- Leaving the default build needs confirmation. Never discard edits or
     -- toggle starter mode, including on an explicit Apply click.
-    if not selected or not Manager.Find(builds, selected) then return nil, confirm end
+    if H.SafeValue(Talents.GetStarterBuildActive()) ~= false then return nil, confirm end
+    local selected = Number(Talents.GetLastSelectedSavedConfigID(task.spec))
+    if (task.selected and selected ~= task.selected) or (task.active and active ~= task.active) then
+        return nil, ns.L["Stopped further loadout changes. Actions already sent to the game may finish."]
+    end
+    task.active, task.selected = active, selected
+    if not active then return nil, unavailable, true end
+    if Staged(active) ~= false then return nil, confirm end
+    local builds = Manager.Builds(task.spec)
+    local target = Manager.Match(builds, task.build)
+    if not target then
+        local loading = type(task.build) == "table" and not Manager.Find(builds, task.build.id)
+        return nil, ns.L["Talent build missing or renamed. Select it again."], loading
+    end
+    if not selected or not Manager.Find(builds, selected) then return nil, confirm, true end
     local applied = BuildString(active)
     local expected = BuildString(target.value)
-    if not applied or not expected then return nil, unavailable end
-    if applied ~= BuildString(selected) then return nil, confirm end
+    local original = BuildString(selected)
+    if not applied or not expected or not original then return nil, unavailable, true end
+    if applied ~= original then return nil, confirm end
     if selected == target.value then return true end
     if not Talents.CanEditTalents or not Talents.LoadConfig or not Talents.UpdateLastSelectedSavedConfigID
-        or not Enum or not Enum.LoadConfigResult then return nil, unavailable end
+        or not Traits.RollbackConfig or not Enum or not Enum.LoadConfigResult then return nil, unavailable end
     local canEdit, reason = Talents.CanEditTalents()
     if H.SafeValue(canEdit) ~= true then return nil, Name(reason) or confirm end
-    task.active, task.selected, task.expected = active, selected, expected
+    task.expected, task.original = expected, original
     return false
+end
+
+-- A failed asynchronous commit can arrive after a player has started editing.
+-- Capture the exact pending purchases, refunds and choices while we own them.
+local function PendingNodes(id)
+    if not Traits.GetStagedChanges or not Traits.GetNodeInfo then return end
+    local ok, purchases, refunds, swaps = ns.SafeCall("compat", Traits.GetStagedChanges, id)
+    if not ok or not Readable(purchases) or not Readable(refunds) or not Readable(swaps) then return end
+    local nodes = {}
+    for kind, list in ipairs({ purchases, refunds, swaps }) do
+        for _, nodeID in ipairs(list) do
+            if not Number(nodeID) then return end
+            local found, info = ns.SafeCall("compat", Traits.GetNodeInfo, id, nodeID)
+            if not found or not Readable(info) or not Number(info.currentRank)
+                or not Number(info.ranksPurchased) or H.IsSecretValue(info.activeEntry) then return end
+            local entry = info.activeEntry
+            if entry and (not Readable(entry) or not Number(entry.entryID)) then return end
+            nodes[#nodes + 1] = table.concat({
+                kind, nodeID, info.currentRank, info.ranksPurchased, entry and entry.entryID or 0,
+            }, "/")
+        end
+    end
+    if #nodes == 0 then return end
+    table.sort(nodes)
+    return table.concat(nodes, ",")
+end
+
+function Manager.RollbackTalents(task)
+    if CurrentSpec() ~= task.spec or Number(Talents.GetActiveConfigID()) ~= task.active
+        or Manager.SelectedBuild(task.spec) ~= task.selected then return false end
+    local staged = Staged(task.active)
+    if staged == false then return true end
+    if staged ~= true or NativeBusy() then return false end
+    if task.async and (not task.nodes or PendingNodes(task.active) ~= task.nodes) then return false end
+    local ok, reverted = ns.SafeCall("park-fail-closed", Traits.RollbackConfig, task.active)
+    return ok and H.SafeValue(reverted) == true and Staged(task.active) == false
 end
 
 function Manager.StartTalents(task)
@@ -238,14 +318,17 @@ function Manager.StartTalents(task)
         return "pending"
     end
 
-    -- The name/index switch commands have execution restrictions. Load only a
-    -- validated saved ID. Ready means the client still needs a manual apply.
+    -- Ready would require Apply while the old saved build is still selected.
+    -- Treat it as a failure and let the caller undo this load's staging.
     local ok, result, reason = ns.SafeCall("park-fail-closed", Talents.LoadConfig, task.build.id, true)
-    if not ok or not Number(result) then return nil, confirm end
+    if not ok or not Number(result) then return nil, ns.L["Talent switch failed."] end
     if result == Enum.LoadConfigResult.NoChangesNecessary then return "check" end
-    if result == Enum.LoadConfigResult.LoadInProgress then return "pending" end
+    if result == Enum.LoadConfigResult.LoadInProgress then
+        task.async, task.nodes = true, PendingNodes(task.active)
+        return "pending"
+    end
     if result == Enum.LoadConfigResult.Error then return nil, Name(reason) or ns.L["Talent switch failed."] end
-    return nil, confirm
+    return nil, ns.L["Talent switch failed."]
 end
 
 -- The active config ID identifies the spec's working copy, not the saved
@@ -253,15 +336,23 @@ end
 function Manager.VerifyTalents(task)
     local active = Number(Talents.GetActiveConfigID())
     local selected = Number(Talents.GetLastSelectedSavedConfigID(task.spec))
-    if active ~= task.active or not NoEdits(active) or H.SafeValue(Talents.GetStarterBuildActive()) ~= false
+    if CurrentSpec() ~= task.spec or active ~= task.active or H.SafeValue(Talents.GetStarterBuildActive()) ~= false
         or (selected ~= task.selected and selected ~= task.build.id)
         or not Manager.Match(Manager.Builds(task.spec), task.build)
-        or BuildString(active) ~= task.expected or BuildString(task.build.id) ~= task.expected then
-        return nil, confirm
+        or BuildString(task.build.id) ~= task.expected or NativeBusy() then return nil end
+    local staged = Staged(active)
+    local applied = BuildString(active)
+    -- An early update with our changes still staged is not a commit. If
+    -- somebody edited those changes, stop following the request altogether.
+    if task.async and staged == true then
+        if task.nodes and PendingNodes(active) ~= task.nodes then return nil end
+        return false
     end
+    if task.async and applied == task.original and applied ~= task.expected then return false end
+    if staged ~= false or applied ~= task.expected then return nil end
     if selected ~= task.build.id then
         local ok = ns.SafeCall("park-fail-closed", Talents.UpdateLastSelectedSavedConfigID, task.spec, task.build.id)
-        if not ok or Number(Talents.GetLastSelectedSavedConfigID(task.spec)) ~= task.build.id then return nil, confirm end
+        if not ok or Number(Talents.GetLastSelectedSavedConfigID(task.spec)) ~= task.build.id then return nil end
     end
     return true
 end

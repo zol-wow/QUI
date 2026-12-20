@@ -1,6 +1,10 @@
 local _, ns = ...
 local M, H = ns.Loadouts, ns.Helpers
+local TIMEOUT = 12
 local observed, pending, status, cancelledGroup
+local enteredWorld, reloading, login
+-- The native commit can outlive the request that was allowed to equip gear.
+local committing
 local changed = ns.L["Loadout cancelled because the activity, specialization or assignment changed."]
 local gearFailed = ns.L["Equipment swap failed. Check Equipment Manager."]
 local unconfirmed = ns.L["Switch unconfirmed. Check Talents and Equipment Manager before trying again."]
@@ -20,6 +24,20 @@ local function Finish(message, chat)
     local task = pending
     pending = nil
     if task then
+        if task == committing then
+            -- Listen briefly for a late result without granting permission to
+            -- equip anything. A result already received in combat waits for regen.
+            task.expired = nil
+            C_Timer.After(TIMEOUT, function()
+                if committing ~= task then return end
+                task.expired = true
+                if not task.updated and not task.failure then committing = nil end
+            end)
+        elseif M.forever and task.stage == "talents" and task.groupSent then
+            local ignore = { spec = task.spec }
+            cancelledGroup = ignore
+            C_Timer.After(TIMEOUT, function() if cancelledGroup == ignore then cancelledGroup = nil end end)
+        end
         if task.switched then message = ns.L["Talents switched."] .. " " .. message end
         message = task.label .. " — " .. message
     end
@@ -28,13 +46,6 @@ end
 
 function M.Cancel()
     if pending then
-        -- A group cast already sent to the client can complete after Cancel.
-        -- Its spec event must not start a fresh automatic equipment swap.
-        if M.forever and pending.stage == "talents" then
-            local ignore = { spec = pending.spec, activity = pending.origin.activity }
-            cancelledGroup = ignore
-            C_Timer.After(12, function() if cancelledGroup == ignore then cancelledGroup = nil end end)
-        end
         Finish(ns.L["Stopped further loadout changes. Actions already sent to the game may finish."], true)
     end
 end
@@ -43,6 +54,7 @@ end
 -- the current context so delayed zone events cannot undo a manual choice.
 function M.Edited()
     observed = M.Context()
+    reloading, login = not observed, nil
     if pending then M.Cancel() else Notify(nil) end
 end
 
@@ -50,13 +62,41 @@ local function Same(a, b)
     return a and b and a.activity == b.activity and a.spec == b.spec
 end
 
+local Evaluate
 local function WaitFor(task, stage)
-    task.stage = stage
-    C_Timer.After(12, function()
-        if pending == task and task.stage == stage and not task.confirmed then
-            Finish(unconfirmed, true)
-        end
+    task.stage, task.expired = stage, nil
+    C_Timer.After(TIMEOUT, function()
+        if pending ~= task or task.stage ~= stage then return end
+        -- Recheck the actual result even if the last event was missed. Combat
+        -- defers the readback until regen without renewing the deadline.
+        task.expired = true
+        Evaluate()
     end)
+end
+
+local function SettleCommit()
+    local task = committing
+    if not task or task.starting or not (task.failure or task.updated)
+        or H.SafeValue(InCombatLockdown()) ~= false then return end
+    if task.failure then
+        committing = nil
+        local reverted = M.RollbackTalents(task)
+        if pending == task then return Finish(reverted and task.failure or unconfirmed, true) end
+        if not reverted then Notify(unconfirmed, true) end
+        return
+    end
+    local verified = M.VerifyTalents(task)
+    task.updated = nil
+    if verified == false then
+        if task.expired and pending ~= task then committing = nil end
+        return
+    end
+    committing = nil
+    if verified then
+        task.switched, task.stage = true, nil
+    elseif pending == task then
+        Finish(unconfirmed, true)
+    end
 end
 
 local function Valid(task, context)
@@ -71,6 +111,11 @@ end
 local function Advance(task, context)
     if pending ~= task then return end
     if not Valid(task, context) then return Finish(changed, true) end
+    if M.forever and task.stage == "talents" and context.spec == task.spec then
+        -- Record a completed group cast even if the equipment must wait.
+        observed, task.origin = context, context
+        task.switched, task.stage = true, nil
+    end
     if H.SafeValue(InCombatLockdown()) ~= false then
         if not task.queued then
             task.queued = true
@@ -81,15 +126,13 @@ local function Advance(task, context)
     task.queued = nil
 
     if task.stage == "talents" then
-        if M.forever then
-            if context.spec ~= task.spec then return end
-            observed, task.origin = context, context
-        else
-            if not task.confirmed then return end
-            local ok, reason = M.VerifyTalents(task)
-            if not ok then return Finish(reason, true) end
-        end
-        task.switched, task.confirmed, task.stage = true, nil, nil
+        if task.expired then return Finish(unconfirmed, true) end
+        return
+    elseif task.stage == "gear" then
+        if M.GearEquipped(task.gear) then return Finish(ns.L["Equipment set applied."], true) end
+        if task.confirmed then return Finish(gearFailed, true) end
+        if task.expired then return Finish(unconfirmed, true) end
+        return
     end
 
     -- Check both halves before changing either. Check equipment again after
@@ -99,16 +142,23 @@ local function Advance(task, context)
         local reason
         equipped, reason = M.CheckGear(task.gear)
         if equipped == nil then return Finish(reason, true) end
-        if task.stage == "gear" then
-            if equipped then return Finish(ns.L["Equipment set applied."], true) end
-            if task.confirmed then return Finish(gearFailed, true) end
-            return
-        end
     end
     local active = true
     if task.talents and not task.switched then
-        local reason
-        active, reason = M.CheckTalents(task, context.spec)
+        local reason, loading
+        active, reason, loading = M.CheckTalents(task, context.spec)
+        if task.login and loading then
+            if task.expired then return Finish(reason, true) end
+            if task.stage ~= "data" then
+                WaitFor(task, "data")
+                C_Timer.After(1, function()
+                    if pending == task and task.stage == "data" then Advance(task, M.Context()) end
+                end)
+                Notify(task.label .. " — " .. ns.L["Waiting for talent switch."])
+            end
+            return
+        end
+        task.stage = nil
         if active == nil then return Finish(reason, true) end
     end
     if equipped and active then
@@ -125,12 +175,26 @@ local function Advance(task, context)
     end
     if not active then
         WaitFor(task, "talents")
+        -- Native events may fire synchronously inside either call.
+        if M.forever then
+            task.groupSent = true
+        else
+            committing, task.starting = task, true
+        end
         local result, failure = M.StartTalents(task)
-        if pending ~= task then return end
-        if not result then return Finish(failure, true) end
-        if result == "check" then
-            task.confirmed = true
-            return Advance(task, M.Context())
+        if M.forever then
+            if pending ~= task then return end
+            if not result then
+                task.groupSent = nil
+                return Finish(failure, true)
+            end
+        else
+            task.starting = nil
+            task.failure = task.failure or failure
+            if result == "check" then task.updated = true end
+            SettleCommit()
+            if pending ~= task then return end
+            if task.switched then return Advance(task, M.Context()) end
         end
         Notify(task.label .. " — " .. ns.L["Waiting for talent switch."])
         return
@@ -140,11 +204,11 @@ local function Advance(task, context)
     local accepted = M.Equip(task.gear.id)
     if pending ~= task then return end
     if not accepted then return Finish(gearFailed, true) end
-    if M.CheckGear(task.gear) then return Finish(ns.L["Equipment set applied."], true) end
+    if M.GearEquipped(task.gear) then return Finish(ns.L["Equipment set applied."], true) end
     Notify(task.label .. " — " .. ns.L["Waiting for equipment swap."])
 end
 
-local function Request(context, spec, activity, auto)
+local function Request(context, spec, activity, auto, atLogin)
     local settings = M.Settings()
     if not settings or not context then return Notify(unavailable, true) end
     if pending then return Notify(ns.L["A loadout is pending. Cancel it before applying another."], true) end
@@ -155,13 +219,15 @@ local function Request(context, spec, activity, auto)
     local specialization = M.Find(M.Specializations(), spec)
     if not entry or not specialization then return Notify(unavailable, true) end
 
-    observed, cancelledGroup = context, nil
+    observed, login, reloading = context, nil, nil
+    if not auto then cancelledGroup = nil end
     local rule = M.Rule(spec, activity)
     local gear = rule and rule.gear
     local build = not M.forever and rule and rule.build or nil
     if auto and settings.autoGear ~= true then gear = nil end
     if auto and settings.autoTalents ~= true then build = nil end
     local talents = M.forever and spec ~= context.spec or build ~= nil
+    if talents and committing then return Notify(unconfirmed, true) end
     if not gear and not talents then
         return Notify(auto and ns.L["No automatic changes for this activity."] or ns.L["Choose equipment or talents first."], not auto)
     end
@@ -169,7 +235,7 @@ local function Request(context, spec, activity, auto)
         origin = context, spec = spec, activity = activity, label = specialization.text .. " / " .. entry.text,
         settings = settings, rule = rule, auto = auto, autoGear = settings.autoGear,
         autoTalents = settings.autoTalents, preferred = settings.preferredGroups[activity],
-        gear = gear, build = build, talents = talents,
+        gear = gear, build = build, talents = talents, login = atLogin,
     }
     Advance(pending, context)
 end
@@ -192,24 +258,29 @@ end
 
 -- Only a transition may start automatic work. Inventory/talent updates
 -- complete an existing request or refresh the display, never retry a failure.
-local function Evaluate()
+Evaluate = function()
+    SettleCommit()
     local context = M.Context()
+    if committing and context and context.spec ~= committing.spec then committing = nil end
     if pending and Valid(pending, context) then
         Advance(pending, context)
         return
     end
     if pending then Finish(changed, true) end
-    if not context or Same(context, observed) then
+    if not context or not enteredWorld then
         if M.Refresh then M.Refresh() end
         return
     end
-    if Same(context, cancelledGroup) then
-        observed, cancelledGroup = context, nil
+    local cancelled = cancelledGroup and context.spec == cancelledGroup.spec
+    if reloading or Same(context, observed) or cancelled then
+        if cancelled then cancelledGroup = nil end
+        observed, reloading, login = context, nil, nil
         if M.Refresh then M.Refresh() end
         return
     end
     local entering = not observed or observed.activity ~= context.activity
-    observed = context
+    local atLogin = login
+    observed, login = context, nil
     local settings = M.Settings()
     if not settings or (settings.autoGear ~= true and settings.autoTalents ~= true) then
         return Notify(nil)
@@ -220,7 +291,7 @@ local function Evaluate()
     if M.forever and entering and settings.autoTalents == true then
         spec = settings.preferredGroups[context.activity] or spec
     end
-    Request(context, spec, context.activity, true)
+    Request(context, spec, context.activity, true, atLogin)
 end
 
 local scheduled
@@ -242,19 +313,33 @@ frame:RegisterEvent("CHALLENGE_MODE_RESET")
 frame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 frame:RegisterEvent("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+frame:RegisterEvent("EQUIPMENT_SWAP_PENDING")
 frame:RegisterEvent("EQUIPMENT_SWAP_FINISHED")
 frame:RegisterEvent("EQUIPMENT_SETS_CHANGED")
+frame:RegisterEvent("PLAYER_TALENT_UPDATE")
 if M.forever then
     frame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
-    frame:RegisterEvent("PLAYER_TALENT_UPDATE")
 else
     frame:RegisterEvent("TRAIT_CONFIG_UPDATED")
     frame:RegisterEvent("TRAIT_CONFIG_LIST_UPDATED")
+    frame:RegisterEvent("ACTIVE_COMBAT_CONFIG_CHANGED")
     frame:RegisterEvent("CONFIG_COMMIT_FAILED")
 end
 frame:SetScript("OnEvent", function(_, event, first, second)
     local task = pending
-    if event == "EQUIPMENT_SWAP_FINISHED" then
+    local waitingForData = login or reloading or (task and task.stage == "data")
+    if event == "PLAYER_ENTERING_WORLD" then
+        enteredWorld = true
+        if H.SafeValue(second, true) then
+            reloading, login = true, nil
+        elseif H.SafeValue(first) == true then
+            login = true
+        end
+    elseif event == "EQUIPMENT_SWAP_PENDING" then
+        -- A swap we haven't sent takes precedence over our queued equipment.
+        if task and task.gear and task.stage ~= "gear" then M.Cancel() end
+        return
+    elseif event == "EQUIPMENT_SWAP_FINISHED" then
         if task and task.stage == "gear" then
             -- A nil set ID can only prompt a readback, never prove success.
             local id = H.SafeValue(second)
@@ -263,17 +348,26 @@ frame:SetScript("OnEvent", function(_, event, first, second)
                 if H.SafeValue(first) ~= true then return Finish(gearFailed, true) end
                 task.confirmed = true
             end
+        elseif task and task.gear and H.SafeValue(first) == true then
+            return M.Cancel()
         elseif not M.Refresh then return end
     elseif event == "CONFIG_COMMIT_FAILED" or event == "TRAIT_CONFIG_UPDATED" then
         local id = H.SafeValue(first)
-        if task and task.stage == "talents" and id and (id == task.active or id == task.build.id) then
-            if event == "CONFIG_COMMIT_FAILED" then return Finish(ns.L["Talent switch failed."], true) end
-            if id == task.active then task.confirmed = true end
-        elseif not M.Refresh then return end
-    elseif event == "EQUIPMENT_SETS_CHANGED" or event == "TRAIT_CONFIG_LIST_UPDATED" then
+        if committing and id and (id == committing.active or id == committing.build.id) then
+            if event == "CONFIG_COMMIT_FAILED" then
+                committing.failure = ns.L["Talent switch failed."]
+                SettleCommit()
+            elseif id == committing.active then
+                committing.updated = true
+            end
+        elseif not M.Refresh and not waitingForData then return end
+    elseif event == "TRAIT_CONFIG_LIST_UPDATED" or event == "ACTIVE_COMBAT_CONFIG_CHANGED"
+        or (event == "PLAYER_TALENT_UPDATE" and not M.forever) then
+        if not M.Refresh and not waitingForData then return end
+    elseif event == "EQUIPMENT_SETS_CHANGED" then
         if not M.Refresh then return end
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if not task then return end
+        if not task and not committing then return end
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" and H.SafeValue(first) ~= "player" then
         return
     end
