@@ -440,6 +440,13 @@ function TooltipInspect:RegisterInspectReadyCallback(callback)
     return true
 end
 
+-- A readable specialization can outlive a failed or restricted gear lookup.
+function TooltipInspect:GetCachedSpecID(guid)
+    if not IsSafeGUID(guid) then return nil end
+    local entry = GetCacheEntry(guid, true)
+    return entry and entry.specID
+end
+
 function TooltipInspect:GetCachedPlayerData(unit)
     if not unit or not UnitExists(unit) then return nil end
 

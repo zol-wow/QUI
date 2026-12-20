@@ -2719,10 +2719,8 @@ do
         if IsSecretValue(guid) or not guid then return end
         local member = members[guid]
         if not member or member.classFile ~= classFile then
-            -- A previous tooltip hover may still suppress a new inspection.
-            -- This lookup must never queue work or read live inspection data.
-            local cached = inspector and inspector:GetCachedPlayerData(unit)
-            member = { classFile = classFile, kind = Order.DamageType(classFile, cached and cached.specID) }
+            local specID = inspector and inspector:GetCachedSpecID(guid)
+            member = { classFile = classFile, kind = Order.DamageType(classFile, specID) }
             members[guid] = member
         end
         return member.kind
