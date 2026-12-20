@@ -91,3 +91,16 @@ function Names.Preview(label, isSelf, maxLength)
     local personal = settings and Names.Validate(settings.personal)
     return ns.Helpers.TruncateUTF8(personal or label, maxLength)
 end
+
+-- Search reconstructs form fields from serialized options, so its validator
+-- must be available even when the group frames module has not loaded.
+ns.FormEditValidators = ns.FormEditValidators or {}
+function ns.FormEditValidators.groupFrameNickname(key, value)
+    if value == "" then return true end
+    if key == "personal" then
+        if Names.Validate(value) then return true end
+        return false, ns.L["Invalid nickname. Use 1 to 16 characters without markup or leading, trailing or repeated spaces."]
+    end
+    if Names.ParseOverrides(value) then return true end
+    return false, ns.L["Invalid local nicknames. Enter comma-separated Name-Realm=Nickname pairs with up to 16 characters per nickname."]
+end

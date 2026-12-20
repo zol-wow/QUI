@@ -33,13 +33,17 @@ local function MemberUnit(unit)
     return type(unit) == "string" and (unit == "player" or unit:match("^party%d+$") or unit:match("^raid%d+$"))
 end
 
+local function UsesRegionalNames()
+    return ns.Client and ns.Client.isForever and _G.RegionalUniqueNamesEnabled and _G.RegionalUniqueNamesEnabled()
+end
+
 local function Identity(unit)
     if not UnitIsPlayer(unit) then return end
     local guid = UnitGUID(unit)
     local name, realm = UnitFullName(unit)
     if IsSecretValue(guid) or IsSecretValue(name) or IsSecretValue(realm) then return end -- @secret-policy: reject-secret-ids
     if not guid or guid == "" or not name or name == "" then return end
-    if ns.Client and ns.Client.isForever then
+    if UsesRegionalNames() then
         local first, surname = _G.UnitNameUnmodified(unit)
         if IsSecretValue(first) or IsSecretValue(surname) then return end -- @secret-policy: reject-secret-ids
         if not first or first == "" then return end
@@ -47,11 +51,7 @@ local function Identity(unit)
         if surname and surname ~= "" then
             name = first .. Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR .. surname
         end
-        -- With region-wide names, the second name part is a surname.
-        -- Match the complete character name without appending it twice.
-        if _G.RegionalUniqueNamesEnabled and _G.RegionalUniqueNamesEnabled() then
-            return name, guid, name
-        end
+        return name, guid, name
     end
     if not realm or realm == "" then realm = GetNormalizedRealmName() end
     if IsSecretValue(realm) or not realm or realm == "" then return end
@@ -68,7 +68,10 @@ function Nicknames.ForUnit(unit)
     if not owner then return end
     if overrides then
         local label = overrides[Names.OverrideKey(name, realm)]
-        if not label and realm == GetNormalizedRealmName() then label = overrides[ns.Helpers.FoldUTF8(name)] end
+        if not label and realm then
+            local home = GetNormalizedRealmName()
+            if not IsSecretValue(home) and realm == home then label = overrides[ns.Helpers.FoldUTF8(name)] end
+        end
         if label then return label end
     end
     local member = members[owner]
@@ -106,7 +109,10 @@ local function Receive(prefix, payload, distribution, sender)
     -- Preserve the event's full identity. Only resolve a missing realm for
     -- an unambiguous home-realm member.
     if not members[sender] and not sender:find("-", 1, true) then
-        local fullName = sender .. "-" .. GetNormalizedRealmName()
+        if UsesRegionalNames() then return end
+        local realm = GetNormalizedRealmName()
+        if IsSecretValue(realm) or type(realm) ~= "string" or realm == "" then return end
+        local fullName = sender .. "-" .. realm
         if not members[fullName] then return end
         for owner, peer in pairs(members) do
             if owner ~= fullName and peer and peer.name == sender then return end

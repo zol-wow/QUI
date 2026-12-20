@@ -2966,18 +2966,15 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
     local initialValue = options.value
     local isSyncingVisual = false
 
+    local validate = options.validator and ns.FormEditValidators and ns.FormEditValidators[options.validator]
     local function GetValue()
+        local value = container.value
         if dbTable and dbKey then
-            local v = GUI:GetFormValue(dbTable, dbKey)
-            if v == nil then
-                return initialValue or ""
-            end
-            return tostring(v)
+            value = GUI:GetFormValue(dbTable, dbKey)
         end
-        if container.value == nil then
-            return initialValue or ""
-        end
-        return tostring(container.value)
+        if value == nil then value = initialValue or "" end
+        if validate and not validate(dbKey, value) then return "" end
+        return tostring(value)
     end
 
     local function UpdateVisual(val)
@@ -2990,6 +2987,15 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         local nextVal = val or ""
         if type(nextVal) ~= "string" then
             nextVal = tostring(nextVal)
+        end
+
+        if validate then
+            local valid, reason = validate(dbKey, nextVal)
+            if not valid then
+                UpdateVisual(GetValue())
+                if reason and not skipOnChange then print(reason) end
+                return
+            end
         end
 
         container.value = nextVal
@@ -3049,6 +3055,7 @@ function GUI:CreateFormEditBox(parent, label, dbKey, dbTable, onChange, options,
         if options.onEscapePressed then
             options.onEscapePressed(self)
         else
+            if validate then UpdateVisual(GetValue()) end
             self:ClearFocus()
         end
     end)
