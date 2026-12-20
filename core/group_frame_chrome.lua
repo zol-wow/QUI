@@ -1311,6 +1311,68 @@ function Chrome.ResizeHealthForPower(frame, vdb, showPowerForUnit, state)
     return bottomPad
 end
 
+-- The settings preview can run even when the live group module is disabled.
+Chrome.FRIENDLY_BOSS_COUNT = _G.MAX_BOSS_FRAMES or 5
+
+function Chrome.CreateFriendlyBossBar(slot)
+    local white = "Interface\\Buttons\\WHITE8X8"
+    EnsureBackdrop(slot, GetCachedBackdrop(white, white, 1))
+    slot:SetBackdropColor(0.1, 0.1, 0.1, 0.95)
+    local bar = CreateFrame("StatusBar", nil, slot)
+    slot.healthBar = bar
+    bar:EnableMouse(false)
+    bar:SetPoint("TOPLEFT", 1, -1)
+    bar:SetPoint("BOTTOMRIGHT", -1, 1)
+    bar:SetMinMaxValues(0, 100)
+
+    local health = bar:CreateFontString(nil, "OVERLAY")
+    bar.healthText = health
+    health:SetPoint("RIGHT", -4, 0)
+    health:SetJustifyH("RIGHT")
+    local name = bar:CreateFontString(nil, "OVERLAY")
+    bar.nameText = name
+    name:SetPoint("LEFT", 4, 0)
+    name:SetPoint("RIGHT", health, "LEFT", -4, 0)
+    name:SetWordWrap(false)
+    name:SetJustifyH("LEFT")
+    return bar
+end
+
+function Chrome.LayoutFriendlyBosses(container, slots, cfg)
+    local count = #slots
+    local w = math.max(90, math.min(300, tonumber(cfg.width) or 180))
+    local h = math.max(18, math.min(80, tonumber(cfg.height) or 36))
+    local gap = math.max(0, math.min(20, tonumber(cfg.spacing) or 2))
+    local grow = cfg.growDirection
+    local horizontal = grow == "RIGHT" or grow == "LEFT"
+    if horizontal then
+        w = math.min(w, math.floor((UIParent:GetWidth() - gap * (count - 1)) / count))
+    end
+    local dx = horizontal and (w + gap) or 0
+    local dy = horizontal and 0 or (h + gap)
+    container:SetSize(w + dx * (count - 1), h + dy * (count - 1))
+    local pos = cfg.position or {}
+    container:ClearAllPoints()
+    container:SetPoint("CENTER", UIParent, "CENTER", tonumber(pos.offsetX) or -280, tonumber(pos.offsetY) or 180)
+
+    local size = math.max(8, math.min(h - 4, 18, tonumber(cfg.fontSize) or 12))
+    local color = cfg.healthBarColor or { 0.1, 0.65, 0.45, 1 }
+    local r, g, b, a = 0, 0, 0, 1
+    if ns.Helpers.GetSkinBorderColor then r, g, b, a = ns.Helpers.GetSkinBorderColor() end
+    for i, slot in ipairs(slots) do
+        local n = (grow == "UP" or grow == "LEFT") and count - i or i - 1
+        slot:ClearAllPoints()
+        slot:SetSize(w, h)
+        slot:SetPoint("TOPLEFT", container, "TOPLEFT", n * dx, -n * dy)
+        slot:SetBackdropBorderColor(r, g, b, a)
+        local bar = slot.healthBar
+        ApplyStatusBarTexture(bar, nil, cfg)
+        bar:SetStatusBarColor(color[1], color[2], color[3], color[4] or 1)
+        ns.Helpers.ApplyFontWithFallback(bar.nameText, FontPath(cfg), size, FontOutline(cfg))
+        ns.Helpers.ApplyFontWithFallback(bar.healthText, FontPath(cfg), size, FontOutline(cfg))
+    end
+end
+
 function Chrome.SetBackdropOverlayColor(overlay, r, g, b, a)
     if not overlay then return end
     overlay:SetBackdropBorderColor(r, g, b, a)

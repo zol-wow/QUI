@@ -298,6 +298,52 @@ local state = {
 }
 Driver._state = state
 
+-- Use the actual screen offsets without moving a live button or changing the
+-- preview roster. Only the toggle that opened this sample can dismiss it.
+function Driver.SetFriendlyBossPreview(toggle, cfg)
+    local sample = state.bossSample
+    if not cfg or InCombatLockdown() then
+        if sample and sample.owner == toggle then
+            sample:Hide()
+            sample:UnregisterEvent("PLAYER_REGEN_DISABLED")
+            sample.owner = nil
+        end
+        toggle:SetValue(false, true)
+        return
+    end
+
+    local chrome = ns.QUI_GroupFrameChrome
+    if not sample then
+        sample = CreateFrame("Frame", nil, UIParent)
+        -- Keep samples visible above the settings window without taking clicks.
+        sample:SetFrameStrata("TOOLTIP")
+        sample:EnableMouse(false)
+        sample:SetClampedToScreen(true)
+        sample:SetScript("OnEvent", function(self)
+            Driver.SetFriendlyBossPreview(self.owner, nil)
+        end)
+        sample.slots = {}
+        for i = 1, chrome.FRIENDLY_BOSS_COUNT do
+            local slot = CreateFrame("Frame", nil, sample, "BackdropTemplate")
+            slot:EnableMouse(false)
+            chrome.CreateFriendlyBossBar(slot)
+            sample.slots[i] = slot
+        end
+        state.bossSample = sample
+    end
+    if sample.owner and sample.owner ~= toggle then sample.owner:SetValue(false, true) end
+    sample.owner = toggle
+    sample:RegisterEvent("PLAYER_REGEN_DISABLED")
+    chrome.LayoutFriendlyBosses(sample, sample.slots, cfg)
+    for i, slot in ipairs(sample.slots) do
+        local pct = 100 - i * 12
+        slot.healthBar.nameText:SetText(ns.L["Friendly NPC"] .. " " .. i)
+        slot.healthBar:SetValue(pct)
+        slot.healthBar.healthText:SetFormattedText("%.0f%%", pct)
+    end
+    sample:Show()
+end
+
 local function EnsureRoot()
     if state.root and state.root:GetParent() == state.host then return state.root end
     if state.root then state.root:Hide(); state.root:SetParent(nil) end

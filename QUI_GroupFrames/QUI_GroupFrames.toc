@@ -16,6 +16,7 @@ groupframes\groupframes_status.lua
 groupframes\groupframes_cdprovider.lua
 groupframes\groupframes_party_targets.lua
 groupframes\groupframes_pets.lua
+groupframes\groupframes_friendly_bosses.lua
 groupframes\groupframes_targeted_spells.lua
 groupframes\groupframes_missing_raid_buffs.lua
 groupframes\groupframes_aura_model.lua

@@ -1080,6 +1080,12 @@ function QUI_GFCC:RegisterAllFrames()
     end
 
     RegisterHeaderChildren(GF.spotlightHeader)
+    local bosses = ns.QUI_GroupFrameFriendlyBosses
+    if bosses and bosses.buttons then
+        for _, button in ipairs(bosses.buttons) do
+            SetupFrameClickCast(button)
+        end
+    end
     local pets = ns.QUI_GroupFramePets
     if pets then
         for _, header in pairs(pets.headers) do
