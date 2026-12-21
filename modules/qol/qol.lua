@@ -293,6 +293,7 @@ end
 
 local allMicroButtonNames = {
     "CharacterMicroButton", "ProfessionMicroButton", "PlayerSpellsMicroButton",
+    "TalentMicroButton", "SpellbookMicroButton",
     "AchievementMicroButton", "QuestLogMicroButton", "HousingMicroButton",
     "GuildMicroButton", "LFDMicroButton", "CollectionsMicroButton",
     "EJMicroButton", "StoreMicroButton", "MainMenuMicroButton",
@@ -385,7 +386,104 @@ local function IsRunawayHelpTipFrame(frame)
     return false
 end
 
+-- UIParent owns the pooled alert, so hiding its button leaves it onscreen.
+-- Closing it can immediately trigger another alert. Restore the original
+-- input and opacity when the button returns or the pool reuses the frame.
+local microTips = setmetatable({}, { __mode = "k" })
+local function IsMicroTip(frame)
+    local info = frame.info
+    return info and info.system == "MicroButtons" and info.autoHorizontalSlide and frame.relativeRegion ~= nil
+end
+
+local function RestoreMicroTipInput(frame)
+    local state = microTips[frame]
+    if state.alpha then
+        frame:SetAlpha(state.alpha)
+        frame:EnableMouse(state.mouse)
+        frame.CloseButton:EnableMouse(state.closeMouse)
+        state.alpha = nil
+    end
+end
+
+local belowAnchor = { BOTTOMLEFT = "TOPLEFT", BOTTOM = "TOP", BOTTOMRIGHT = "TOPRIGHT" }
+local function PlaceMicroTip(frame, state, button, managed)
+    local below = false
+    if managed then
+        local _, y = button:GetCenter()
+        local _, middle = UIParent:GetCenter()
+        local scale, parentScale = button:GetEffectiveScale(), UIParent:GetEffectiveScale()
+        if Helpers.HasSecretValue(y, middle, scale, parentScale) or not y or not middle then return end
+        below = y * scale > middle * parentScale
+    end
+    -- Move only the frame. Calling the native rotation mixin from addon code
+    -- would taint layout fields that survive reuse by other tutorials.
+    if below and not state.anchor then
+        local point, target, edge, x, y = frame:GetPoint(1)
+        if Helpers.HasSecretValue(point, target, edge, x, y)
+            or target ~= button or edge ~= "TOP" or not belowAnchor[point] then return end
+        state.anchor = { point, target, edge, x, y }
+        state.alignment = frame.appliedAlignment
+        state.arrowShown = frame.Arrow:IsShown()
+        frame:ClearAllPoints()
+        frame:SetPoint(belowAnchor[point], button, "BOTTOM", x, -4)
+        frame.Arrow:Hide()
+    elseif not below and state.anchor then
+        frame:ClearAllPoints()
+        frame:SetPoint(unpack(state.anchor))
+        if state.arrowShown then frame.Arrow:Show() end
+        state.anchor = nil
+    end
+end
+
+local function UpdateMicroTip(frame)
+    if not IsMicroTip(frame) then return end
+    local button = frame.relativeRegion
+    local state = microTips[frame]
+    -- A native horizontal slide replaces both the anchor and the arrow.
+    if state.anchor and state.alignment ~= frame.appliedAlignment then state.anchor = nil end
+    local bars = ns.ActionBarsOwned
+    local container = bars and bars.containers and bars.containers.microbar
+    local managed = container and button:GetParent() == container
+    if state.blocked or (managed and IsMicrobarEffectivelyHidden()) or not button:IsVisible()
+        or Helpers.SafeToNumber(button:GetEffectiveAlpha(), 1) == 0 then
+        if not state.alpha then
+            state.alpha = Helpers.SafeToNumber(frame:GetAlpha(), 1)
+            state.mouse = frame:IsMouseEnabled()
+            state.closeMouse = frame.CloseButton:IsMouseEnabled()
+            frame:SetAlpha(0)
+            frame:EnableMouse(false)
+            frame.CloseButton:EnableMouse(false)
+        end
+        return
+    end
+    RestoreMicroTipInput(frame)
+    PlaceMicroTip(frame, state, button, managed)
+end
+
+local function RefreshMicroTips()
+    local pool = _G.HelpTip and _G.HelpTip.framePool
+    if not pool or not pool.EnumerateActive then return end
+    for frame in pool:EnumerateActive() do
+        if IsMicroTip(frame) then
+            if not microTips[frame] then
+                microTips[frame] = {}
+                hooksecurefunc(frame, "OnUpdate", UpdateMicroTip)
+                hooksecurefunc(frame, "Reset", function(tip)
+                    RestoreMicroTipInput(tip)
+                    microTips[tip].anchor = nil
+                    microTips[tip].blocked = nil
+                end)
+            end
+            microTips[frame].blocked = IsPopupBlockEnabled("blockMicroButtonGlows")
+                or (IsTalentMicroButton(frame.relativeRegion) and
+                    (IsPopupBlockEnabled("blockTalentMicroButtonAlerts") or IsPopupBlockEnabled("blockHelpTips")))
+            UpdateMicroTip(frame)
+        end
+    end
+end
+
 local function HandleMicroButtonHelpTip(frame, suppress)
+    if IsMicroTip(frame) then return end
     if suppress then
         AlphaZeroFrameVisual(frame)
         AlphaZeroHelpTipGlow(frame)
@@ -499,6 +597,7 @@ end
 local function HookTalentReminderAlerts()
     if not mainMenuAlertHooked and type(MainMenuMicroButton_ShowAlert) == "function" then
         hooksecurefunc("MainMenuMicroButton_ShowAlert", function(button)
+            RefreshMicroTips()
             C_Timer.After(0, function()
                 if IsMicrobarEffectivelyHidden() or IsPopupBlockEnabled("blockMicroButtonGlows") then
                     HideTalentMicroButtonAlert(button)
@@ -610,6 +709,7 @@ local function RefreshHelpTipSweeper()
     for _, ev in ipairs(helpTipSweepEvents) do
         ns.SafeCallMethod("best-effort-style", helpTipSweepFrame, "RegisterEvent", ev)
     end
+    RefreshMicroTips()
     SweepMicroButtonHelpTips()
 end
 
