@@ -4,6 +4,64 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.5.8-beta2 - 2026-12-21
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Added
+
+- Independent **Party Frames** and **Raid Frames** toggles under
+  **Group Frames > General** let you enable or disable QUI frames separately
+  for party and raid while cleanly restoring Blizzard frames when disabled.
+- Opt-in **Friendly Boss NPCs** frames under **Group Frames > General** display
+  healable encounter units with targeting, unit menus, group click-casting, and
+  an on-screen preview.
+- Live party and raid pet frames now render through secure headers with
+  targeting, click-casting, and roster updates.
+- Separate party and raid dispel settings support displaying one to five dispel
+  type icons per group frame with configurable spacing and growth direction.
+- Custom role and class ordering under **Group Frames > Layout** lets you drag
+  or reorder member priorities per layout, with optional **Split Melee and
+  Ranged DPS** and **Ranged DPS First** sorting.
+- Opt-in **Health Fading** under party and raid **Health** settings fades
+  healthy frames above a chosen threshold while keeping out-of-range, offline,
+  dead, and dispellable-debuff states clear.
+- Opt-in **AFK**, **Main Tank**, **Main Assist**, **In Combat**, **PvP
+  Objective**, and **Incoming Ping** indicators under **Group Frames >
+  Indicators** with separate party and raid sizing and placement.
+- **Show When Missing** for helpful tracked group-frame auras displays
+  desaturated icons, squares, tints, or borders when tracked buffs are absent,
+  including during restricted combat.
+- **Undo** and **Redo** buttons beside **Unit Group** track up to 100 in-session
+  Group Frames settings changes across party and raid views outside combat.
+- Opt-in **My Nickname**, **Local Nicknames**, **Share My Nickname**, and
+  **Show Shared Nicknames** controls under **Group Frames > Appearance** let
+  consenting group members display custom frame names without affecting sorting,
+  targeting, or click-casting.
+
+### Fixed
+
+- Tracked aura borders on group frames now update live during restricted combat
+  using native aura slots.
+- Group frame health, power, absorb, and incoming-heal bursts throttle per unit
+  instead of delaying unrelated frames or re-running stale refreshes.
+- Group frame targeted spell indicators reject conflicting unit evidence, clear
+  promptly on retargets, and report accurate cast durations.
+- **Smart Resurrection** now applies across all friendly click-cast bindings
+  (mouse buttons, modifiers, keyboard keys, and scroll wheel) and updates when
+  resurrection spells change.
+- Per-spec default chat tabs no longer switch out of an open whisper tab on
+  group-member specialization updates, and clicking a whisper tab no longer
+  errors under restricted edit-box focus.
+- Hovering QUI action buttons no longer overwrites configured keybind text
+  colors with Blizzard's default range colors.
+- Completed quest enemies on Forever clear their quest nameplate color and icon
+  once objectives finish.
+- Faded option sliders no longer show overlapping track lines behind the thumb.
+- Micro menu alerts and reminders now stay on screen below top-edge buttons and
+  remain hidden while their button is hidden or faded on Retail and Forever.
+
 ## v5.5.8-beta1 - 2026-12-03
 
 > **Beta release.** One download supports Retail 12.1.7 and experimental WoW
