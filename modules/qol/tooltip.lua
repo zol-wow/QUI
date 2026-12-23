@@ -95,7 +95,7 @@ if not TooltipDebug then
         local unit
         if GameTooltip.GetUnit then
             local okUnit, _, result = pcall(GameTooltip.GetUnit, GameTooltip)
-            if okUnit and result and not Helpers.IsSecretValue(result) then
+            if okUnit and not Helpers.IsSecretValue(result) and result then
                 unit = result
             end
         end
@@ -565,8 +565,8 @@ local function EnsureCursorFollowHooks(tooltip)
 end
 
 local function AnchorTooltipToCursor(tooltip, parent, settings)
-    if not tooltip then return false end
-    if tooltip.IsForbidden and tooltip:IsForbidden() then return false end
+    if not Helpers.CanAccessFrame(tooltip) then return false end
+    if type(parent) ~= "nil" and not Helpers.CanAccessFrame(parent) then return false end
     if tooltip == GameTooltip and HasActiveMoneyFrame(tooltip) then return false end
     if tooltip == GameTooltip and HasActiveWidgetContainer(tooltip) then return false end
     EnsureCursorFollowHooks(tooltip)
@@ -1134,7 +1134,7 @@ local function ResolveTooltipTargetInfo(unit)
     end
     local targetUnit = unit .. "target"
     local ok, exists = pcall(UnitExists, targetUnit)
-    if not ok or not exists or Helpers.IsSecretValue(exists) then
+    if not ok or Helpers.IsSecretValue(exists) or not exists then
         return {
             name = "Unknown",
             valueR = 1,
@@ -1185,7 +1185,7 @@ local TARGETED_BY_MAX_NAMES = 10
 
 local function GetTargetingMemberName(groupUnit, mouseoverUnit)
     local okExists, exists = pcall(UnitExists, groupUnit)
-    if not okExists or not exists or Helpers.IsSecretValue(exists) then return nil end
+    if not okExists or Helpers.IsSecretValue(exists) or not exists then return nil end
     local okSelf, isSelf = pcall(UnitIsUnit, groupUnit, mouseoverUnit)
     if not okSelf or Helpers.IsSecretValue(isSelf) or isSelf then return nil end
     local okTarget, targetsUnit = pcall(UnitIsUnit, groupUnit .. "target", mouseoverUnit)
@@ -1281,7 +1281,7 @@ local function GetMountNameFromSpellID(spellID)
     if not C_MountJournal or not C_MountJournal.GetMountFromSpell then return nil end
 
     local ok, mountID = pcall(C_MountJournal.GetMountFromSpell, spellID)
-    if not ok or not mountID or mountID == 0 or Helpers.IsSecretValue(mountID) then
+    if not ok or Helpers.IsSecretValue(mountID) or not mountID or mountID == 0 then
         SetMountSpellNameCache(spellID, false)
         return nil
     end
@@ -1292,7 +1292,7 @@ local function GetMountNameFromSpellID(spellID)
     end
 
     local okInfo, mountName = ns.SafeCall("chain-next", C_MountJournal.GetMountInfoByID, mountID)
-    if not okInfo or not mountName then
+    if not okInfo or Helpers.IsSecretValue(mountName) or not mountName then
         SetMountSpellNameCache(spellID, false)
         return nil
     end
@@ -1419,12 +1419,12 @@ local function GetMountedPlayerMountName(unit, state)
         for i = startIndex, endIndex do
             TooltipDebugCount("qol.mountAuraScanned")
             local ok, name, _, _, _, _, _, _, _, spellID = pcall(UnitAura, unit, i, "HELPFUL")
-            if not ok or not name then
+            if not ok or type(name) == "nil" then
                 SetCachedMountName(guid, false)
                 return nil, true
             end
 
-            if spellID then
+            if type(spellID) ~= "nil" then
                 local mountName, mountID = GetMountNameFromSpellID(spellID)
                 if mountName then
                     SetCachedMountName(guid, mountName, mountID)
@@ -1460,13 +1460,13 @@ local function AddTooltipMountInfo(tooltip, unit, state)
 
     EnsureTooltipInfoSpacer(tooltip, state)
     local mountValue = mountName
-    if mountID and not Helpers.IsSecretValue(mountID)
+    if not Helpers.IsSecretValue(mountID) and mountID
         and C_MountJournal and C_MountJournal.GetMountInfoByID then
         local settings = Provider:GetSettings()
         if settings and IsSettingEnabled(settings, "showMountCollected", true) then
             local okC, _, _, _, _, _, _, _, _, _, _, isCollected =
                 pcall(C_MountJournal.GetMountInfoByID, mountID)
-            if okC and isCollected ~= nil and not Helpers.IsSecretValue(isCollected) then
+            if okC and not Helpers.IsSecretValue(isCollected) and isCollected ~= nil then
                 mountValue = mountName .. " " ..
                     (isCollected and "|cff20ff20\226\156\147|r" or "|cffff4040\226\156\151|r")
             end
@@ -1768,8 +1768,8 @@ local function SetupTooltipHook()
             TooltipDebugCount("qol.bypassed")
             return
         end
-        if tooltip.IsForbidden and tooltip:IsForbidden() then return end
-        if parent and parent.IsForbidden and parent:IsForbidden() then return end
+        if not Helpers.CanAccessFrame(tooltip) then return end
+        if type(parent) ~= "nil" and not Helpers.CanAccessFrame(parent) then return end
 
         local settings = Provider:GetSettings()
         if not settings or not settings.enabled then return end
@@ -1841,7 +1841,7 @@ local function SetupTooltipHook()
                 or _G["GameTooltipTextLeft" .. i]
             if line then
                 local okLT, lt = pcall(line.GetText, line)
-                if okLT and lt and not Helpers.IsSecretValue(lt) then
+                if okLT and not Helpers.IsSecretValue(lt) and lt then
                     if matches(lt) then
                         ns.SafeCallMethod("sink-forward", line, "SetText", "")
                         ns.SafeCallMethod("best-effort-style", line, "Hide")
@@ -1889,7 +1889,7 @@ local function SetupTooltipHook()
             local nameLine = tooltip.GetLeftLine and tooltip:GetLeftLine(1) or GameTooltipTextLeft1
             if nameLine then
                 local okText, lineText = pcall(nameLine.GetText, nameLine)
-                if okText and lineText and not Helpers.IsSecretValue(lineText) then
+                if okText and not Helpers.IsSecretValue(lineText) and lineText then
                     local okName, bareName = pcall(UnitName, unit)
                     bareName = Helpers.SafeValue(bareName)
                     if okName and bareName and lineText ~= bareName then
@@ -1973,16 +1973,15 @@ local function SetupTooltipHook()
                 or _G["GameTooltipTextLeft" .. i]
             if line then
                 local okLT, lt = pcall(line.GetText, line)
-                if okLT and lt and not Helpers.IsSecretValue(lt)
+                if okLT and not Helpers.IsSecretValue(lt) and lt
                     and (lt == guildName or lt == bracketed) then
-                    if wantRank and guildRankName and guildRankName ~= ""
-                        and not Helpers.IsSecretValue(guildRankName) then
+                    if wantRank and guildRankName and guildRankName ~= "" then
                         ns.SafeCallMethod("sink-forward", line, "SetText", lt .. " (" .. guildRankName .. ")")
                     end
                     if wantColor then
                         local mine = false
                         local okMine, isMine = pcall(UnitIsInMyGuild, unit)
-                        if okMine and isMine and not Helpers.IsSecretValue(isMine) then
+                        if okMine and not Helpers.IsSecretValue(isMine) and isMine then
                             mine = true
                         end
                         local c = mine and GUILD_COLOR_MINE or GUILD_COLOR_OTHER
@@ -2017,7 +2016,7 @@ local function SetupTooltipHook()
             local nameLine = tooltip.GetLeftLine and tooltip:GetLeftLine(1) or GameTooltipTextLeft1
             if nameLine then
                 local okText, text = pcall(nameLine.GetText, nameLine)
-                if okText and text and not Helpers.IsSecretValue(text) then
+                if okText and not Helpers.IsSecretValue(text) and text then
                     ns.SafeCallMethod("sink-forward", nameLine, "SetTextColor", classColor.r, classColor.g, classColor.b)
                 end
             end
@@ -2031,27 +2030,25 @@ local function SetupTooltipHook()
         ScheduleDeferredUnitInfo(tooltip, unit)
     end
 
+    local function HideTooltipHealthBar(bar)
+        if not Helpers.CanAccessFrame(bar) then return end
+        ns.SafeCallMethod("best-effort-style", bar, "SetShown", false)
+        ns.SafeCallMethod("sink-forward", bar, "SetAlpha", 0)
+    end
+
     local function HandleUnitHealthPost(tooltip, settings)
         TooltipDebugCount("qol.unitHealthPost")
         if InCombatLockdown() then return end
 
         if settings.hideHealthBar then
-            if GameTooltipStatusBar and not (GameTooltipStatusBar.IsForbidden and GameTooltipStatusBar:IsForbidden()) then
-                ns.SafeCallMethod("best-effort-style", GameTooltipStatusBar, "SetShown", false)
-                ns.SafeCallMethod("sink-forward", GameTooltipStatusBar, "SetAlpha", 0)
-            end
-            local attachedBar = tooltip and tooltip.StatusBar
-            if attachedBar and not (attachedBar.IsForbidden and attachedBar:IsForbidden()) then
-                ns.SafeCallMethod("best-effort-style", attachedBar, "SetShown", false)
-                ns.SafeCallMethod("sink-forward", attachedBar, "SetAlpha", 0)
-            end
-            local pool = tooltip and tooltip.StatusBarPool
+            HideTooltipHealthBar(GameTooltipStatusBar)
+            HideTooltipHealthBar(tooltip.StatusBar)
+            local pool = tooltip.StatusBarPool
             if pool and pool.EnumerateActive then
                 local okIter, iter, state = ns.SafeCallMethod("best-effort-style", pool, "EnumerateActive")
                 if okIter and type(iter) == "function" then
                     for pooledBar in iter, state do
-                        ns.SafeCallMethod("best-effort-style", pooledBar, "SetShown", false)
-                        ns.SafeCallMethod("sink-forward", pooledBar, "SetAlpha", 0)
+                        HideTooltipHealthBar(pooledBar)
                     end
                 end
             end
@@ -2061,7 +2058,7 @@ local function SetupTooltipHook()
     AddTrackedTooltipPostCall(Enum.TooltipDataType.Unit, "qol.unitProcessor", function(tooltip)
         TooltipDebugCount("qol.unitPost")
         if tooltip ~= GameTooltip then return end
-        if tooltip.IsForbidden and tooltip:IsForbidden() then return end
+        if not Helpers.CanAccessFrame(tooltip) then return end
         local settings = Provider:GetSettings()
         if not settings or not settings.enabled then return end
 
@@ -2180,7 +2177,7 @@ local function SetupTooltipHook()
     local function GetFrameNameSafe(frame)
         if not frame or not frame.GetName then return nil end
         local ok, name = pcall(frame.GetName, frame)
-        if ok and name and not Helpers.IsSecretValue(name) then
+        if ok and not Helpers.IsSecretValue(name) and name then
             return name
         end
         return nil

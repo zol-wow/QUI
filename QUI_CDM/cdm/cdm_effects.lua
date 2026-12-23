@@ -33,19 +33,16 @@ end
 
 local _pandemicCurve
 
-local function GetPandemicCurve()
-    if _pandemicCurve then return _pandemicCurve end
-    if not C_CurveUtil or not C_CurveUtil.CreateCurve
-       or not Enum or not Enum.LuaCurveType then
+local function GetPandemicCurve(duration)
+    if not C_CurveUtil or not Enum then return nil end
+    if Enum.SecretCapability then
+        if not duration.GetRemainingPercent then return nil end
+    elseif not duration.EvaluateRemainingPercent then
         return nil
     end
-    local curve = C_CurveUtil.CreateCurve()
-    curve:SetType(Enum.LuaCurveType.Step)
-    curve:AddPoint(-1.0, 0)
-    curve:AddPoint(0.0, 1)
-    curve:AddPoint(0.3, 0)
-    _pandemicCurve = curve
-    return curve
+    if _pandemicCurve then return _pandemicCurve end
+    _pandemicCurve = Helpers.CreateAlphaStepCurve(-1, 0, 0.3)
+    return _pandemicCurve
 end
 
 local LCG = LibStub and LibStub("LibCustomGlow-1.0", true)
@@ -713,7 +710,7 @@ UpdatePandemicGlow = function(icon)
         ClearPandemicState(icon)
         return
     end
-    local curve = GetPandemicCurve()
+    local curve = GetPandemicCurve(icon._lastAuraDurObj)
     if not curve then
         ClearPandemicState(icon)
         return
@@ -729,7 +726,11 @@ UpdatePandemicGlow = function(icon)
             host:SetAlpha(1)
         end
     end
-    frame:SetAlpha(durObj:EvaluateRemainingPercent(curve))
+    if Enum.SecretCapability then
+        frame:SetAlpha(curve:Evaluate(durObj:GetRemainingPercent()).a)
+    else
+        frame:SetAlpha(durObj:EvaluateRemainingPercent(curve))
+    end
 end
 
 local _pandemicEntryProbe = {}

@@ -1725,9 +1725,6 @@ function C_Bank.IsItemAllowedInBankType(bankType, itemLocation, ...) end
 ---@param bankType? any
 ---@param ... any
 function C_Bank.PurchaseBankTab(bankType, ...) end
----@param ... any
----@return boolean shouldUsePlayerBagsInBank
-function C_Bank.ShouldUsePlayerBagsInBank(...) end
 ---@param bankType? any
 ---@param tabID? any
 ---@param tabName? string
@@ -1850,15 +1847,14 @@ function C_BattleNet.AreTitleFriendCustomNamesEnabled(...) end
 ---@param ... any
 ---@return boolean areTitleFriendsEnabled
 function C_BattleNet.AreTitleFriendsEnabled(...) end
----@param recentAllyGUID? string
----@param ... any
-function C_BattleNet.BNCheckBattleTagInviteToRecentAlly(recentAllyGUID, ...) end
 ---@param unit? any
 ---@param ... any
 function C_BattleNet.BNCheckTitleFriendInviteToUnit(unit, ...) end
 ---@param ... any
 ---@return boolean canToggle
 function C_BattleNet.CanToggleHighResTexturesWithoutClientReload(...) end
+---@param ... any
+function C_BattleNet.CancelTitleFriendUpgradeInvite(...) end
 ---@param guid? string
 ---@param ... any
 ---@return any accountInfo
@@ -1925,10 +1921,17 @@ function C_BattleNet.IsFriendTagSupportedForCurrentGameType(friendTag, ...) end
 ---@param ... any
 ---@return boolean isOnSameRealm
 function C_BattleNet.IsGameAccountOnSameRealm(id, ...) end
+---@param bnetAccountID? number
+---@param ... any
+---@return boolean isSelf
+function C_BattleNet.IsSelf(bnetAccountID, ...) end
 ---@param searchInfo? any
 ---@param ... any
 ---@return table friendsData
 function C_BattleNet.SearchFriends(searchInfo, ...) end
+---@param recentAllyGUID? any
+---@param ... any
+function C_BattleNet.SendBattleTagFriendInviteToRecentAlly(recentAllyGUID, ...) end
 ---@param gameAccountID? number
 ---@param prefix? any
 ---@param data? any
@@ -1938,6 +1941,8 @@ function C_BattleNet.SendGameData(gameAccountID, prefix, data, ...) end
 ---@param name? string
 ---@param ... any
 function C_BattleNet.SendTitleFriendInviteByName(name, ...) end
+---@param ... any
+function C_BattleNet.SendTitleFriendUpgradeInvite(...) end
 ---@param ... any
 function C_BattleNet.SendVerifiedBattleNetFriendInvite(...) end
 ---@param bnetAccountID? number
@@ -4912,8 +4917,9 @@ function C_CooldownViewer.GetValidAlertTypes(cooldownID, ...) end
 ---@return string failureReason
 function C_CooldownViewer.IsCooldownViewerAvailable(...) end
 ---@param data? string
+---@param autoReload? boolean
 ---@param ... any
-function C_CooldownViewer.SetLayoutData(data, ...) end
+function C_CooldownViewer.SetLayoutData(data, autoReload, ...) end
 
 C_CovenantCallings = {}
 ---@param ... any
@@ -6718,6 +6724,9 @@ function C_GameRules.IsGameRuleActive(gameRule, ...) end
 ---@return boolean active
 function C_GameRules.IsHardcoreActive(...) end
 ---@param ... any
+---@return boolean enabled
+function C_GameRules.IsHonorSystemEnabled(...) end
+---@param ... any
 ---@return boolean valid
 function C_GameRules.IsMultiActionBarVisibilityForced(...) end
 --- Checks the game rule as well as nameplateShowSelf
@@ -7706,6 +7715,11 @@ function C_HousingCatalog.GetAllVariantInfosForEntry(entryID, ...) end
 ---@param ... any
 ---@return any bundleInfo
 function C_HousingCatalog.GetBundleInfo(bundleCatalogShopProductID, ...) end
+--- Returns info for buying a decor straight from the Housing UI, if available
+---@param decorID? number
+---@param ... any
+---@return any buyFromUIInfo
+function C_HousingCatalog.GetBuyFromUIInfoForDecor(decorID, ...) end
 ---@param ... any
 ---@return number cartSizeLimit
 function C_HousingCatalog.GetCartSizeLimit(...) end
@@ -7994,10 +8008,10 @@ function C_HousingDecor.GetAllHoveredDecorGUIDs(...) end
 ---@param ... any
 ---@return table decorGUIDs
 function C_HousingDecor.GetAllSelectedDecorGUIDs(...) end
---- Returns the dye items and their total counts for all dyes applied to all the currently selected or hovered decor
+--- Returns the dye items and their total counts for all dyes applied to all the currently copied decor, if any
 ---@param ... any
 ---@return table dyeItemCounts
-function C_HousingDecor.GetCopyTargetDecorDyeItems(...) end
+function C_HousingDecor.GetCopiedDecorDyeItems(...) end
 --- Returns info for the placed decor instance currently being hovered, if there is one
 ---@param ... any
 ---@return any info
@@ -8013,6 +8027,18 @@ function C_HousingDecor.GetSelectedDecorInfo(...) end
 ---@param ... any
 ---@return boolean hasCopy
 function C_HousingDecor.HasCopiedDecor(...) end
+--- Returns true if copying and pasting decor is currently supported
+---@param ... any
+---@return boolean canCopyPaste
+function C_HousingDecor.IsDecorCopyPasteAvailable(...) end
+--- Returns true if grouping decor together is currently supported
+---@param ... any
+---@return boolean canGroup
+function C_HousingDecor.IsDecorGroupingAvailable(...) end
+--- Returns true if selecting multiple decor at once is currently supported
+---@param ... any
+---@return boolean canMultiselect
+function C_HousingDecor.IsDecorMultiselectAvailable(...) end
 --- Returns true if a placed decor instance is currently selected
 ---@param ... any
 ---@return boolean hasSelectedDecor
@@ -8042,6 +8068,7 @@ function C_HousingDecor.IsPreviewState(...) end
 ---@param ... any
 ---@return boolean isGrouped
 function C_HousingDecor.IsSelectionGrouped(...) end
+--- Attempt to paste a duplicate of the decor that was previously copied to the clipboard
 ---@param ... any
 function C_HousingDecor.PasteCopiedDecor(...) end
 --- Placed Decor List APIs currently restricted due to being potentially very expensive operations, may be reworked & opened up in the future
@@ -8067,6 +8094,10 @@ function C_HousingDecor.SetPlacedDecorEntryHovered(decorGUID, hovered, ...) end
 ---@param selected? boolean
 ---@param ... any
 function C_HousingDecor.SetPlacedDecorEntrySelected(decorGUID, selected, ...) end
+--- Conveys the player's response to the popup dialog shown in reaction to ShowDyedDecorCopyConfirmation
+---@param proceedWithCopy? boolean
+---@param ... any
+function C_HousingDecor.SubmitDyedDecorCopyResponse(proceedWithCopy, ...) end
 --- Groups together the currently selected decor, or ungroups them if they're already grouped
 ---@param ... any
 function C_HousingDecor.ToggleGroupSelectedDecor(...) end
@@ -8530,29 +8561,35 @@ function C_HousingShowcase.GetShowcaseInfo(showcaseEventID, ...) end
 function C_HousingShowcase.LeaveShowcase(...) end
 ---@param ... any
 function C_HousingShowcase.RequestActiveShowcaseEvents(...) end
+---@param currentlyShown? number
+---@param ... any
+function C_HousingShowcase.RequestAdditionalShowcaseEntries(currentlyShown, ...) end
 ---@param ... any
 function C_HousingShowcase.RequestCheckShowcaseRewards(...) end
 ---@param showcaseEventID? number
 ---@param ... any
-function C_HousingShowcase.RequestPlayerShowcaseSubmission(showcaseEventID, ...) end
+function C_HousingShowcase.RequestInitialShowcaseEntries(showcaseEventID, ...) end
 ---@param showcaseEventID? number
 ---@param ... any
-function C_HousingShowcase.RequestShowcaseEntries(showcaseEventID, ...) end
+function C_HousingShowcase.RequestPlayerShowcaseSubmission(showcaseEventID, ...) end
 ---@param ... any
 function C_HousingShowcase.RequestTestShowcaseEntries(...) end
 ---@param ... any
 function C_HousingShowcase.ResetShowcaseData(...) end
+---@param skipUpdate? boolean
 ---@param showcaseEventID? number
 ---@param sortType? number
 ---@param neighborhoodMapIDs? table
 ---@param styleTagIDs? table
 ---@param searchText? string
 ---@param ... any
-function C_HousingShowcase.SetShowcaseFilters(showcaseEventID, sortType, neighborhoodMapIDs, styleTagIDs, searchText, ...) end
+function C_HousingShowcase.SetShowcaseFilters(skipUpdate, showcaseEventID, sortType, neighborhoodMapIDs, styleTagIDs, searchText, ...) end
 ---@param showcaseEventID? number
 ---@param styleTagIDs? table
 ---@param ... any
 function C_HousingShowcase.SubmitToShowcase(showcaseEventID, styleTagIDs, ...) end
+---@param ... any
+function C_HousingShowcase.VisitRandomShowcaseEntry(...) end
 ---@param showcaseEntryID? any
 ---@param ... any
 function C_HousingShowcase.VisitShowcaseEntry(showcaseEntryID, ...) end
@@ -9505,6 +9542,10 @@ function C_KeyBindings.GetTurnStrafeStyle(...) end
 ---@param ... any
 ---@return boolean isActive
 function C_KeyBindings.IsBindingContextActive(context, ...) end
+--- Sets the markup that binding names (|KB<ACTION>|k) show for gamepad components such as PAD1, PADLTRIGGER or PADLSTICKUP. Names that are not listed are left unchanged. An empty markup clears it. An empty binding name, or markup that contains a |K string, is rejected with a script error for that entry; a rejected name keeps its existing markup.
+---@param markupByBindingName? table
+---@param ... any
+function C_KeyBindings.SetBindingNameMarkup(markupByBindingName, ...) end
 ---@param owner? any
 ---@param isPriority? boolean
 ---@param key? string
@@ -10961,6 +11002,10 @@ function C_NamePlateManager.SetNamePlateHitTestInsets(type, left, right, top, bo
 function C_NamePlateManager.SetNamePlateSimplified(unitToken, isSimplified, ...) end
 
 C_NameUtil = {}
+---@param name? string
+---@param ... any
+---@return number maskedNumber
+function C_NameUtil.GetMaskedNameNumber(name, ...) end
 --- Replaces the character surname separator with a link separator in a full name string.
 ---@param fullName? string
 ---@param ... any
@@ -11577,6 +11622,9 @@ function C_PetInfo.GetSpellForPetAction(actionID, ...) end
 ---@return boolean isPassive
 function C_PetInfo.IsPetActionPassive(actionID, ...) end
 ---@param ... any
+---@return boolean isAvailable
+function C_PetInfo.IsPetAggressiveAvailable(...) end
+---@param ... any
 ---@return boolean isPetOrderMoveToPending
 function C_PetInfo.IsPetOrderMoveToPending(...) end
 ---@param petNumber? number
@@ -11946,6 +11994,10 @@ function C_PlayerInfo.IsTravelersLogAvailable(...) end
 ---@param ... any
 ---@return boolean isAvailable
 function C_PlayerInfo.IsTutorialsTabAvailable(...) end
+---@param unitToken? any
+---@param ... any
+---@return boolean isSelfFound
+function C_PlayerInfo.IsUnitSelfFound(unitToken, ...) end
 ---@param ... any
 ---@return boolean display
 function C_PlayerInfo.ShouldDisplaySurname(...) end
@@ -13549,12 +13601,11 @@ function C_ScribeUI.SetCurrClassID(classID, ...) end
 
 C_ScriptErrors = {}
 --- Reports a Lua error through the deferred script error queue. The error is logged and delivered through the SCRIPT_ERROR event in the order it occurred relative to other script errors.
----@param errorType? any
 ---@param errorMessage? string
 ---@param stack? string
 ---@param locals? string
 ---@param ... any
-function C_ScriptErrors.Add(errorType, errorMessage, stack, locals, ...) end
+function C_ScriptErrors.Add(errorMessage, stack, locals, ...) end
 
 C_ScriptedAnimations = {}
 ---@param ... any
@@ -18110,6 +18161,9 @@ function C_VoiceChat.ToggleDeafened(...) end
 function C_VoiceChat.ToggleMemberMuted(playerLocation, ...) end
 ---@param ... any
 function C_VoiceChat.ToggleMuted(...) end
+---@param ... any
+---@return boolean canUse
+function C_VoiceChat.TryUseHeadsetIcon(...) end
 
 C_WarbandScene = {}
 ---@param ... any
@@ -19083,6 +19137,10 @@ function GetGameFamily(...) end
 ---@return number soundKitID
 ---@return number voiceID
 function GetGameMessageInfo(gameErrorIndex, ...) end
+--- Returns the binding name of every gamepad button, such as PAD1 or PADLTRIGGER.
+---@param ... any
+---@return table bindingNames
+function GetGamePadButtonBindingNames(...) end
 ---@param ... any
 ---@return number hour
 ---@return number minute
@@ -20655,6 +20713,11 @@ function UnitHPPerStamina(unit, ...) end
 ---@param ... any
 ---@return boolean result
 function UnitHasEffectivelyTankAura(unit, ...) end
+--- Returns whether the unit has an incoming resurrection.
+---@param unit? any
+---@param ... any
+---@return boolean hasIncomingResurrection
+function UnitHasIncomingResurrection(unit, ...) end
 ---@param unit? any
 ---@param ... any
 ---@return boolean result
@@ -21352,17 +21415,23 @@ function dropsecretaccess(...) end
 ---@param ... any
 ---@return any result
 function dumpobject(value, ...) end
+--- Returns true if a supplied value is a secret value that carries all capabilities in the supplied capability mask.
+---@param value? any
+---@param caps? any
+---@param ... any
+---@return boolean hasAllSecretCaps
+function hasallsecretcaps(value, caps, ...) end
+--- Returns true if a supplied value is a secret value that carries any capability in the supplied capability mask.
+---@param value? any
+---@param caps? any
+---@param ... any
+---@return boolean hasAnySecretCaps
+function hasanysecretcaps(value, caps, ...) end
 --- Returns true if a supplied value is a secret value.
 ---@param values? any
 ---@param ... any
 ---@return boolean isAnyValueSecret
 function hasanysecretvalues(values, ...) end
---- Returns true if a supplied value is a secret value that carries the supplied tag.
----@param value? any
----@param secretTag? any
----@param ... any
----@return boolean hasSecretTag
-function hassecrettag(value, secretTag, ...) end
 --- Returns true if a supplied value is a secret table. This function will return true if the table value itself is secret, or if flags on the table are set such that accesses of the table would produce secrets.
 ---@param table? any
 ---@param ... any
@@ -21399,12 +21468,12 @@ function secretunwrap(values, ...) end
 ---@param ... any
 ---@return any wrapped
 function secretwrap(values, ...) end
---- Converts all supplied values to secret values that carry the supplied tag. Values that cannot carry the tag become regular secret values, and values that are already secret are returned unchanged.
----@param secretTag? any
+--- Converts all supplied values to secret values carrying the type-valid subset of the supplied capability mask. Values that are already secret are returned unchanged.
+---@param caps? any
 ---@param values? any
 ---@param ... any
 ---@return any wrapped
-function secretwrapwithtag(secretTag, values, ...) end
+function secretwrapwithcaps(caps, values, ...) end
 --- Invokes a named method on an object with a secure call barrier that prevents errors or taint from function lookup and execution from propagating to the caller.
 ---@param object? any
 ---@param method? string
@@ -21418,6 +21487,12 @@ function securecallmethod(object, method, arguments, ...) end
 ---@param ... any
 ---@return any copy
 function securecopy(value, options, ...) end
+--- Performs a raw lookup of a field in a Lua table, with a taint barrier. Taint from the field lookup does not propagate to the caller.
+---@param table? table
+---@param key? any
+---@param ... any
+---@return any value
+function secureget(table, key, ...) end
 ---@param table? any
 ---@param option? any
 ---@param ... any

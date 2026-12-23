@@ -1020,6 +1020,36 @@ local function NativeAuraConfigurationBlocked()
         and C_Secrets.ShouldAurasBeSecret())
 end
 
+local hasScalarRestrictions = Enum and (Enum.SecretCapability or Enum.SecretTag)
+
+local function ResolveNativeBarConfig(bar)
+    local entry = bar._spellEntry
+    if not bar._blzCooldownID then
+        if IsNativeAuraEntry(entry) then return NativeAuraConfig(entry) end
+        return
+    end
+    if not hasScalarRestrictions or bar._isTotemInstance then return end
+    local child = bar._blzChild
+    if not Helpers.CanAccessFrame(child) or type(child.totemData) ~= "nil" then return end
+    local info = child.cooldownInfo
+    local catalog = ns.CDMCatalog
+    if not info and catalog and catalog.GetCooldownInfo then
+        info = catalog.GetCooldownInfo(bar._blzCooldownID)
+    end
+    if not info then return end
+    local selfAura = ReadBoolean(info.selfAura)
+    if selfAura == nil or not ReadBoolean(info.hasAura) then return end
+    local aura = CopyTrackedEntry(entry)
+    aura.kind = "aura"
+    aura._selfAura = selfAura
+    local config = NativeAuraConfig(aura)
+    local tooltipID = info.overrideTooltipSpellID
+    if config and type(tooltipID) == "number" and not Helpers.IsSecretValue(tooltipID) and tooltipID > 0 then
+        config.includeSpellIDs[tooltipID] = true
+    end
+    return config
+end
+
 local function ConfigureNativeRuns(state, settings)
     if NativeAuraConfigurationBlocked() then return end
     local vertical = settings.orientation == "vertical"
@@ -1030,8 +1060,8 @@ local function ConfigureNativeRuns(state, settings)
     local count = 0
     for _, bar in ipairs(state.bars) do
         bar._nativeAuraRun = nil
-        if not IsBarHidden(bar) and not bar._blzCooldownID and IsNativeAuraEntry(bar._spellEntry) then
-            local config = NativeAuraConfig(bar._spellEntry)
+        if not IsBarHidden(bar) then
+            local config = ResolveNativeBarConfig(bar)
             if config then
                 count = count + 1
                 local run = state.runs[count]
@@ -1672,6 +1702,7 @@ local function ReadPairedBarActive(blz)
     end
     if blz.IsShown then
         local ok, shown = pcall(blz.IsShown, blz)
+        if ok and issecretvalue and issecretvalue(shown) then return true end
         return ok and shown and true or false
     end
     return false
@@ -1682,17 +1713,19 @@ local barFillInterpolation = Enum and Enum.StatusBarInterpolation
 
 local function MirrorPairedBarVisuals(bar, blz)
     local nativeBar = blz.Bar
-    if not nativeBar or not nativeBar.GetValue then return end
+    if not Helpers.CanAccessFrame(nativeBar) or not nativeBar.GetValue then return end
     local sb = bar.StatusBar
     if sb then
-        sb.SetMinMaxValues(sb, nativeBar:GetMinMaxValues())
+        local minValue, maxValue = nativeBar:GetMinMaxValues()
+        local value = nativeBar:GetValue()
         local smooth = bar._mirrorWasShown and barFillInterpolation
-        if smooth then
-            sb.SetValue(sb, nativeBar:GetValue(), smooth)
+        if Helpers.TrySetScalar(sb, sb.SetMinMaxValues, minValue, maxValue)
+            and Helpers.TrySetScalar(sb, sb.SetValue, value, smooth or STATUS_BAR_INTERPOLATION_IMMEDIATE) then
+            bar._mirrorWasShown = true
         else
-            sb.SetValue(sb, nativeBar:GetValue())
+            bar._mirrorWasShown = nil
+            if bar._active then SetStatusBarFull(sb) else ClearStatusBar(sb) end
         end
-        bar._mirrorWasShown = true
     end
     if bar.DurationText then
         if bar._hideDurationText then
@@ -1738,7 +1771,7 @@ pairedMirrorFrame:SetScript("OnUpdate", function(self, elapsed)
                     UpdatePairedBarState(bar, blz)
                     activeChanged = true
                 end
-                MirrorPairedBarVisuals(bar, blz)
+                if not bar._nativeAuraRun then MirrorPairedBarVisuals(bar, blz) end
             end
         end
     end
@@ -2053,7 +2086,7 @@ function CDMBars:LayoutBars(container, settings)
             or fingerprint.barOpacity ~= (settings.barOpacity or 1)
             or fingerprint.useClassColor ~= (settings.useClassColor and 1 or 0)
             or fingerprint.borderSource ~= settings.borderColorSource
-        local displayActive = editModeActive or bar._active
+        local displayActive = editModeActive or (not bar._nativeAuraRun and bar._active)
         fingerprint.barHeight = settings.barHeight or 0
         fingerprint.barWidth = barWidth or 0
         fingerprint.borderSize = settings.borderSize or 0
@@ -2098,11 +2131,11 @@ function CDMBars:LayoutBars(container, settings)
             end
 
             if effectiveDisplayMode == "active" then
-                if not bar._active then
+                if not displayActive then
                     shouldShow = false
                 end
             else
-                if not bar._active then
+                if not displayActive then
                     if inactiveMode == "hide" and not reserveSlotWhenInactive then
                         shouldShow = false
                     end
@@ -2114,7 +2147,14 @@ function CDMBars:LayoutBars(container, settings)
         if shouldShow or bar._nativeAuraRun or bar._nativeAuraOverlay then
             boundsCount = boundsCount + 1
         end
-        if bar._nativeAuraRun then bar._nativeAuraRun.reserved = shouldShow end
+        if bar._nativeAuraRun then
+            bar._nativeAuraRun.reserved = shouldShow
+            bar._nativeAuraRun.container:SetFrameLevel(frameLevel + 5)
+            if shouldShow and not editModeActive then
+                ClearStatusBar(bar.StatusBar)
+                bar.DurationText:SetText("")
+            end
+        end
         bar._nativeAuraOverlayUseBase = shouldShow
         if bar._nativeAuraOverlay then
             bar._nativeAuraOverlay.container:SetAlpha(editModeActive and 0 or 1)
@@ -2224,6 +2264,15 @@ function CDMBars:Refresh(container, settings, overrideWidth, containerKey, runti
     self:LayoutBars(container, settings)
 end
 
+function CDMBars:RefreshAuraUnit(unit)
+    for bar in EnumerateBars() do
+        local run = bar._nativeAuraRun
+        if run and run.container:GetUnit() == unit then
+            run.container:UpdateAllAuras()
+        end
+    end
+end
+
 function CDMBars:UpdateOwnedBars()
     local anyChanged = false
     local anyActive = false
@@ -2252,7 +2301,7 @@ barTimerGroup:SetScript("OnLoop", function()
     local Helpers = ns.Helpers
     local anyActive = false
     for bar in EnumerateBars() do
-        if bar._isOwnedBar and bar._active and bar:IsShown() then
+        if bar._isOwnedBar and not bar._nativeAuraRun and bar._active and bar:IsShown() then
             local blz, accessDenied = GetPairedBlzChild(bar)
             if blz or accessDenied then
                 anyActive = true

@@ -332,13 +332,14 @@ function EnsureOwnedFlyoutButton(index)
         ClearOwnedFlyoutButtonCooldown(self)
     end
     btn:SetScript("OnEnter", function(self)
+        if not Helpers.CanAccessFrame(GameTooltip) then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         if self._quiFlyoutSpellID then
             GameTooltip:SetSpellByID(self._quiFlyoutSpellID)
         end
-        GameTooltip:Show()
+        if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Show() end
     end)
-    btn:SetScript("OnLeave", GameTooltip_Hide)
+    btn:SetScript("OnLeave", HideOwnedButtonTooltip)
     ApplySpellFlyoutButtonStateTextures(btn)
     if btn.Name then btn.Name:SetText("") end
     if btn.Count then btn.Count:SetText("") end

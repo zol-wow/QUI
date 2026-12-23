@@ -876,7 +876,7 @@ ApplyHalfSkinnedChrome = function()
     end
     for _, name in ipairs(halfSkinDecor) do
         local tex = _G[name]
-        if tex then tex:Hide() end
+        if tex then tex:SetAlpha(0) end
     end
     if PaperDollSidebarTabs then
         if PaperDollSidebarTabs.DecorLeft then PaperDollSidebarTabs.DecorLeft:Hide() end

@@ -169,16 +169,9 @@ local function GetPowerPct(unit, powerType, usePredicted)
     end
     local cur = UnitPower(unit, powerType)
     local max = UnitPowerMax(unit, powerType)
-    local calcOk, result = pcall(function()
-        if cur and max and max > 0 then
-            return (cur / max) * 100
-        end
-        return nil
-    end)
-    if calcOk and result then
-        return result
+    if not IsSecretValue(cur) and not IsSecretValue(max) and cur and max and max > 0 then
+        return (cur / max) * 100
     end
-    return nil
 end
 
 local function GetGeneralSettings()
@@ -375,6 +368,7 @@ local function Scale(x, frame)
 end
 
 local function ShowUnitTooltip(frame)
+    if not Helpers.CanAccessFrame(GameTooltip) then return end
     local ufdb = GetDB()
     local general = ufdb and ufdb.general
 
@@ -398,7 +392,7 @@ local function ShowUnitTooltip(frame)
 end
 
 local function HideUnitTooltip()
-    GameTooltip:Hide()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Hide() end
 end
 
 local GetFontPath = Helpers.GetGeneralFont
@@ -423,18 +417,13 @@ local function GetAbsorbTexturePath(textureName)
 end
 
 local _predictionVisCurve
-local function GetPredictionVisibilityCurve()
-    if _predictionVisCurve then return _predictionVisCurve end
-    if not C_CurveUtil or not C_CurveUtil.CreateCurve
-       or not Enum or not Enum.LuaCurveType then
-        return nil
+local function GetPredictionAlpha(calc)
+    _predictionVisCurve = _predictionVisCurve or Helpers.CreateAlphaStepCurve(nil, 0, 1)
+    if not _predictionVisCurve then return 1 end
+    if Enum.SecretCapability then
+        return _predictionVisCurve:Evaluate(calc:GetCurrentHealthPercent()).a
     end
-    local curve = C_CurveUtil.CreateCurve()
-    curve:SetType(Enum.LuaCurveType.Step)
-    curve:AddPoint(0.0, 1)
-    curve:AddPoint(1.0, 0)
-    _predictionVisCurve = curve
-    return curve
+    return calc:EvaluateCurrentHealthPercent(_predictionVisCurve)
 end
 
 local GetUnitClassColor = Helpers.GetUnitClassColor
@@ -481,104 +470,36 @@ local TruncateName = Helpers.TruncateUTF8
 
 QUI_UF.TruncateName = TruncateName
 
-local function FormatHealthText(hp, hpPct, style, divider, maxHp, hidePercentSymbol)
-    style = style or "both"
-    divider = divider or " | "
-    local pctSuffix = hidePercentSymbol and "" or "%"
-
-    local hpSecret = IsSecretValue(hp)
-    local pctSecret = IsSecretValue(hpPct)
-    local maxSecret = IsSecretValue(maxHp)
-
-    local success, hpStr = pcall(function()
-        local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
-        return abbr and abbr(hp) or tostring(hp)
-    end)
-    if not success then hpStr = "" end
-
+local function SetUnitText(text, value, percent, style, divider, hidePercentSymbol)
+    local pctFmt = hidePercentSymbol and "%.0f" or "%.0f%%"
     if style == "percent" then
-        if pctSecret or hpPct then
-            local success, result = pcall(function() return string_format("%d%s", hpPct, pctSuffix) end)
-            return success and result or ""
-        end
-        return ""
-    elseif style == "absolute" then
-        return hpStr or ""
-    elseif style == "both" then
-        if pctSecret or hpPct then
-            local success, result = pcall(function() return string_format("%s%s%d%s", hpStr or "", divider, hpPct, pctSuffix) end)
-            return success and result or hpStr or ""
-        end
-        return hpStr or ""
-    elseif style == "both_reverse" then
-        if pctSecret or hpPct then
-            local success, result = pcall(function() return string_format("%d%s%s%s", hpPct, pctSuffix, divider, hpStr or "") end)
-            return success and result or hpStr or ""
-        end
-        return hpStr or ""
+        return text:SetFormattedText(pctFmt, percent)
     elseif style == "missing_percent" then
-        if pctSecret or hpPct then
-            local success, missing = pcall(function() return 100 - hpPct end)
-            if not success then return "" end
-            if missing > 0 then
-                return string_format("-%d%s", missing, pctSuffix)
-            end
-            return "0" .. pctSuffix
+        if not IsSecretValue(percent) and percent == 0 then
+            return text:SetText(hidePercentSymbol and "0" or "0%")
         end
-        return ""
-    elseif style == "missing_value" then
-        if (hpSecret or hp) and (maxSecret or maxHp) then
-            local success, missing = pcall(function() return maxHp - hp end)
-            if not success then return "" end
-            if missing > 0 then
-                local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
-                local missingStr = abbr and abbr(missing) or tostring(missing)
-                return "-" .. missingStr
-            end
-            return "0"
-        end
-        return ""
+        return text:SetFormattedText("-" .. pctFmt, percent)
+    elseif style == "missing_value" and not IsSecretValue(value) and value == 0 then
+        return text:SetText("0")
     end
 
-    return hpStr or ""
+    local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
+    if abbr then value = abbr(value) end
+    if style == "missing_value" then
+        text:SetFormattedText("-%s", value)
+    elseif style == "both" and type(percent) ~= "nil" then
+        text:SetFormattedText("%s%s" .. pctFmt, value, divider, percent)
+    elseif style == "both_reverse" and type(percent) ~= "nil" then
+        text:SetFormattedText(pctFmt .. "%s%s", percent, divider, value)
+    else
+        text:SetText(value)
+    end
 end
 
-local function FormatPowerText(power, powerPct, style, divider, hidePercentSymbol)
-    style = style or "percent"
-    divider = divider or " | "
-    local pctSuffix = hidePercentSymbol and "" or "%"
-
-    local powerStr = ""
-    pcall(function()
-        local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
-        powerStr = abbr and abbr(power) or tostring(power)
-    end)
-
-    local result = ""
-
-    if style == "percent" then
-        local fmtOk = pcall(function()
-            if powerPct then
-                result = string_format("%d%s", powerPct, pctSuffix)
-            end
-        end)
-        if not fmtOk then result = "" end
-    elseif style == "current" then
-        result = powerStr or ""
-    elseif style == "both" then
-        local fmtOk = pcall(function()
-            if powerPct then
-                result = string_format("%s%s%d%s", powerStr or "", divider, powerPct, pctSuffix)
-            else
-                result = powerStr or ""
-            end
-        end)
-        if not fmtOk then result = "" end
-    else
-        result = powerStr or ""
-    end
-
-    return result
+local function SetPreviewHealthText(text, hp, pct, style, divider, maxHp, hidePercentSymbol)
+    if style == "missing_percent" then pct = 100 - pct end
+    if style == "missing_value" then hp = maxHp - hp end
+    SetUnitText(text, hp, pct, style, divider, hidePercentSymbol)
 end
 
 local function GetHealthBarColor(unit, settings)
@@ -681,44 +602,19 @@ local function UpdateHealth(frame)
             local divider = settings and settings.healthDivider or " | "
             local hidePercentSymbol = settings and settings.hideHealthPercentSymbol == true
 
-            if IsSecretValue(hp) or hp then
-                local hpPct = GetHealthPct(unit, true)
-                local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
-                local pctFmt = hidePercentSymbol and "%.0f" or "%.0f%%"
-                local ok
-                if displayStyle == "percent" then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, hpPct)
-                elseif displayStyle == "absolute" then
-                    if abbr then
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetText", abbr(hp))
-                    else
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "%s", hp)
-                    end
-                elseif displayStyle == "both" then
-                    local bothFmt = hidePercentSymbol and ("%s" .. divider .. "%.0f") or ("%s" .. divider .. "%.0f%%")
-                    if abbr then
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), hpPct)
-                    else
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, hpPct)
-                    end
-                elseif displayStyle == "both_reverse" then
-                    local revFmt = hidePercentSymbol and ("%.0f" .. divider .. "%s") or ("%.0f%%" .. divider .. "%s")
-                    if abbr then
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", revFmt, hpPct, abbr(hp))
-                    else
-                        ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", revFmt, hpPct, hp)
-                    end
-                else
-                    local healthStr = FormatHealthText(hp, hpPct, displayStyle, divider, maxHP, hidePercentSymbol)
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetText", healthStr)
-                end
-                if not ok then
-                    frame.healthText:SetText("")
-                end
-                frame.healthText:Show()
-            else
+            local value, percent = hp, nil
+            if displayStyle == "missing_percent" then
+                percent = UnitHealthPercent(unit, true, CurveConstants.ReverseTo100)
+            elseif displayStyle == "missing_value" then
+                value = UnitHealthMissing(unit, true)
+            elseif displayStyle ~= "absolute" then
+                percent = GetHealthPct(unit, true)
+            end
+            if not ns.SafeCall("sink-forward", SetUnitText, frame.healthText, value, percent,
+                    displayStyle, divider, hidePercentSymbol) then
                 frame.healthText:SetText("")
             end
+            frame.healthText:Show()
         end
     end
 
@@ -734,8 +630,8 @@ local function UpdateHealth(frame)
 end
 
 local function ApplyAbsorbVisAlphas(frame, clampedBool, visAlpha)
-    frame.attachedVisHelper:SetAlphaFromBoolean(clampedBool, 0, visAlpha)
-    frame.overflowVisHelper:SetAlphaFromBoolean(clampedBool, visAlpha, 0)
+    frame.absorbBar:SetAlphaFromBoolean(clampedBool, 0, visAlpha)
+    frame.absorbOverflowBar:SetAlphaFromBoolean(clampedBool, visAlpha, 0)
 end
 
 local function UpdateAbsorbs(frame)
@@ -786,21 +682,9 @@ local function UpdateAbsorbs(frame)
             Helpers.ApplyBarStyle(frame.absorbOverflowBar, absorbTexturePath)
         end
 
-        if not frame.attachedVisHelper then
-            frame.attachedVisHelper = frame.absorbBar:CreateTexture(nil, "BACKGROUND")
-            frame.attachedVisHelper:SetSize(1, 1)
-            frame.attachedVisHelper:SetColorTexture(0, 0, 0, 0)
-        end
-        if not frame.overflowVisHelper then
-            frame.overflowVisHelper = frame.absorbOverflowBar:CreateTexture(nil, "BACKGROUND")
-            frame.overflowVisHelper:SetSize(1, 1)
-            frame.overflowVisHelper:SetColorTexture(0, 0, 0, 0)
-        end
-
         local clampedAbsorbs = absorbAmount
-
-        frame.attachedVisHelper:SetAlpha(1)
-        frame.overflowVisHelper:SetAlpha(0)
+        frame.absorbBar:SetAlpha(1)
+        frame.absorbOverflowBar:SetAlpha(0)
 
         if CreateUnitHealPredictionCalculator and unit then
             if not frame.absorbCalculator then
@@ -826,14 +710,11 @@ local function UpdateAbsorbs(frame)
                     ns.SafeCallMethod("sink-forward", calc, "SetMaximumHealthMode", maximumHealthMode.WithAbsorbs)
                 end
 
-                local visCurve = GetPredictionVisibilityCurve()
-                local visAlpha = 1
-                if visCurve then
-                    local visOK, visResult = ns.SafeCallMethod("sink-forward", calc, "EvaluateCurrentHealthPercent", visCurve)
-                    if visOK then visAlpha = visResult end
+                local ok, alpha = ns.SafeCall("sink-forward", GetPredictionAlpha, calc)
+                if not ok or not ns.SafeCall("sink-forward", ApplyAbsorbVisAlphas, frame, clampedBool, alpha) then
+                    frame.absorbBar:SetAlpha(0)
+                    frame.absorbOverflowBar:SetAlpha(1)
                 end
-
-                ns.SafeCall("sink-forward", ApplyAbsorbVisAlphas, frame, clampedBool, visAlpha)
             end
         end
 
@@ -854,10 +735,12 @@ local function UpdateAbsorbs(frame)
         frame.absorbBar:SetWidth(healthBarWidth)
         frame.absorbBar:SetReverseFill(healthReversed)
         frame.absorbBar:SetMinMaxValues(0, maxHealth)
-        frame.absorbBar:SetValue(clampedAbsorbs)
+        if not ns.SafeCallMethod("sink-forward", frame.absorbBar, "SetValue", clampedAbsorbs) then
+            frame.absorbBar:SetAlpha(0)
+            frame.absorbOverflowBar:SetAlpha(1)
+        end
         Helpers.ApplyBarStyle(frame.absorbBar, absorbTexturePath)
         frame.absorbBar:SetStatusBarColor(c[1], c[2], c[3], a)
-        frame.absorbBar:SetAlpha(frame.attachedVisHelper:GetAlpha())
         frame.absorbBar:Show()
 
         frame.absorbOverflowBar:ClearAllPoints()
@@ -867,7 +750,6 @@ local function UpdateAbsorbs(frame)
         frame.absorbOverflowBar:SetMinMaxValues(0, maxHealth)
         frame.absorbOverflowBar:SetValue(absorbAmount)
         frame.absorbOverflowBar:SetStatusBarColor(c[1], c[2], c[3], a)
-        frame.absorbOverflowBar:SetAlpha(frame.overflowVisHelper:GetAlpha())
         frame.absorbOverflowBar:Show()
     end
 
@@ -904,7 +786,7 @@ local function UpdateHealPrediction(frame)
     end
 
     local maxHealth = UnitHealthMax(unit)
-    local incomingHeals
+    local prediction
 
     if CreateUnitHealPredictionCalculator then
         if not frame.healPredictionCalculator then
@@ -921,25 +803,8 @@ local function UpdateHealPrediction(frame)
         end
 
         local calc = frame.healPredictionCalculator
-        if calc and UnitGetDetailedHealPrediction then
-            pcall(UnitGetDetailedHealPrediction, unit, nil, calc)
-            local results = { pcall(function() return calc:GetIncomingHeals() end) }
-            if results[1] then
-                incomingHeals = results[2]
-            end
-        end
-    end
-
-    if not IsSecretValue(incomingHeals) then
-        if not incomingHeals then
-            incomingHeals = UnitGetIncomingHeals(unit)
-        end
-    end
-
-    if not IsSecretValue(incomingHeals) then
-        if not incomingHeals then
-            frame.healPredictionBar:Hide()
-            return
+        if calc and UnitGetDetailedHealPrediction and ns.SafeCall("sink-forward", UnitGetDetailedHealPrediction, unit, nil, calc) then
+            prediction = calc
         end
     end
 
@@ -959,24 +824,33 @@ local function UpdateHealPrediction(frame)
     frame.healPredictionBar:SetWidth(healthBarWidth)
     frame.healPredictionBar:SetReverseFill(healthReversed)
     frame.healPredictionBar:SetMinMaxValues(0, maxHealth)
-    frame.healPredictionBar:SetValue(incomingHeals) -- @secret-safe: both incoming-heal APIs return Quantity
+    local applied = false
+    if prediction then
+        local ok, amount = ns.SafeCallMethod("sink-forward", prediction, "GetIncomingHeals")
+        if ok and type(amount) ~= "nil" then
+            applied = ns.SafeCallMethod("sink-forward", frame.healPredictionBar, "SetValue", amount)
+        end
+    end
+    if not applied then
+        local incoming = UnitGetIncomingHeals(unit)
+        if type(incoming) == "nil" then
+            frame.healPredictionBar:Hide()
+            return
+        end
+        frame.healPredictionBar:SetValue(incoming)
+    end
     Helpers.ApplyBarStyle(frame.healPredictionBar, GetTexturePath(settings.texture))
 
     local c = predictionSettings.color or { 0.2, 1, 0.2 }
     local a = predictionSettings.opacity or 0.5
     frame.healPredictionBar:SetStatusBarColor(c[1] or 0.2, c[2] or 1, c[3] or 0.2, a)
 
-    local visCurve = GetPredictionVisibilityCurve()
-    if visCurve and frame.healPredictionCalculator
-       and frame.healPredictionCalculator.EvaluateCurrentHealthPercent then
-        local visOK, visAlpha = pcall(function()
-            return frame.healPredictionCalculator:EvaluateCurrentHealthPercent(visCurve)
-        end)
-        if visOK then
-            frame.healPredictionBar:SetAlpha(visAlpha)
-        end
+    local alpha = 1
+    if prediction then
+        local ok, result = ns.SafeCall("sink-forward", GetPredictionAlpha, prediction)
+        if ok then alpha = result end
     end
-
+    frame.healPredictionBar:SetAlpha(alpha)
     frame.healPredictionBar:Show()
 end
 
@@ -1033,37 +907,28 @@ local function UpdatePowerText(frame)
     local style = settings.powerTextFormat or "percent"
     local divider = settings.healthDivider or " | "
     local hidePercentSymbol = settings.hidePowerPercentSymbol == true
-    local powerStr = FormatPowerText(power, powerPct, style, divider, hidePercentSymbol)
-
-    if powerStr then
-        local setOk = pcall(function()
-            frame.powerText:SetText(powerStr)
-        end)
-
-        if setOk then
-            local general = GetGeneralSettings()
-            if general and general.masterColorPowerText then
-                local r, g, b = GetUnitClassColor(unit)
-                frame.powerText:SetTextColor(r, g, b, 1)
-            elseif settings.powerTextUsePowerColor then
-                local r, g, b = GetUnitPowerColor(unit)
-                frame.powerText:SetTextColor(r, g, b, 1)
-            elseif settings.powerTextUseClassColor then
-                local r, g, b = GetUnitClassColor(unit)
-                frame.powerText:SetTextColor(r, g, b, 1)
-            elseif settings.powerTextColor then
-                local c = settings.powerTextColor
-                frame.powerText:SetTextColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
-            else
-                frame.powerText:SetTextColor(1, 1, 1, 1)
-            end
-            frame.powerText:Show()
-        else
-            frame.powerText:Hide()
-        end
-    else
+    if not ns.SafeCall("sink-forward", SetUnitText, frame.powerText, power, powerPct, style, divider, hidePercentSymbol) then
         frame.powerText:Hide()
+        return
     end
+
+    local general = GetGeneralSettings()
+    if general and general.masterColorPowerText then
+        local r, g, b = GetUnitClassColor(unit)
+        frame.powerText:SetTextColor(r, g, b, 1)
+    elseif settings.powerTextUsePowerColor then
+        local r, g, b = GetUnitPowerColor(unit)
+        frame.powerText:SetTextColor(r, g, b, 1)
+    elseif settings.powerTextUseClassColor then
+        local r, g, b = GetUnitClassColor(unit)
+        frame.powerText:SetTextColor(r, g, b, 1)
+    elseif settings.powerTextColor then
+        local c = settings.powerTextColor
+        frame.powerText:SetTextColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
+    else
+        frame.powerText:SetTextColor(1, 1, 1, 1)
+    end
+    frame.powerText:Show()
 end
 
 local function UpdateIndicators(frame)
@@ -1956,12 +1821,15 @@ local function ApplyBossRangeAlpha(frame, inRange, outAlpha)
     if not frame then return end
 
     if C_CurveUtil and C_CurveUtil.EvaluateColorValueFromBoolean then
-        frame:SetAlpha(C_CurveUtil.EvaluateColorValueFromBoolean(inRange, 1, outAlpha))
-    elseif frame.SetAlphaFromBoolean then
-        frame:SetAlphaFromBoolean(inRange, 1, outAlpha)
-    else
-        frame:SetAlpha(1)
+        local ok, alpha = pcall(C_CurveUtil.EvaluateColorValueFromBoolean, inRange, 1, outAlpha)
+        if ok then
+            frame:SetAlpha(alpha)
+            return
+        end
+    elseif frame.SetAlphaFromBoolean and pcall(frame.SetAlphaFromBoolean, frame, inRange, 1, outAlpha) then
+        return
     end
+    frame:SetAlpha(1)
 end
 
 local function ResetBossRangeAlpha()
@@ -2512,14 +2380,14 @@ function QUI_UF:ShowPreview(unitKey)
                     local previewHPPct = 75 - (i * 5)
                     local previewMaxHP = 100000
                     local previewHP = math_floor(previewMaxHP * (previewHPPct / 100))
-                    frame.healthText:SetText(FormatHealthText(
+                    SetPreviewHealthText(frame.healthText,
                         previewHP,
                         previewHPPct,
                         settings and settings.healthDisplayStyle or "both",
                         settings and settings.healthDivider or " | ",
                         previewMaxHP,
                         settings and settings.hideHealthPercentSymbol == true
-                    ))
+                    )
                 end
                 if frame.powerBar and settings and settings.showPowerBar then
                     frame.powerBar:SetMinMaxValues(0, 100)
@@ -2529,13 +2397,13 @@ function QUI_UF:ShowPreview(unitKey)
 
                 if frame.powerText then
                     if settings and settings.showPowerText then
-                        frame.powerText:SetText(FormatPowerText(
+                        SetUnitText(frame.powerText,
                             60,
                             60,
                             settings.powerTextFormat or "percent",
                             settings.healthDivider or " | ",
                             settings.hidePowerPercentSymbol == true
-                        ))
+                        )
                         if settings.powerTextUsePowerColor then
                             frame.powerText:SetTextColor(0, 0.6, 1, 1)
                         elseif settings.powerTextUseClassColor then
@@ -2652,14 +2520,14 @@ function QUI_UF:ShowPreview(unitKey)
         local previewHPPct = 75
         local previewMaxHP = 100000
         local previewHP = math_floor(previewMaxHP * (previewHPPct / 100))
-        frame.healthText:SetText(FormatHealthText(
+        SetPreviewHealthText(frame.healthText,
             previewHP,
             previewHPPct,
             settings and settings.healthDisplayStyle or "both",
             settings and settings.healthDivider or " | ",
             previewMaxHP,
             settings and settings.hideHealthPercentSymbol == true
-        ))
+        )
     end
 
     if frame.powerBar then
@@ -2670,13 +2538,13 @@ function QUI_UF:ShowPreview(unitKey)
 
     if frame.powerText then
         if settings and settings.showPowerText then
-            frame.powerText:SetText(FormatPowerText(
+            SetUnitText(frame.powerText,
                 60,
                 60,
                 settings.powerTextFormat or "percent",
                 settings.healthDivider or " | ",
                 settings.hidePowerPercentSymbol == true
-            ))
+            )
             if settings.powerTextUsePowerColor then
                 frame.powerText:SetTextColor(0, 0.6, 1, 1)
             elseif settings.powerTextUseClassColor then
@@ -3008,14 +2876,14 @@ function QUI_UF:RefreshFrame(unitKey)
                         local previewHPPct = 75 - (i * 5)
                         local previewMaxHP = 100000
                         local previewHP = math_floor(previewMaxHP * (previewHPPct / 100))
-                        frame.healthText:SetText(FormatHealthText(
+                        SetPreviewHealthText(frame.healthText,
                             previewHP,
                             previewHPPct,
                             settings.healthDisplayStyle or "both",
                             settings.healthDivider or " | ",
                             previewMaxHP,
                             settings.hideHealthPercentSymbol == true
-                        ))
+                        )
                     else
                         UpdateHealth(frame)
                     end
@@ -3040,13 +2908,13 @@ function QUI_UF:RefreshFrame(unitKey)
                     frame.powerText:SetJustifyH(powerAnchorInfo.justify)
                     frame.powerText:Show()
                     if self.previewMode[bossKey] then
-                        frame.powerText:SetText(FormatPowerText(
+                        SetUnitText(frame.powerText,
                             60,
                             60,
                             settings.powerTextFormat or "percent",
                             settings.healthDivider or " | ",
                             settings.hidePowerPercentSymbol == true
-                        ))
+                        )
                     else
                         UpdatePowerText(frame)
                     end

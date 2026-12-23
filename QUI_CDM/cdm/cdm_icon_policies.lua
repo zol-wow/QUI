@@ -99,6 +99,14 @@ end
 
 local issecretvalue = issecretvalue or function() return false end
 
+local function TruncateCount(value)
+    if C_StringUtil and C_StringUtil.TruncateWhenZero then
+        local ok, text = ns.SafeCall("sink-forward", C_StringUtil.TruncateWhenZero, value)
+        if ok then return text end
+    end
+    return value
+end
+
 local function DefaultTextHasDisplay(text)
     if issecretvalue(text) then
         return true -- @secret-policy: route-to-text-sink
@@ -188,20 +196,13 @@ function CDMIconStackPolicy.Create(callbacks)
         if controller:ValueIsMissing(spellCount) then return nil end
 
         if issecretvalue(spellCount) then
-            local displayText = spellCount
-            if C_StringUtil and C_StringUtil.TruncateWhenZero then
-                displayText = C_StringUtil.TruncateWhenZero(spellCount)
-            end
-            return displayText, "spell-cast-count"
+            return TruncateCount(spellCount), "spell-cast-count"
         end
 
         if type(spellCount) ~= "number" then return nil end
         if spellCount <= 0 then return nil end
 
-        local displayText = spellCount
-        if C_StringUtil and C_StringUtil.TruncateWhenZero then
-            displayText = C_StringUtil.TruncateWhenZero(spellCount)
-        end
+        local displayText = TruncateCount(spellCount)
         if not controller:TextHasDisplay(displayText) then -- @secret-safe: TextHasDisplay probes issecretvalue before any truth-test (round-13 hand-audit)
             return nil
         end
@@ -363,9 +364,7 @@ function CDMIconStackPolicy.Create(callbacks)
         end
 
         local displayText = stackValue
-        if type(stackValue) == "number" and C_StringUtil and C_StringUtil.TruncateWhenZero then
-            displayText = C_StringUtil.TruncateWhenZero(stackValue)
-        end
+        if type(stackValue) == "number" then displayText = TruncateCount(stackValue) end
 
         if CountTextHasDisplay(displayText) then
             local sink = Sink()

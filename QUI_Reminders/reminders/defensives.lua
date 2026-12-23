@@ -28,9 +28,8 @@ local function IsSecret(value)
     return probe ~= nil and probe(value) == true
 end
 
--- @secret-policy: reject-secret-value
 local function Readable(value)
-    if IsSecret(value) then return nil end
+    if IsSecret(value) then return nil end -- @secret-policy: reject-secret-value
     return value
 end
 
@@ -379,7 +378,7 @@ function D.IsCovered(list)
         if spellID then
             local ok, aura = ns.SafeCall("secret-probe", api.GetPlayerAuraBySpellID, spellID)
             if ok then
-                if IsSecret(aura) then return nil end
+                if IsSecret(aura) then return nil end -- @secret-policy: defer-unknown-coverage
                 sawReadable = true
                 if type(aura) == "table" then return true end
             end

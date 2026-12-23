@@ -120,8 +120,13 @@ end
 
 function P.Draw(frame, config, output, duration, recipient)
     local nativeEarly = not output.show and not output.ready and config.showBeforeReady and duration
-        and duration.EvaluateRemainingDuration and C_CurveUtil
-    if not output.show and not nativeEarly then
+        and Enum and ((Enum.SecretCapability and duration.GetRemainingDuration)
+            or (not Enum.SecretCapability and duration.EvaluateRemainingDuration))
+    if nativeEarly and (not frame.earlyCurve or frame.earlyThreshold ~= config.beforeReadyTime) then
+        frame.earlyCurve = ns.Helpers.CreateAlphaStepCurve(0, 0.001, config.beforeReadyTime + 0.001)
+        frame.earlyThreshold = config.beforeReadyTime
+    end
+    if not output.show and not (nativeEarly and frame.earlyCurve) then
         if frame.effectKey then P.StopEffects(frame) end
         frame:Hide()
         return
@@ -137,16 +142,11 @@ function P.Draw(frame, config, output, duration, recipient)
     end
     frame:Show()
     if nativeEarly then
-        if frame.earlyThreshold ~= config.beforeReadyTime then
-            local curve = C_CurveUtil.CreateCurve()
-            curve:SetType(Enum.LuaCurveType.Step)
-            curve:AddPoint(0, 0)
-            curve:AddPoint(0.001, 1)
-            curve:AddPoint(config.beforeReadyTime + 0.001, 0)
-            frame.earlyCurve, frame.earlyThreshold = curve, config.beforeReadyTime
+        if Enum.SecretCapability then
+            frame:SetAlpha(frame.earlyCurve:Evaluate(duration:GetRemainingDuration()).a)
+        else
+            frame:SetAlpha(duration:EvaluateRemainingDuration(frame.earlyCurve))
         end
-        -- @secret-safe: curve output goes directly to an alpha sink, never Lua control flow.
-        frame:SetAlpha(duration:EvaluateRemainingDuration(frame.earlyCurve))
     else
         frame:SetAlpha(1)
     end

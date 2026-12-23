@@ -192,7 +192,7 @@ local function IsNonRosterEventInteresting(unit)
     if unit == "target" then return true end
     if InCombatLockdown() then return false end
     local tt = _G.GameTooltip
-    if not (tt and tt:IsShown()) then return false end
+    if not (tt and ns.Helpers.CanAccessFrame(tt) and tt:IsShown()) then return false end
     local _, ttUnit = tt:GetUnit()
     if ttUnit == nil then return false end
     if issecretvalue and issecretvalue(ttUnit) then return false end -- @secret-policy: reject-secret-value (unknown tooltip unit = not interesting)

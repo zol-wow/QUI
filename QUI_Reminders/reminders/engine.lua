@@ -46,7 +46,7 @@ local function IsSecret(value)
 end
 
 local function Readable(value)
-    if IsSecret(value) then return nil end
+    if IsSecret(value) then return nil end -- @secret-policy: reject-secret-value
     return value
 end
 

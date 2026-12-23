@@ -385,7 +385,7 @@ local function UpdateTotems()
                             local dok, durObj = ns.SafeCall("best-effort-style", GetTotemDuration, b.slot)
                             if dok and durObj and durObj.GetRemainingDuration then
                                 local rok, rem = pcall(durObj.GetRemainingDuration, durObj)
-                                if rok and rem then
+                                if rok and type(rem) ~= "nil" then
                                     local isSecret = Helpers.IsSecretValue(rem)
                                     if not isSecret and rem > 0 then
                                         b.duration:SetText(FormatDuration(rem))

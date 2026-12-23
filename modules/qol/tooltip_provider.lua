@@ -512,8 +512,7 @@ function TooltipProvider:GetCursorAnchorConfig(settings)
 end
 
 function TooltipProvider:PositionTooltipAtCursor(tooltip, settings)
-    if not tooltip then return end
-    if tooltip.IsForbidden and tooltip:IsForbidden() then return end
+    if not Helpers.CanAccessFrame(tooltip) then return end
 
     local cursorX, cursorY = GetCursorPosition()
     if not cursorX or not cursorY then return end

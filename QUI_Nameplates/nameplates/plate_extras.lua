@@ -3,6 +3,7 @@ local ADDON_NAME, ns = ...
 local NP = ns.QUI_Nameplates
 if not NP then return end
 
+local Helpers = ns.Helpers
 local UIKit = ns.UIKit
 local QUICore = ns.Addon
 
@@ -23,7 +24,7 @@ local NPExtras = {}
 NP.Extras = NPExtras
 
 local RAID_MARKER_TEXTURE = "Interface\\TargetingFrame\\UI-RaidTargetingIcons"
-local ASSET_ROOT = (ns.Helpers and ns.Helpers.AssetPath) or "Interface\\AddOns\\QUI\\assets\\"
+local ASSET_ROOT = (Helpers and Helpers.AssetPath) or "Interface\\AddOns\\QUI\\assets\\"
 
 local context = {
     role = "DAMAGER",
@@ -281,13 +282,7 @@ local function GetExecuteCurve(thresholdPct)
     if executeCurve and executeCurveThreshold == thresholdPct then
         return executeCurve
     end
-    if not (C_CurveUtil and C_CurveUtil.CreateCurve and Enum and Enum.LuaCurveType) then
-        return nil
-    end
-    local curve = C_CurveUtil.CreateCurve()
-    curve:SetType(Enum.LuaCurveType.Step)
-    curve:AddPoint(0.0, 1)
-    curve:AddPoint((thresholdPct or 35) / 100, 0)
+    local curve = Helpers.CreateAlphaStepCurve(nil, 0, (thresholdPct or 35) / 100)
     executeCurve, executeCurveThreshold = curve, thresholdPct
     return curve
 end
@@ -308,12 +303,8 @@ function NPExtras.UpdateExecute(plate)
         overlay:SetAlpha(0)
         return
     end
-    local ok, alpha = pcall(UnitHealthPercent, unit, nil, curve)
-    if ok and issecretvalue and issecretvalue(alpha) then
-        pcall(overlay.SetAlpha, overlay, alpha) -- @secret-safe: secret alpha rides the C-side SetAlpha sink
-    elseif ok and alpha ~= nil then -- @secret-safe: issecretvalue branch above proves alpha plain here
-        pcall(overlay.SetAlpha, overlay, alpha)
-    else
+    local ok, alpha = pcall(Helpers.GetHealthCurveAlpha, unit, curve)
+    if not ok or type(alpha) == "nil" or not pcall(overlay.SetAlpha, overlay, alpha) then
         overlay:SetAlpha(0)
     end
 end
@@ -547,11 +538,8 @@ function NPExtras.UpdateRaidMarker(plate)
         return
     end
     local ok, index = pcall(GetRaidTargetIndex, unit)
-    index = ok and NP.Plain(index, "number") or nil
-    if index and index >= 1 and index <= 8 then
-        if SetRaidTargetIconTexture then
-            pcall(SetRaidTargetIconTexture, marker, index)
-        end
+    if ok and type(index) ~= "nil" and SetRaidTargetIconTexture
+        and pcall(SetRaidTargetIconTexture, marker, index) then
         marker:Show()
     else
         marker:Hide()

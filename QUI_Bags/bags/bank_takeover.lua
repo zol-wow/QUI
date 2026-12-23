@@ -21,7 +21,7 @@ function BankTakeover.IsLive()
 end
 
 local function RegisterBankInteractions(custom)
-    if not (C_Bank.ShouldUsePlayerBagsInBank and C_Bank.ShouldUsePlayerBagsInBank()) then return end
+    if not ns.Storage.ScanBank.UsesPlayerBags() then return end
     for _, kind in ipairs({ "Banker", "CharacterBanker", "AccountBanker" }) do
         RegisterPlayerInteraction(Enum.PlayerInteractionType[kind], {
             frame = "BankFrame",

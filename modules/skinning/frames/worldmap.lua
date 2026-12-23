@@ -719,6 +719,11 @@ local function StyleFlightMapTitle(frame)
     local container = border.TitleContainer
     if container and container.IsForbidden and container:IsForbidden() then return end
     local title = border.TitleText or (container and container.TitleText)
+    if not title and border.NineSlice then
+        local slice = border.NineSlice
+        if slice.IsForbidden and slice:IsForbidden() then return end
+        title = slice.Text
+    end
     local opts = { size = 13, color = { 0.92, 0.92, 0.92, 1 } }
     SkinBase.SkinFontString(title, opts)
     SkinBase.LockFontObject(title, opts)

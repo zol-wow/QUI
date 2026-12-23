@@ -117,6 +117,10 @@ local function IsUncollectedTransmog(itemLink)
     return false
 end
 
+local function HideLootTooltip()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip_Hide() end
+end
+
 local function CreateLootSlot(parent, index)
     local bgColor, borderColor, textColor, accentColor = GetThemeColors()
 
@@ -184,7 +188,7 @@ local function CreateLootSlot(parent, index)
     end)
 
     slot:SetScript("OnEnter", function(self)
-        if self.slotIndex then
+        if self.slotIndex and Helpers.CanAccessFrame(GameTooltip) then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             local ok = ns.SafeCallMethod("best-effort-style", GameTooltip, "SetLootItem", self.slotIndex)
             if ok then
@@ -194,7 +198,7 @@ local function CreateLootSlot(parent, index)
             end
         end
     end)
-    slot:SetScript("OnLeave", GameTooltip_Hide)
+    slot:SetScript("OnLeave", HideLootTooltip)
 
     slot:Hide()
     return slot
@@ -405,11 +409,12 @@ local function CreateRollButton(parent, rollType, rollValue, texture)
     end)
 
     btn:SetScript("OnEnter", function(self)
+        if not Helpers.CanAccessFrame(GameTooltip) then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(rollType)
         GameTooltip:Show()
     end)
-    btn:SetScript("OnLeave", GameTooltip_Hide)
+    btn:SetScript("OnLeave", HideLootTooltip)
 
     return btn
 end
@@ -491,7 +496,7 @@ local function CreateRollFrame(index, preview)
 
     frame:EnableMouse(true)
     frame:SetScript("OnEnter", function(self)
-        if self.rollID then
+        if self.rollID and Helpers.CanAccessFrame(GameTooltip) then
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
             local ok = ns.SafeCallMethod("best-effort-style", GameTooltip, "SetLootRollItem", self.rollID)
             if ok then
@@ -501,7 +506,7 @@ local function CreateRollFrame(index, preview)
             end
         end
     end)
-    frame:SetScript("OnLeave", GameTooltip_Hide)
+    frame:SetScript("OnLeave", HideLootTooltip)
 
     frame:Hide()
     return frame

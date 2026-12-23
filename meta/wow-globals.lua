@@ -848,7 +848,6 @@ UISpecialFrames = nil ---@type any
 UNKNOWN = nil ---@type any
 UiMapPoint = nil ---@type any
 UnitAura = nil ---@type any
-UnitHasIncomingResurrection = nil ---@type any
 UnmuteSoundFile = nil ---@type any
 UnregisterStateDriver = nil ---@type any
 UnregisterUnitWatch = nil ---@type any

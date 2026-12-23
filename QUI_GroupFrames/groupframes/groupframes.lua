@@ -780,6 +780,7 @@ function _state.TooltipsSuppressed(general)
 end
 
 local function ShowUnitTooltip(frame)
+    if not Helpers.CanAccessFrame(GameTooltip) then return end
     local general = GetGeneralSettings(frame._isRaid)
     if _state.TooltipsSuppressed(general) then return end
     local unit = QUI_GF.GetFrameUnit(frame)
@@ -793,16 +794,18 @@ local function HideUnitTooltip()
     local t = _state._tooltipTimer
     if t then t:Cancel(); _state._tooltipTimer = nil end
     _state._tooltipPending = nil
-    GameTooltip:Hide()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Hide() end
 end
 
 -- Combat start: drop a group-frame tooltip that is already open (or pending)
 -- when the owning frame's profile asks for tooltips to stay hidden in combat.
 function _state.HideUnitTooltipOnCombatStart()
-    local pending = _state._tooltipPending
-    local owner = GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
-    local frame = pending or owner
-    if not frame or not QUI_GF.GetFrameUnit(frame) then return end
+    local frame = _state._tooltipPending
+    if not frame then
+        if not Helpers.CanAccessFrame(GameTooltip) or not GameTooltip:IsShown() then return end
+        frame = GameTooltip:GetOwner()
+    end
+    if not Helpers.CanAccessFrame(frame) or not QUI_GF.GetFrameUnit(frame) then return end
     local general = GetGeneralSettings(frame._isRaid)
     if general and general.hideTooltipsInCombat == true then
         HideUnitTooltip()

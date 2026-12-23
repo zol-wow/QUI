@@ -932,11 +932,9 @@ local function SetupPostProcessor()
     end
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
         RunHandlePostCall(tooltip)
-        if ShouldHideHealthBar() and tooltip and not InCombatLockdown() then
+        if ShouldHideHealthBar() and not InCombatLockdown() and Helpers.CanAccessFrame(tooltip) then
             local bar = tooltip.StatusBar or (tooltip == GameTooltip and GameTooltipStatusBar)
-            if bar and not (bar.IsForbidden and bar:IsForbidden()) then
-                Helpers.SafeHide(bar)
-            end
+            Helpers.SafeHide(bar)
         end
     end)
 end
@@ -1039,7 +1037,7 @@ end
 local function RefreshAllColors()
     if InCombatLockdown() then return end
     for tooltip in pairs(styleFrames) do
-        if not (tooltip.IsForbidden and tooltip:IsForbidden())
+        if Helpers.CanAccessFrame(tooltip)
             and tooltip.IsShown and tooltip:IsShown() then
             StyleTooltip(tooltip)
         end
@@ -1052,7 +1050,7 @@ local function RefreshAllFonts()
     if InCombatLockdown() then return end
     for _, name in ipairs(tooltipsToSkin) do
         local tooltip = _G[name]
-        if tooltip and not IsInternalEmbeddedItemTooltipFrame(tooltip) then
+        if Helpers.CanAccessFrame(tooltip) and not IsInternalEmbeddedItemTooltipFrame(tooltip) then
             if tooltip == GameTooltip and HasActiveWidgetContainer and HasActiveWidgetContainer(tooltip) then
                 FallbackToNineSlice(tooltip)
             else
@@ -1139,13 +1137,13 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         if IsEnabled() then
             for _, name in ipairs(tooltipsToSkin) do
                 local tooltip = _G[name]
-                if tooltip and not (tooltip.IsForbidden and tooltip:IsForbidden())
+                if Helpers.CanAccessFrame(tooltip)
                     and tooltip.IsShown and tooltip:IsShown() then
                     StyleTooltip(tooltip)
                 end
             end
             for tooltip in pairs(styleFrames) do
-                if not (tooltip.IsForbidden and tooltip:IsForbidden())
+                if Helpers.CanAccessFrame(tooltip)
                     and tooltip.IsShown and tooltip:IsShown() then
                     StyleTooltip(tooltip)
                 end

@@ -1372,7 +1372,7 @@ local function HideBlizzardDecorations()
     }
     for _, borderName in ipairs(innerBorders) do
         local border = _G[borderName]
-        if border then border:Hide() end
+        if border then border:SetAlpha(0) end
     end
 
     local slotFrames = {
@@ -1519,7 +1519,7 @@ local function HideBlizzardDecorations()
     }
     for _, bgName in ipairs(modelBgs) do
         local bg = _G[bgName]
-        if bg then bg:Hide() end
+        if bg then GetSkinBase().ClampTextureHidden(bg, true) end
     end
 
     if CharacterModelScene and CharacterModelScene.ControlFrame then
@@ -3637,6 +3637,8 @@ local function HookCharacterFrame()
                 if not layoutApplied then
                     ApplyCharacterPaneLayout()
                     InitializeCharacterOverlays()
+                elseif CharacterModelScene and CharacterModelScene.ControlFrame then
+                    CharacterModelScene.ControlFrame:Hide()
                 end
 
                 if IsSkinningHandlingBackground() then

@@ -218,6 +218,10 @@ local function ToggleBagHidden(bagID)
     BagWindow.Refresh()
 end
 
+local function HideTooltip()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Hide() end
+end
+
 local function EnsureWindow()
     if win then return win end
     win = Bags.Chassis.CreateWindow({
@@ -334,6 +338,7 @@ local function EnsureWindow()
             if inv then PutItemInBag(inv) end
         end)
         b:SetScript("OnEnter", function(self)
+            if not Helpers.CanAccessFrame(GameTooltip) then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             local inv = InvSlot()
             if not (inv and GameTooltip:SetInventoryItem("player", inv)) then
@@ -347,7 +352,7 @@ local function EnsureWindow()
             end
             GameTooltip:Show()
         end)
-        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        b:SetScript("OnLeave", HideTooltip)
         win._bagSlotButtons[i] = b
     end
 
@@ -365,11 +370,12 @@ local function EnsureWindow()
         BagWindow.Refresh()
     end)
     stripToggle:SetScript("OnEnter", function(self)
+        if not Helpers.CanAccessFrame(GameTooltip) then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(ns.L["Show/hide the bag-slot strip"])
         GameTooltip:Show()
     end)
-    stripToggle:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    stripToggle:SetScript("OnLeave", HideTooltip)
     win._stripToggle = stripToggle
 
     local sort = Bags.Chassis.CreatePanelButton(win._header)
@@ -395,12 +401,13 @@ local function EnsureWindow()
         end
     end)
     sort:SetScript("OnEnter", function(self)
+        if not Helpers.CanAccessFrame(GameTooltip) then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(ns.L["Sort bags"] .. " — " .. Bags.Chassis.SortModeText())
         GameTooltip:AddLine(ns.L["Right-click for sort options."], 1, 1, 1, true)
         GameTooltip:Show()
     end)
-    sort:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    sort:SetScript("OnLeave", HideTooltip)
     win._sortBtn = sort
 
     local function HeaderButton(label, anchorTo, tooltip, onClick)
@@ -411,11 +418,12 @@ local function EnsureWindow()
         UIKit.CreateBorderLines(btn)
         btn:SetScript("OnClick", onClick)
         btn:SetScript("OnEnter", function(self)
+            if not Helpers.CanAccessFrame(GameTooltip) then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText(tooltip)
             GameTooltip:Show()
         end)
-        btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        btn:SetScript("OnLeave", HideTooltip)
         return btn
     end
     win._bankBtn = HeaderButton("$", sort,
@@ -505,6 +513,7 @@ local function LiveButtonFor(bagID, slot)
             end)
             catcher:SetScript("OnEnter", function(self)
                 Bags.ItemButtons.DismissNewItemGlow(btn)
+                if not Helpers.CanAccessFrame(GameTooltip) then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:SetBagItem(btn:GetBagID(), btn:GetID())
                 GameTooltip:AddLine(" ")
@@ -517,7 +526,7 @@ local function LiveButtonFor(bagID, slot)
                 end
                 GameTooltip:Show()
             end)
-            catcher:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            catcher:SetScript("OnLeave", HideTooltip)
             catcher:Hide()
             btn._quiSelectCatcher = catcher
             local dep = CreateFrame("Button", nil, btn)
@@ -538,6 +547,7 @@ local function LiveButtonFor(bagID, slot)
             end)
             dep:SetScript("OnEnter", function(self)
                 Bags.ItemButtons.DismissNewItemGlow(btn)
+                if not Helpers.CanAccessFrame(GameTooltip) then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:SetBagItem(btn:GetBagID(), btn:GetID())
                 GameTooltip:AddLine(" ")
@@ -558,7 +568,7 @@ local function LiveButtonFor(bagID, slot)
                 end
                 GameTooltip:Show()
             end)
-            dep:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            dep:SetScript("OnLeave", HideTooltip)
             dep:Hide()
             btn._quiDepositCatcher = dep
             byBag[slot] = btn

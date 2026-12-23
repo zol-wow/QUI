@@ -23,6 +23,56 @@ function Helpers.IsSecretValue(value)
     return issecretvalue and issecretvalue(value) or false
 end
 
+do
+    local required, probe
+    if Enum and Enum.SecretCapability then
+        required, probe = Enum.SecretCapability.Scalar, _G.hasallsecretcaps
+    elseif Enum and Enum.SecretTag then
+        required, probe = Enum.SecretTag.Quantity, _G.hassecrettag
+    end
+    function Helpers.TrySetScalar(widget, setter, ...)
+        if required then
+            for i = 1, select("#", ...) do
+                local value = select(i, ...)
+                if Helpers.IsSecretValue(value) then
+                    if not probe then return ns.SafeCall("sink-forward", setter, widget, ...) end
+                    local ok, allowed = ns.SafeCall("secret-probe", probe, value, required)
+                    if not ok then return ns.SafeCall("sink-forward", setter, widget, ...) end
+                    if not allowed then return end
+                end
+            end
+        end
+        setter(widget, ...)
+        return true
+    end
+end
+
+function Helpers.CreateAlphaStepCurve(start, visible, stop)
+    if not C_CurveUtil or not Enum or not Enum.LuaCurveType then return nil end
+    local curve, hiddenAlpha, visibleAlpha
+    if Enum.SecretCapability then
+        if not C_CurveUtil.CreateColorCurve or not CreateColor then return nil end
+        curve = C_CurveUtil.CreateColorCurve()
+        hiddenAlpha, visibleAlpha = CreateColor(1, 1, 1, 0), CreateColor(1, 1, 1, 1)
+    else
+        if not C_CurveUtil.CreateCurve then return nil end
+        curve = C_CurveUtil.CreateCurve()
+        hiddenAlpha, visibleAlpha = 0, 1
+    end
+    curve:SetType(Enum.LuaCurveType.Step)
+    if start then curve:AddPoint(start, hiddenAlpha) end
+    curve:AddPoint(visible, visibleAlpha)
+    curve:AddPoint(stop, hiddenAlpha)
+    return curve
+end
+
+function Helpers.GetHealthCurveAlpha(unit, curve)
+    if Enum.SecretCapability then
+        return curve:Evaluate(UnitHealthPercent(unit, true)).a
+    end
+    return UnitHealthPercent(unit, true, curve)
+end
+
 function Helpers.HasSecretValue(...)
     if not issecretvalue then return false end
     for i = 1, select("#", ...) do
@@ -1558,7 +1608,7 @@ function Helpers.SafeShow(frame)
 end
 
 function Helpers.SafeHide(frame)
-    if not frame then return false end
+    if not Helpers.CanAccessFrame(frame) then return false end
     local shown = frame.IsShown and frame:IsShown()
     if not Helpers.IsSecretValue(shown) and not shown then return true end -- @secret-policy: defer-until-readable
     if CombatProtected(frame) then return false end
