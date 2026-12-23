@@ -123,7 +123,7 @@ function EnsureOwnedActionButton(container, barKey, btnName, index)
                 ScheduleABCooldownUpdate(true)
             end)
         end
-        btn:SetScript("OnShow", nil)
+        btn:SetScript("OnShow", btn.BaseActionButtonMixin_OnShow)
         btn:SetScript("OnHide", nil)
         if btn.QuickKeybindButtonOnShow and btn.QuickKeybindButtonOnHide then
             btn:HookScript("OnShow", btn.QuickKeybindButtonOnShow)
@@ -248,6 +248,10 @@ function BuildStandardOwnedButtons(container, barKey)
     return buttons
 end
 
+function HideOwnedButtonTooltip()
+    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip_Hide() end
+end
+
 function SetupStandardOwnedButtonRuntime(container, btn)
     btn:SetAttribute("buttonlock", GetCVar("lockActionBars") == "1")
     btn.QUI_PostDrag = SharedOwnedButtonPostDrag
@@ -272,12 +276,12 @@ function SetupStandardOwnedButtonRuntime(container, btn)
 
         btn:HookScript("OnEnter", function(self)
             local global = GetGlobalSettings()
-            if global and global.showTooltips == false then
+            if global and global.showTooltips == false and Helpers.CanAccessFrame(GameTooltip) then
                 GameTooltip:Hide()
             end
         end)
-        btn:HookScript("OnLeave", function(self)
-            GameTooltip:Hide()
+        btn:HookScript("OnLeave", function()
+            if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Hide() end
         end)
 
         if container then
@@ -432,11 +436,12 @@ function BuildBar(barKey)
                 btn:SetScript("OnEvent", nil)
                 btn.id = i
                 btn:SetScript("OnEnter", function(self)
+                    if not Helpers.CanAccessFrame(GameTooltip) then return end
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:SetPetAction(self:GetID())
-                    GameTooltip:Show()
+                    if Helpers.CanAccessFrame(GameTooltip) then GameTooltip:Show() end
                 end)
-                btn:SetScript("OnLeave", GameTooltip_Hide)
+                btn:SetScript("OnLeave", HideOwnedButtonTooltip)
                 btn:SetScript("OnDragStart", function(self)
                     if InCombatLockdown() then return end
                     local slot = self.id or self:GetID()

@@ -13,17 +13,8 @@ local HookCustomTrackerFrameForMouseover
 local _damagedAlphaCurve
 
 local function GetDamagedAlphaCurve()
-    if _damagedAlphaCurve then return _damagedAlphaCurve end
-    if not C_CurveUtil or not C_CurveUtil.CreateCurve
-       or not Enum or not Enum.LuaCurveType then
-        return nil
-    end
-    local curve = C_CurveUtil.CreateCurve()
-    curve:SetType(Enum.LuaCurveType.Step)
-    curve:AddPoint(0.0, 1)
-    curve:AddPoint(1.0, 0)
-    _damagedAlphaCurve = curve
-    return curve
+    _damagedAlphaCurve = _damagedAlphaCurve or Helpers.CreateAlphaStepCurve(nil, 0, 1)
+    return _damagedAlphaCurve
 end
 
 local function ReadNumber(value, fallback)
@@ -441,7 +432,7 @@ UpdateCDMVisibility = function()
     local hpCurve = ((not shouldShow) and vis and vis.showWhenHealthBelow100
         and UnitHealthPercent) and GetDamagedAlphaCurve() or nil
     if hpCurve then
-        local damagedAlpha = UnitHealthPercent("player", true, hpCurve)
+        local damagedAlpha = Helpers.GetHealthCurveAlpha("player", hpCurve)
         CDMVisibility:StopFade()
         local frames = GetCDMFrames()
         for i = #frames, 1, -1 do
@@ -780,7 +771,7 @@ UpdateUnitframesVisibility = function()
     local hpCurve = ((not shouldShow) and vis and vis.showWhenHealthBelow100
         and UnitHealthPercent) and GetDamagedAlphaCurve() or nil
     if hpCurve then
-        local damagedAlpha = UnitHealthPercent("player", true, hpCurve)
+        local damagedAlpha = Helpers.GetHealthCurveAlpha("player", hpCurve)
         ApplyUnitframeListAlpha(GetPlayerUnitframes(), damagedAlpha)
 
         local fadeAlpha = vis and vis.fadeOutAlpha or 0

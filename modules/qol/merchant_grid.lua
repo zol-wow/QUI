@@ -168,18 +168,19 @@ end
 
 local function ApplyPageSize()
     local enabled, cols, rows = ClampedConfig()
-    if enabled then
-        EnsureButtons()
-        _G.MERCHANT_ITEMS_PER_PAGE = cols * rows
-    else
-        _G.MERCHANT_ITEMS_PER_PAGE = VANILLA_PER_PAGE
+    if enabled then EnsureButtons() end
+    local size = enabled and cols * rows or VANILLA_PER_PAGE
+    if _G.MERCHANT_ITEMS_PER_PAGE ~= size then
+        _G.MERCHANT_ITEMS_PER_PAGE = size
     end
 end
 
 function MerchantGrid.Refresh()
+    if not hookInstalled and not ClampedConfig() then return end
     ApplyPageSize()
     if ClampedConfig() then InstallHook() end
-    if _G.MerchantFrame and _G.MerchantFrame:IsShown()
+    if Helpers.CanAccessFrame(_G.MerchantFrame) and _G.MerchantFrame:IsShown()
+        and Helpers.CanAccessFrame(_G.GameTooltip)
         and type(_G.MerchantFrame_Update) == "function" then
         _G.MerchantFrame_Update()
     end

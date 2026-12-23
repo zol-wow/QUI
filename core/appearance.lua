@@ -29,18 +29,23 @@ local function SyncFinishVisibility(finish, texture)
     local overlay = finish.texture
     local alpha = 1
     if texture.GetAlpha then alpha = texture:GetAlpha() end
-    if texture.IsShown then
-        local shown = texture:IsShown()
-        if Helpers.IsSecretValue(shown) then
+    local shown = true
+    if texture.IsShown then shown = texture:IsShown() end
+    if Helpers.IsSecretValue(shown) then
+        if ns.SafeCallMethod("sink-forward", overlay, "SetAlphaFromBoolean", shown, alpha, 0) then
             overlay:Show()
-            overlay:SetAlphaFromBoolean(shown, alpha, 0)
         else
-            overlay:SetAlpha(alpha)
+            overlay:Hide()
+        end
+    elseif Helpers.IsSecretValue(alpha) then
+        if ns.SafeCallMethod("sink-forward", overlay, "SetAlpha", alpha) then
             overlay:SetShown(shown)
+        else
+            overlay:Hide()
         end
     else
         overlay:SetAlpha(alpha)
-        overlay:Show()
+        overlay:SetShown(shown)
     end
 end
 

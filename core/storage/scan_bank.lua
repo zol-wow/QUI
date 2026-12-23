@@ -79,13 +79,23 @@ local function ReadTab(bagID, meta)
     return tab
 end
 
+function ScanBank.UsesPlayerBags()
+    if C_Bank.ShouldUsePlayerBagsInBank then return C_Bank.ShouldUsePlayerBagsInBank() end
+    return ns.Client and ns.Client.isForever
+end
+
+function ScanBank.FirstBagSlot(bankType)
+    if bankType == Enum.BankType.Account and ns.Client and ns.Client.isForever
+        and not C_Bank.ShouldUsePlayerBagsInBank then return 1 end
+    return 2
+end
+
 local function IsEmptyBankBag(bagID, bankType)
-    if not (C_Bank.ShouldUsePlayerBagsInBank and C_Bank.ShouldUsePlayerBagsInBank()
-        and C_Bank.CanUseBank(bankType)) then return false end
+    if not (ScanBank.UsesPlayerBags() and C_Bank.CanUseBank(bankType)) then return false end
     local account = bankType == Enum.BankType.Account
     local slot = bagID - (account and WB_FIRST or CHAR_FIRST) + 1
     local container = account and Enum.BagIndex.Accountbanktab or Enum.BagIndex.Characterbanktab
-    return slot > 1 and C_Container.GetContainerNumSlots(container) >= slot
+    return slot >= ScanBank.FirstBagSlot(bankType) and C_Container.GetContainerNumSlots(container) >= slot
         and C_Container.GetContainerItemInfo(container, slot) == nil
 end
 

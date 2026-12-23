@@ -2166,6 +2166,9 @@ function __WowWidget:IsBaseVariantOnlyActive(...) end
 ---@return boolean blocking
 function __WowWidget:IsBlockingLoadRequested(...) end
 ---@param ... any
+---@return boolean isActive
+function __WowWidget:IsBuyFromUIOnlyActive(...) end
+---@param ... any
 ---@return boolean clampedToScreen
 function __WowWidget:IsClampedToScreen(...) end
 ---@param ... any
@@ -2755,6 +2758,10 @@ function __WowWidget:SetBreakpoints(breakpoints, ...) end
 ---@param lock? boolean
 ---@param ... any
 function __WowWidget:SetButtonState(buttonState, lock, ...) end
+--- Search parameter; If true, catalog entries that cannot be purchased directly from the second tab of the House Chest will be excluded from the search
+---@param isActive? boolean
+---@param ... any
+function __WowWidget:SetBuyFromUIOnly(isActive, ...) end
 ---@param scale? number
 ---@param ... any
 function __WowWidget:SetCamDistanceScale(scale, ...) end
@@ -4011,7 +4018,7 @@ function __WowWidget:SetTextScale(textScale, ...) end
 ---@param text? string
 ---@param ... any
 function __WowWidget:SetTextToFit(text, ...) end
----@param textureAsset? string
+---@param textureAsset? any
 ---@param wrapModeHorizontal? string
 ---@param wrapModeVertical? string
 ---@param filterMode? string
@@ -4313,6 +4320,8 @@ function __WowWidget:ToggleAllowedIndoors(...) end
 function __WowWidget:ToggleAllowedOutdoors(...) end
 ---@param ... any
 function __WowWidget:ToggleBaseVariantOnly(...) end
+---@param ... any
+function __WowWidget:ToggleBuyFromUIOnly(...) end
 ---@param ... any
 function __WowWidget:ToggleCollected(...) end
 ---@param ... any

@@ -1751,7 +1751,7 @@ local function GetSecondaryResourceValue(resource)
         local maxHealth = UnitHealthMax("player")
         if Helpers.IsSecretValue(stagger) or Helpers.IsSecretValue(maxHealth) then
             -- @secret-policy: sink-passthrough
-            return maxHealth, stagger, nil, "secret"
+            return maxHealth, stagger, stagger, "secret"
         end
         if stagger == nil then stagger = 0 end
         if maxHealth == nil or maxHealth <= 0 then maxHealth = 1 end
@@ -3293,18 +3293,13 @@ function QUICore:UpdateSecondaryPowerBarValue(forceShown)
             end
         end
         bar.StatusBar:SetAlpha(1)
-        local fillMax, fillValue = max, current
-        local quantityTag = Enum.SecretTag and Enum.SecretTag.Quantity
-        if quantityTag ~= nil then
-            local hasSecretTag = _G.hassecrettag
-            if Helpers.IsSecretValue(max) and not (hasSecretTag and hasSecretTag(max, quantityTag)) then
-                fillMax, fillValue = 1, 0
-            elseif Helpers.IsSecretValue(current) and not (hasSecretTag and hasSecretTag(current, quantityTag)) then
-                fillValue = 0
-            end
+        local statusBar = bar.StatusBar
+        if not Helpers.TrySetScalar(statusBar, statusBar.SetMinMaxValues, 0, max) then
+            statusBar:SetMinMaxValues(0, 1)
+            statusBar:SetValue(0)
+        elseif not Helpers.TrySetScalar(statusBar, statusBar.SetValue, current) then
+            statusBar:SetValue(0)
         end
-        bar.StatusBar:SetMinMaxValues(0, fillMax)
-        bar.StatusBar:SetValue(fillValue)
         if fragmentedPowerTypes[resource] then
             UpdateFragmentedPowerText(bar, cfg, displayValue, max)
         else

@@ -736,6 +736,7 @@ end
 
 function Runs.RefreshTargets(identityChanged, unit)
     if identityChanged then
+        if ns.CDMBars then ns.CDMBars:RefreshAuraUnit(unit) end
         for _, manager in pairs(auraOverlayManagers) do manager:Refresh(unit) end
     end
     for owner in pairs(activeOwners) do

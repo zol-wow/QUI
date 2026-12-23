@@ -45,9 +45,8 @@ local function IsSecret(value)
     return probe ~= nil and probe(value) == true
 end
 
--- @secret-policy: reject-secret-value -- the bus publishes readable values only.
 local function Readable(value)
-    if IsSecret(value) then return nil end
+    if IsSecret(value) then return nil end -- @secret-policy: reject-secret-value
     return value
 end
 

@@ -170,7 +170,15 @@ local function UpdateRingAppearance()
 
     if gcdCooldown and settings.gcdEnabled then
         local fadeAmount = settings.gcdFadeRing or 0.35
-        ringTexture:SetAlphaFromBoolean(gcdCooldown:IsShown(), baseAlpha * (1 - fadeAmount), baseAlpha)
+        local shown = gcdCooldown:IsShown()
+        local fadedAlpha = baseAlpha * (1 - fadeAmount)
+        if IsSecretValue and IsSecretValue(shown) then
+            if not ns.SafeCallMethod("sink-forward", ringTexture, "SetAlphaFromBoolean", shown, fadedAlpha, baseAlpha) then
+                ringTexture:SetAlpha(baseAlpha)
+            end
+        else
+            ringTexture:SetAlphaFromBoolean(shown, fadedAlpha, baseAlpha)
+        end
         if gcdCooldown.SetSwipeTexture then
             gcdCooldown:SetSwipeTexture(texturePath)
         end

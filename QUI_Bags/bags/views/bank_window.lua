@@ -44,9 +44,7 @@ local bagButtons = {}
 local page = 1
 local PAGE_SIZE = 88
 
-local function UsesPlayerBags()
-    return C_Bank.ShouldUsePlayerBagsInBank and C_Bank.ShouldUsePlayerBagsInBank()
-end
+local UsesPlayerBags = Storage.ScanBank.UsesPlayerBags
 
 function BankWindow.BankTypeForBagID(bagID)
     if bagID and bagID >= WB_FIRST and bagID <= WB_LAST then
@@ -325,7 +323,7 @@ local function StyleForeverBankBagButton(button)
         hooksecurefunc(button, "SetItemLocation", StyleForeverBankBagButton)
         button._quiBankBagStyled = true
     end
-    local bagID, slotID = button:GetBagAndSlot()
+    local bagID, slotID = button.containerId, button.containerSlotId
     local info = bagID and C_Container.GetContainerItemInfo(bagID, slotID)
     local r, g, b, a = Helpers.GetWindowColors()
     if info and info.quality then
@@ -357,26 +355,35 @@ local function RenderBagSlots()
     end
     local data = C_Bank.FetchPurchasedBankTabData(activeBankType)
     local count = C_Bank.FetchMaxNumBankTabs(activeBankType)
-    for slot = 2, count do
-        local button = bagButtons[slot]
+    local first = Storage.ScanBank.FirstBagSlot(activeBankType)
+    for slot = first, count do
+        local index = slot - first + 1
+        local button = bagButtons[index]
         if not button then
             button = CreateFrame("ItemButton", nil, win._bagSlots, "BankItemButtonBagTemplate")
             button:SetScale(1)
             button:SetSize(36, 36)
-            button:SetPoint("TOPLEFT", (slot - 2) * 40, 0)
-            bagButtons[slot] = button
+            button:SetPoint("TOPLEFT", (index - 1) * 40, 0)
+            if button.Grid_OnEnter then
+                button.onEnterCallback = ApplyTabHover
+                button.onLeaveCallback = function() ApplyTabHover(nil) end
+                button:HookScript("OnHide", button.Grid_OnLeave)
+            end
+            bagButtons[index] = button
         end
+        if button.Grid_OnEnter then button.id = data[slot] and data[slot].ID end
         button.bankType = activeBankType
         button.bagSlotID = slot
         button.DisabledOverlay:SetShown(not data[slot])
         button.tooltipText = data[slot] and BANK_BAG or BANK_BAG_PURCHASE
         local container = activeBankType == Enum.BankType.Account
             and Enum.BagIndex.Accountbanktab or Enum.BagIndex.Characterbanktab
+        button.containerId, button.containerSlotId = container, slot
         button:SetItemLocation(ItemLocation:CreateFromBagAndSlot(container, slot))
         StyleForeverBankBagButton(button)
         button:Show()
     end
-    local width = math.max(0, count - 1) * 40
+    local width = math.max(0, count - first + 1) * 40
     win._bagSlots:SetWidth(width)
     return width, 44
 end

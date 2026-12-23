@@ -1226,10 +1226,11 @@ local function CanOpenDetailInCombat(source, meterType, deathsType, inCombat, is
 end
 QUI_DamageMeter.CanOpenDetailInCombat = CanOpenDetailInCombat
 
-local function StatusBarRejectsValue(value, secret)
-    if not secret then return false end
-    local quantityTag = Enum and Enum.SecretTag and Enum.SecretTag.Quantity
-    return quantityTag ~= nil and not (_G.hassecrettag and _G.hassecrettag(value, quantityTag))
+local function ApplyBarFill(bar, minimum, maximum, value)
+    if Helpers.TrySetScalar(bar, bar.SetMinMaxValues, minimum, maximum)
+        and Helpers.TrySetScalar(bar, bar.SetValue, value) then return end
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
 end
 
 local function ComputeBarFill(meterType, source, fillMax, deathsType, isSecret)
@@ -1242,9 +1243,6 @@ local function ComputeBarFill(meterType, source, fillMax, deathsType, isSecret)
     end
     local fv = source.totalAmount
     local fvSecret = isSecret and isSecret(fv)
-    if StatusBarRejectsValue(fillMax, maxSecret) or StatusBarRejectsValue(fv, fvSecret) then
-        return 0, 1, 0
-    end
     if not fvSecret and fv == nil then fv = 0 end
     return 0, fillMax, fv
 end
@@ -1716,11 +1714,7 @@ function Window:_SetRowSource(row, source, maxAmount)
     local IsSecret = Helpers and Helpers.IsSecretValue
     row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat, IsSecret, FormatNumber))
 
-    local fillMin, fillMaxValue, fillValue =
-        ComputeBarFill(self.damageMeterType, source, maxAmount, DEATHS_TYPE, IsSecret)
-    row.Bar:SetMinMaxValues(fillMin, fillMaxValue)
-
-    row.Bar:SetValue(fillValue)
+    ApplyBarFill(row.Bar, ComputeBarFill(self.damageMeterType, source, maxAmount, DEATHS_TYPE, IsSecret))
 
     local alpha = ResolveAppearance(windowID, "barFillAlpha") or 1
     if ResolveAppearance(windowID, "useClassColor") and source.classFilename and RAID_CLASS_COLORS then
@@ -3108,9 +3102,7 @@ function Breakdown:_SetSpellRow(row, spell, maxAmount, totalAmount)
     end
     row.Value:SetText(valueText)
 
-    local fillMin, fillMaxValue, fillValue = ComputeBarFill(nil, spell, maxAmount, nil, IsSecret)
-    row.Bar:SetMinMaxValues(fillMin, fillMaxValue)
-    row.Bar:SetValue(fillValue)
+    ApplyBarFill(row.Bar, ComputeBarFill(nil, spell, maxAmount, nil, IsSecret))
 
     local alpha = ResolveAppearance(self.parentWindowID, "barFillAlpha") or 1
     if ResolveAppearance(self.parentWindowID, "barColorAccent") then
@@ -3208,12 +3200,8 @@ function Breakdown:_SetDeathRow(row, event, maxHealth, deathTime)
     if hpPercent ~= nil then
         row.Bar:SetMinMaxValues(0, 1)
         row.Bar:SetValue(hpPercent)
-    elseif StatusBarRejectsValue(maxHealth, maxHealthSecret) or StatusBarRejectsValue(currentHP, healthSecret) then
-        row.Bar:SetMinMaxValues(0, 1)
-        row.Bar:SetValue(0)
     else
-        row.Bar:SetMinMaxValues(0, maxHealth)
-        row.Bar:SetValue(currentHP)
+        ApplyBarFill(row.Bar, 0, maxHealth, currentHP)
     end
 
     local amount = event.amount
@@ -3284,9 +3272,7 @@ function Breakdown:_SetTargetRow(row, target, maxAmount)
     row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat,
         Helpers and Helpers.IsSecretValue, FormatNumber))
 
-    local fillMin, fillMaxValue, fillValue = ComputeBarFill(nil, target, maxAmount, nil, IsSecret)
-    row.Bar:SetMinMaxValues(fillMin, fillMaxValue)
-    row.Bar:SetValue(fillValue)
+    ApplyBarFill(row.Bar, ComputeBarFill(nil, target, maxAmount, nil, IsSecret))
 
     local alpha = ResolveAppearance(self.parentWindowID, "barFillAlpha") or 1
     if target.classFilename and RAID_CLASS_COLORS and RAID_CLASS_COLORS[target.classFilename] then

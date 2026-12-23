@@ -708,12 +708,7 @@ local function ApplyCooldownDesaturation(icon, entry, settings, resolvedMode, re
         and realCdDur.EvaluateRemainingPercent
         and icon.Icon.SetDesaturation then
         local amount = realCdDur:EvaluateRemainingPercent(curve)
-        local quantityTag = Enum and Enum.SecretTag and Enum.SecretTag.Quantity
-        if not (quantityTag and issecretvalue and issecretvalue(amount))
-            or (_G.hassecrettag and _G.hassecrettag(amount, quantityTag)) then
-            icon.Icon:SetDesaturation(amount)
-            return
-        end
+        if Helpers.TrySetScalar(icon.Icon, icon.Icon.SetDesaturation, amount) then return end
     end
 
     icon.Icon:SetDesaturated(hasRealCD == true)
@@ -1582,9 +1577,7 @@ local function EnsureClickButton(icon)
             if onEnter then onEnter(parent) end
         end
     end)
-    btn:SetScript("OnLeave", function()
-        GameTooltip.Hide(GameTooltip)
-    end)
+    btn:SetScript("OnLeave", Factory.HideEntryTooltip)
 
     icon.clickButton = btn
     if ns.SyncCDMClickVisibility then ns.SyncCDMClickVisibility(icon) end

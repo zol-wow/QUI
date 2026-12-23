@@ -174,6 +174,16 @@ local function SkinBankConfirmation(frame)
     end
 end
 
+local function SkinForeverBankGrid(panel)
+    if not IsSettingEnabled("skinBank") then return end
+    local grid = panel.PaginatedContainerGrid
+    for button in grid:EnumerateValidHeaders() do
+        SkinBankItem(button)
+        SkinBase.ClampTextureHidden(button:GetNormalTexture(), true)
+    end
+    for button in grid:EnumerateValidEntries() do SkinBankItem(button) end
+end
+
 local function SkinForeverBankContents(frame)
     if not (ns.Client and ns.Client.isForever) or not frame or not IsSettingEnabled("skinBank") then return end
     local title = frame.GetTitleText and frame:GetTitleText() or frame.TitleText
@@ -191,6 +201,18 @@ local function SkinForeverBankContents(frame)
         SkinBase.SkinButton(panel.PurchaseButton, { strip = true, font = true })
         SkinBase.RefreshWidget(panel.PurchaseButton)
         SkinBase.SkinFrameText(panel.MoneyDisplay, { recurse = true, fontOnly = true })
+        local grid = panel.PaginatedContainerGrid
+        if grid then
+            SkinBase.ClampTextureHidden(panel.BankDivider, true)
+            SkinBase.SkinFontString(panel.BagCost, { color = { 0.9, 0.9, 0.9, 1 } })
+            SkinBase.SkinFontString(panel.PageText, { fontOnly = true })
+            SkinForeverBankGrid(panel)
+            if not SkinBase.GetFrameData(grid, "qForeverBankGridHooked") then
+                grid:RegisterCallback(_G.PagedContentFrameBaseMixin.Event.OnUpdate, SkinForeverBankGrid, panel)
+                SkinBase.SetFrameData(grid, "qForeverBankGridHooked", true)
+            end
+            return
+        end
     end
     if frame.itemButtonBagPool then
         for button in frame.itemButtonBagPool:EnumerateActive() do

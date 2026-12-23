@@ -427,7 +427,9 @@ local function SkinStandardFrame(frame, settingKey)
     elseif settingKey == "skinTabard" then
         StyleTabardFrame(frame)
         if frame.HookScript then frame:HookScript("OnShow", function() StyleTabardFrame(frame) end) end
-        if type(_G.TabardFrame_UpdateButtons) == "function" then
+        if type(frame.UpdateButtons) == "function" then
+            hooksecurefunc(frame, "UpdateButtons", StyleTabardFrame)
+        elseif type(_G.TabardFrame_UpdateButtons) == "function" then
             hooksecurefunc("TabardFrame_UpdateButtons", function() StyleTabardFrame(frame) end)
         end
     elseif settingKey == "skinTrade" then
