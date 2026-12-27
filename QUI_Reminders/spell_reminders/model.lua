@@ -134,10 +134,11 @@ end
 function M.Cooldown(info, now, onCooldownEvent, previous, castTime, config, charges, exactRemaining)
     if type(info) ~= "table" then return { ready = nil } end
     local active, enabled = M.Plain(info.isActive), M.Plain(info.isEnabled)
+    local held = enabled == false
     local gcd = onCooldownEvent and M.Plain(info.isOnGCD)
     local start, duration, rate = M.Plain(info.startTime), M.Plain(info.duration), M.Plain(info.modRate)
     local ready, remaining
-    if enabled == false then
+    if held then
         ready = false
     elseif active == false then
         ready = true
@@ -156,6 +157,7 @@ function M.Cooldown(info, now, onCooldownEvent, previous, castTime, config, char
         if type(available) == "number" then
             ready = available > 0
             if not ready then
+                remaining = nil
                 local cs, cd, cr = M.Plain(charges.cooldownStartTime), M.Plain(charges.cooldownDuration), M.Plain(charges.chargeModRate)
                 if type(cs) == "number" and type(cd) == "number" then
                     remaining = math.max(0, (cs + cd - now) / (type(cr) == "number" and cr > 0 and cr or 1))
@@ -166,8 +168,11 @@ function M.Cooldown(info, now, onCooldownEvent, previous, castTime, config, char
     -- The duration object accounts for time modifiers when the number is readable.
     exactRemaining = M.Plain(exactRemaining)
     if type(exactRemaining) == "number" then remaining = math.max(0, exactRemaining) end
+    local rawRemaining = remaining
+    local inCastGap = castTime ~= nil and (now - castTime) < 0.25
+    local secretTiming = (not held) and (not inCastGap) and (ready == false) and (rawRemaining == nil)
     -- Suppress the short interval between a successful cast and the API update.
-    if castTime and now - castTime < 0.25 then ready, remaining = false, nil end
+    if inCastGap then ready, remaining = false, nil end
     local estimated = false
     if ready == false and remaining == nil and config.useEstimate and castTime
         and config.estimatedCooldown > 0 then
@@ -175,6 +180,7 @@ function M.Cooldown(info, now, onCooldownEvent, previous, castTime, config, char
         estimated = true
     end
     return { ready = ready, remaining = remaining, estimated = estimated,
+        held = held, secretTiming = secretTiming,
         gcd = onCooldownEvent and gcd == true or (not onCooldownEvent and previous and previous.gcd) or false }
 end
 

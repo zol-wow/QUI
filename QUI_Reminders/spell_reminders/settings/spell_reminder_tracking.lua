@@ -151,7 +151,7 @@ function O.builders.requests(host, config, rebuild)
     c.Check(ns.L["Enable Whisper Requests"], w, "enabled", ns.L["Treat incoming whispers as PI requests while grouped, in combat, and PI is ready or within the early request window. Your configured list determines the recipient."])
     c.Check(ns.L["Ignore Battle.net Whispers"], w, "ignoreBnet", ns.L["Accept requests from regular whispers only. Turn off to let Battle.net whispers trigger requests too."])
     c.Select(ns.L["Recipient Selection"], w, "mode", O.Choices({ "priority", ns.L["Priority"], "rotation", ns.L["Rotation"] }), ns.L["Priority chooses the first listed group member. Rotation advances through the list after each PI cast."], function()
-        if ns.SpellReminderTracking then ns.SpellReminderTracking.Reset() end
+        if ns.SpellReminderTracking then ns.SpellReminderTracking.Reset(true) end
         O.Refresh(); if rebuild then rebuild() end
     end)
     c.Check(ns.L["Show Request Icon"], w, "alert", ns.L["Show the requested recipient's name on an icon at the PI reminder anchor."])
