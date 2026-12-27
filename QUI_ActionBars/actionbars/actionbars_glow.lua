@@ -6,6 +6,10 @@ env.SetChunkEnv(1, env)
 
 ---@diagnostic disable: lowercase-global -- SetChunkEnv installs a setfenv
 
+local pairs = pairs
+local ipairs = ipairs
+local type = type
+
 do
 
 LCG = LibStub and LibStub("LibCustomGlow-1.0", true)
@@ -88,11 +92,14 @@ function ButtonFlyoutContainsSpell(button, spellId)
 end
 
 local function ForEachStandardButton(callback)
-    for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-        local btns = ActionBarsOwned.nativeButtons[barKey]
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    for b = 1, #barKeys do
+        local barKey = barKeys[b]
+        local btns = nativeButtons[barKey]
         if btns then
-            for _, btn in ipairs(btns) do
-                callback(btn, barKey)
+            for j = 1, #btns do
+                callback(btns[j], barKey)
             end
         end
     end
@@ -408,11 +415,19 @@ function ActionBarsOwned.OnSpellActivationGlowShow(spellId)
         ActionBarsOwned.UpdateAllOverlayGlows()
         return
     end
-    ForEachStandardButton(function(button)
-        if GetButtonSpellId(button) == spellId or ButtonFlyoutContainsSpell(button, spellId) then
-            ShowActionButtonGlow(button)
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    for b = 1, #barKeys do
+        local btns = nativeButtons[barKeys[b]]
+        if btns then
+            for j = 1, #btns do
+                local button = btns[j]
+                if GetButtonSpellId(button) == spellId or ButtonFlyoutContainsSpell(button, spellId) then
+                    ShowActionButtonGlow(button)
+                end
+            end
         end
-    end)
+    end
 end
 
 function ActionBarsOwned.OnSpellActivationGlowHide(spellId)
@@ -421,19 +436,27 @@ function ActionBarsOwned.OnSpellActivationGlowHide(spellId)
         ActionBarsOwned.UpdateAllOverlayGlows()
         return
     end
-    ForEachStandardButton(function(button)
-        if GetButtonSpellId(button) == spellId then
-            HideActionButtonGlow(button)
-        elseif ButtonFlyoutContainsSpell(button, spellId) then
-            if IsButtonFlyoutOverlayed(button, spellId) then
-                ShowActionButtonGlow(button)
-            else
-                HideActionButtonGlow(button)
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    for b = 1, #barKeys do
+        local btns = nativeButtons[barKeys[b]]
+        if btns then
+            for j = 1, #btns do
+                local button = btns[j]
+                if GetButtonSpellId(button) == spellId then
+                    HideActionButtonGlow(button)
+                elseif ButtonFlyoutContainsSpell(button, spellId) then
+                    if IsButtonFlyoutOverlayed(button, spellId) then
+                        ShowActionButtonGlow(button)
+                    else
+                        HideActionButtonGlow(button)
+                    end
+                elseif GetFrameState(button).quiProcGlow then
+                    ActionBarsOwned.UpdateOverlayGlow(button)
+                end
             end
-        elseif GetFrameState(button).quiProcGlow then
-            ActionBarsOwned.UpdateOverlayGlow(button)
         end
-    end)
+    end
 end
 
 ActionBarsOwned.UpdateAllSpellHighlights = UpdateAllSpellHighlights
@@ -450,7 +473,36 @@ function ActionBarsOwned.UpdateAllButtonStates()
     if now == _lastStateUpdateTime then return end
     _lastStateUpdateTime = now
 
-    for btn in pairs(ActionBarsOwned._activeButtons) do
+    local activeButtons = ActionBarsOwned._activeButtons
+    local getActiveList = ActionBarsOwned._GetActiveButtonList
+    if getActiveList then
+        local list, count = getActiveList()
+        local removeAt = ActionBarsOwned._RemoveActiveButtonAt
+        local getCount = ActionBarsOwned._GetActiveButtonCount
+        local i = 1
+        while i <= count do
+            local btn = list[i]
+            if not btn or not activeButtons[btn] then
+                count = removeAt(btn, i)
+            else
+                local action = GetSafeActionSlot(btn)
+                if action then
+                    if IsCurrentAction(action) or IsAutoRepeatAction(action) then
+                        btn:SetChecked(true)
+                    else
+                        btn:SetChecked(false)
+                    end
+                end
+                if getCount then count = getCount() end
+                if list[i] == btn then
+                    i = i + 1
+                end
+            end
+        end
+        return
+    end
+
+    for btn in pairs(activeButtons) do
         local action = GetSafeActionSlot(btn)
         if action then
             if IsCurrentAction(action) or IsAutoRepeatAction(action) then
@@ -468,7 +520,29 @@ function ActionBarsOwned.UpdateAllButtonCounts()
     if now == _lastCountUpdateTime then return end
     _lastCountUpdateTime = now
 
-    for btn in pairs(ActionBarsOwned._activeButtons) do
+    local activeButtons = ActionBarsOwned._activeButtons
+    local getActiveList = ActionBarsOwned._GetActiveButtonList
+    if getActiveList then
+        local list, count = getActiveList()
+        local removeAt = ActionBarsOwned._RemoveActiveButtonAt
+        local getCount = ActionBarsOwned._GetActiveButtonCount
+        local i = 1
+        while i <= count do
+            local btn = list[i]
+            if not btn or not activeButtons[btn] then
+                count = removeAt(btn, i)
+            else
+                ns.SafeCallMethodIfPresent("best-effort-style", btn, "UpdateCount")
+                if getCount then count = getCount() end
+                if list[i] == btn then
+                    i = i + 1
+                end
+            end
+        end
+        return
+    end
+
+    for btn in pairs(activeButtons) do
         ns.SafeCallMethodIfPresent("best-effort-style", btn, "UpdateCount")
     end
 end
@@ -480,12 +554,23 @@ function ActionBarsOwned.UpdateAllButtonVisuals()
     if now == _lastVisualUpdateTime then return end
     _lastVisualUpdateTime = now
 
+    local isVisibleFn = IsButtonInsideVisibleLayout
+    local visibleMap = ActionBarsOwned._visibleInLayout
     if not _visualFirstRunDone then
-        for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-            local btns = ActionBarsOwned.nativeButtons[barKey]
+        local barKeys = STANDARD_BAR_KEYS
+        local nativeButtons = ActionBarsOwned.nativeButtons
+        local removeActive = ActionBarsOwned._RemoveActiveButton
+        for b = 1, #barKeys do
+            local barKey = barKeys[b]
+            local btns = nativeButtons[barKey]
             if btns then
-                for _, btn in ipairs(btns) do
-                    if not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(btn, barKey) then
+                for j = 1, #btns do
+                    local btn = btns[j]
+                    local visible = visibleMap and visibleMap[btn]
+                    if visible == nil then
+                        visible = not isVisibleFn or isVisibleFn(btn, barKey)
+                    end
+                    if visible then
                         local action = GetSafeActionSlot(btn)
                         if action and HasAction(action) then
                             local state = GetFrameState(btn)
@@ -499,22 +584,62 @@ function ActionBarsOwned.UpdateAllButtonVisuals()
                             end
                         end
                     else
-                        ActionBarsOwned._activeButtons[btn] = nil
-                        ActionBarsOwned._activeStandardButtons[btn] = nil
+                        if removeActive then
+                            removeActive(btn)
+                        else
+                            ActionBarsOwned._activeButtons[btn] = nil
+                            ActionBarsOwned._activeStandardButtons[btn] = nil
+                        end
                     end
                 end
             end
         end
         _visualFirstRunDone = true
     else
-        for btn in pairs(ActionBarsOwned._activeButtons) do
+        local activeButtons = ActionBarsOwned._activeButtons
+        local getActiveList = ActionBarsOwned._GetActiveButtonList
+        if getActiveList then
+            local list, count = getActiveList()
+            local removeAt = ActionBarsOwned._RemoveActiveButtonAt
+            local getCount = ActionBarsOwned._GetActiveButtonCount
+            local i = 1
+            while i <= count do
+                local btn = list[i]
+                if not btn or not activeButtons[btn] then
+                    count = removeAt(btn, i)
+                else
+                    local visible = visibleMap and visibleMap[btn]
+                    if visible == nil then
+                        visible = not isVisibleFn or isVisibleFn(btn, btn._quiBarKey)
+                    end
+                    if visible then
+                        local state = GetFrameState(btn)
+                        state.wasEmpty = false
+                        ns.SafeCall("best-effort-style", ActionBarsOwned.SafeUpdate, btn)
+                        if getCount then count = getCount() end
+                        if list[i] == btn then
+                            i = i + 1
+                        end
+                    else
+                        count = removeAt(btn, i)
+                    end
+                end
+            end
+            return
+        end
+
+        for btn in pairs(activeButtons) do
             local barKey = btn._quiBarKey
-            if not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(btn, barKey) then
+            local visible = visibleMap and visibleMap[btn]
+            if visible == nil then
+                visible = not isVisibleFn or isVisibleFn(btn, barKey)
+            end
+            if visible then
                 local state = GetFrameState(btn)
                 state.wasEmpty = false
                 ns.SafeCall("best-effort-style", ActionBarsOwned.SafeUpdate, btn)
             else
-                ActionBarsOwned._activeButtons[btn] = nil
+                activeButtons[btn] = nil
                 ActionBarsOwned._activeStandardButtons[btn] = nil
             end
         end
