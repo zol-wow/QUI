@@ -3104,6 +3104,7 @@ local defaults = {
                 auras = {
                     enabled = true,
                     debuffBorderByType = false,
+                    automaticDebuffPriority = false,
                 },
                 castbar = { enabled = false, height = 8, showIcon = false, showText = false },
                 portrait = { showPortrait = false, portraitSide = "LEFT", portraitSize = 30 },
@@ -3281,6 +3282,7 @@ local defaults = {
                 auras = {
                     enabled = true,
                     debuffBorderByType = false,
+                    automaticDebuffPriority = false,
                 },
                 castbar = { enabled = false, height = 8, showIcon = false, showText = false },
                 portrait = { showPortrait = false, portraitSide = "LEFT", portraitSize = 30 },

@@ -231,6 +231,15 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
         elements = ns.QUI_GFMissingAuras.Preview(frame, elements, role, isSelf, powerHeight)
     end
     if not elements or #elements == 0 then return end
+    local assigned
+    if auras.automaticDebuffPriority == true and ns.QUI_GFDebuffPriority then
+        local eligible = {}
+        for _, element in ipairs(elements) do
+            if Model.ElementAppliesToRole(element, role, isSelf) then eligible[#eligible + 1] = element end
+        end
+        elements = eligible
+        assigned = ns.QUI_GFDebuffPriority.Preview(elements)
+    end
 
     for _, element in ipairs(elements) do
         local mode = element.mode
@@ -256,6 +265,13 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
             end
             count = math.min(count, #sampleIcons)
             if count < 1 then count = 1 end
+            local selected = assigned and assigned[element]
+            local stripProfile
+            if selected then
+                count = #selected
+                stripProfile = ns.AuraGlue.ElementProfile(element)
+                iconSize = stripProfile.iconSize
+            end
 
             local iconAnchor = (IconLayout and IconLayout.GetIconAnchorForGrow
                 and IconLayout.GetIconAnchorForGrow(anchor, growDir)) or anchor
@@ -271,21 +287,24 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
                 local iconFrame = RecycledFrame(frame, "BackdropTemplate")
                 iconFrame:SetSize(iconSize, iconSize)
                 iconFrame:SetFrameLevel(auraLevel)
-                local slotX, slotY = 0, 0
-                if IconLayout and IconLayout.CalculateSlotOffset then
-                    slotX, slotY = IconLayout.CalculateSlotOffset(i, iconSize, spacing, growDir, count, perRow, rowDir)
-                else
-                    slotX = (i - 1) * (iconSize + spacing)
-                end
                 iconFrame:ClearAllPoints()
-                iconFrame:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
+                if stripProfile then
+                    local corner, x, y = IconLayout.StripSlot(stripProfile, i, count)
+                    iconFrame:SetPoint(corner, frame, anchor, x, y)
+                else
+                    local slotX, slotY = (i - 1) * (iconSize + spacing), 0
+                    if IconLayout and IconLayout.CalculateSlotOffset then
+                        slotX, slotY = IconLayout.CalculateSlotOffset(i, iconSize, spacing, growDir, count, perRow, rowDir)
+                    end
+                    iconFrame:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
+                end
                 local iconPx = QUICore.GetPixelSize and QUICore:GetPixelSize(iconFrame) or px
                 ns.SkinBase.ApplyPixelBackdrop(iconFrame, 1, true, false, { borderR, borderG, borderB, 1 }, { 0, 0, 0, 1 })
                 local tex = RecycledTexture(iconFrame, "ARTWORK")
                 tex:SetPoint("TOPLEFT", iconPx, -iconPx)
                 tex:SetPoint("BOTTOMRIGHT", -iconPx, iconPx)
                 tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-                tex:SetTexture(sampleIcons[((i - 1) % #sampleIcons) + 1])
+                tex:SetTexture(selected and selected[i].icon or sampleIcons[((i - 1) % #sampleIcons) + 1])
             end
 
         elseif mode == "tracked" and displayType == "square" then
@@ -355,7 +374,7 @@ local function RenderAuraElementsPreview(frame, auras, auraLevel, powerHeight, p
     end
 end
 
-local function CreateTestFrame(parent, index, totalCount, classToken, name, role, healthPct, contextMode)
+local function CreateTestFrame(parent, index, totalCount, classToken, name, role, isSelf, healthPct, contextMode)
     local db = GetDB()
     if not db then return nil end
 
@@ -753,7 +772,7 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local auraSettings = vdb.auras
     if prev and auraSettings and auraSettings.enabled ~= false then
         RenderAuraElementsPreview(frame, auraSettings, baseLevel + CHROME_LEVELS.AURA_HOST, powerHeight, px, texturePath,
-            isRaid and "raid" or "party", role, index == 1)
+            isRaid and "raid" or "party", role, isSelf)
     elseif ns.QUI_GFMissingAuras then
         ns.QUI_GFMissingAuras.Clear(frame)
     end
@@ -956,7 +975,7 @@ function QUI_GFEM:EnableTestMode(previewType)
 
             local member = roster[index]
             local healthPct = GetFakeHealthPct(member.sourceIndex)
-            local testFrame = CreateTestFrame(container, index, count, member.class, member.name, member.role, healthPct, previewType)
+            local testFrame = CreateTestFrame(container, index, count, member.class, member.name, member.role, member.isSelf, healthPct, previewType)
             if testFrame then
                 local col = g - 1
                 local row = i - 1
@@ -1808,7 +1827,7 @@ function QUI_GFEM:CreateSpotlightHeader()
     if totalCount > 0 then
         local horizontal = (grow == "LEFT" or grow == "RIGHT")
         for i, data in ipairs(previewData) do
-            local testFrame = CreateTestFrame(spotlightContainer, 1000 + i, totalCount, data.class, data.name, data.role, data.hp, "raid")
+            local testFrame = CreateTestFrame(spotlightContainer, 1000 + i, totalCount, data.class, data.name, data.role, false, data.hp, "raid")
             if testFrame then
                 testFrame:SetSize(w, h)
                 testFrame:ClearAllPoints()
