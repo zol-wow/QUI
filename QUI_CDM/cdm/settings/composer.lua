@@ -1564,6 +1564,47 @@ local function GetOverrideWidget(GUI, key)
     return widget
 end
 
+-- The floating editor reuses its widgets across spells. Bind each opening
+-- to the actual container and immutable spell identity. Apply through the
+-- spell API so clearing the last override and saving the active spec work.
+local function BindOverrideHistory(ui)
+    local history = QUI.GUI.SettingsHistory
+    if not history or not ui.state.containerDB then return end
+    local containerKey, spellID = ui.state.containerKey, ui.state.spellID
+    local spec = Helpers.GetCurrentSpecID()
+    local binding = {
+        resolve = function(container, key)
+            if GetContainerDB(containerKey) == container and Helpers.GetCurrentSpecID() == spec
+                and GetCDMSpellData() then return container, key end
+        end,
+        read = function(key)
+            local overrides = GetCDMSpellData():GetSpellOverride(containerKey, spellID)
+            if overrides then return overrides[key] end
+        end,
+        write = function(key, value)
+            local data = GetCDMSpellData()
+            if value == nil then
+                if not data:ClearSpellOverride(containerKey, spellID, key) then return false end
+            elseif not data:SetSpellOverride(containerKey, spellID, key, value) then
+                return false
+            end
+            if ovUI and ovUI.state.containerKey == containerKey and ovUI.state.spellID == spellID then
+                if key == "sizeOverride" then ovUI.sizeDB.sizeOverride = value or 0 end
+                if key == "glowColor" then ovUI.glowColorDB.glowColor = value or { ACCENT_R, ACCENT_G, ACCENT_B, 1 } end
+                for _, widget in pairs(ovUI.widgets) do
+                    if widget._syncDBKey == key and widget.Refresh then widget.Refresh() end
+                end
+            end
+            RefreshCDM()
+            C_Timer.After(0.05, RefreshPreview)
+            return true
+        end,
+    }
+    for _, proxy in ipairs({ ui.proxyDB, ui.sizeDB, ui.glowColorDB }) do
+        history.RegisterProxy(proxy, ui.state.containerDB, binding, nil, ui.state.parentRow)
+    end
+end
+
 ShowOverridePanel = function(parentRow, containerKey, entry, entryIndex)
     if not overridePanel or not entry then return end
 
@@ -1586,6 +1627,7 @@ ShowOverridePanel = function(parentRow, containerKey, entry, entryIndex)
     ui.state.containerDB = GetContainerDB(containerKey)
     ui.state.parentRow = parentRow
     ui.state.entryIndex = entryIndex
+    BindOverrideHistory(ui)
 
     local overrides = spellData:GetSpellOverride(containerKey, spellID) or {}
     ui.glowColorDB.glowColor = overrides.glowColor or { ACCENT_R, ACCENT_G, ACCENT_B, 1 }
