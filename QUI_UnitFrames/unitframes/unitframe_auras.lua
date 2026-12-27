@@ -250,7 +250,7 @@ local function SetupAuraTracking(frame)
         frame:RegisterUnitEvent("UNIT_PET", "player")
     elseif unit == "targettarget" then
         frame:RegisterEvent("PLAYER_TARGET_CHANGED")
-        frame:RegisterEvent("UNIT_TARGET")
+        frame:RegisterUnitEvent("UNIT_TARGET", "target")
     elseif unit:match("^boss%d+$") then
         EnsureBossEngageFrame()
     end
