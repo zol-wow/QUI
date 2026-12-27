@@ -135,6 +135,10 @@ local function RenderEntriesTab(host, state)
     SetSearchContext("Entries")
 
     local containerKey = state and state.activeContainer or nil
+    local gui = QUI and QUI.GUI
+    if (containerKey == "essential" or containerKey == "utility") and gui and gui.SetSearchSection then
+        gui:SetSearchSection(ns.L["Talent Conditions"])
+    end
     if type(containerKey) ~= "string" or containerKey == "" or not _G.QUI_EmbedCDMComposer then
         ModelKit.RenderUnavailable(host, "Entries", " settings unavailable (module not loaded).")
         return false

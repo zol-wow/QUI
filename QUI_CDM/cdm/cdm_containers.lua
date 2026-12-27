@@ -4383,14 +4383,13 @@ ns.CDMContainers = {
         if not specTrackingReady then return end
         SaveSpecProfile(GetCurrentSpecID())
     end,
-    ResnapshotForCurrentSpec = function()
+    ResnapshotForCurrentSpec = function(containerKeys)
         if not ns.CDMSpellData then return end
-        local containerKeys = CDMContainers_API:GetAllContainerKeys()
+        containerKeys = containerKeys or CDMContainers_API:GetAllContainerKeys()
         for _, key in ipairs(containerKeys) do
             local containerDB = GetTrackerSettings(key)
             if IsSpecManagedContainer(containerDB) then
-                containerDB.ownedSpells = nil
-                containerDB.dormantSpells = nil
+                ns.CDMSpellData:PrepareImportedSnapshot(key, containerDB)
             end
         end
         for _, key in ipairs(containerKeys) do
@@ -4398,6 +4397,8 @@ ns.CDMContainers = {
                 ns.CDMSpellData:SnapshotBlizzardCDM(key)
             end
         end
+        ns.CDMContainers.SaveActiveSpecProfile()
+        RefreshAll()
     end,
 
     SeedActiveLoadoutFromSharedSlot = SeedActiveLoadoutFromSharedSlot,
