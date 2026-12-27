@@ -316,6 +316,18 @@ function QUI:SlashCommandOpen(input)
     elseif input and input == "debug" then
         self.db.char.debug.reload = true
         QUI:SafeReload()
+    elseif input == "pick" then
+        if InCombatLockdown() then
+            print("|cff60A5FAQUI:|r " .. ns.L["Click to Edit is unavailable during combat."])
+            return
+        end
+        local ok, reason = self:EnsureOptionsLoaded()
+        if not ok then
+            print("|cff60A5FAQUI:|r " .. ns.L["Options could not be loaded (%s)."]:format(tostring(reason)))
+            return
+        end
+        self.GUI:ToggleElementPicker()
+        return
     elseif input and (input == "layout" or input == "unlock" or input == "editmode") then
         if _G.QUI_ToggleLayoutMode then
             _G.QUI_ToggleLayoutMode()

@@ -7415,7 +7415,7 @@ function GUI:SelectFeatureTile(frame, index, opts)
     if self.PushNavigationHistory and not (opts and opts.noHistory) then self:PushNavigationHistory(frame) end
     GUI.Tooltip:Hide(true)
 
-    if not (opts and opts.searchEntry) and frame._searchBox and frame._searchBox.editBox then
+    if (not (opts and opts.searchEntry) or opts.resolveWidget) and frame._searchBox and frame._searchBox.editBox then
         local box = frame._searchBox.editBox
         if box:GetText() ~= "" then
             box:SetText("")
@@ -7482,7 +7482,7 @@ function GUI:SelectFeatureTile(frame, index, opts)
     local navigationToken = tile._settingsNavigationToken
     local destinationPage = tile._activeSubPageIndex or 1
     local function AfterLayout(callback)
-        local surface = opts and opts.scrollToTop and tile._surfacePagesByPage
+        local surface = opts and (opts.scrollToTop or opts.resolveWidget) and tile._surfacePagesByPage
             and tile._surfacePagesByPage[destinationPage]
         local surfaceKey = surface and surface.getActiveTab and surface.getActiveTab()
         local function GetOwner()
@@ -7491,12 +7491,21 @@ function GUI:SelectFeatureTile(frame, index, opts)
         end
         local owner = GetOwner()
         if not owner or not self.RunWhenSettingsLayoutReady then return end
-        self:RunWhenSettingsLayoutReady(owner, owner._contentBody, function() callback(owner) end, function()
+        -- OnShow can replace a provider's controls before layout settles.
+        -- Reuse a visible widget so revealing a nested editor only runs once.
+        local widget
+        local function ResolveTarget()
+            if opts.resolveWidget and (not widget or not widget:IsVisible()) then
+                widget = opts.resolveWidget(owner._contentBody)
+            end
+            return widget or owner._contentBody
+        end
+        self:RunWhenSettingsLayoutReady(owner, ResolveTarget(), function() callback(owner, widget) end, function()
             return tile._settingsNavigationToken == navigationToken and tile._isActive
                 and (tile._activeSubPageIndex or 1) == destinationPage
                 and (not surfaceKey or surface.getActiveTab() == surfaceKey)
                 and GetOwner() == owner
-        end)
+        end, nil, opts.resolveWidget and ResolveTarget)
     end
 
     local handledSection = false
@@ -7509,8 +7518,8 @@ function GUI:SelectFeatureTile(frame, index, opts)
             sectionId = opts.sectionName,
         })
     end
-    if not handledSection and opts and (opts.scrollToPath or opts.scrollToLabel or opts.scrollToFeatureId or opts.scrollToTop) then
-        AfterLayout(function(owner)
+    if not handledSection and opts and (opts.scrollToPath or opts.scrollToLabel or opts.scrollToFeatureId or opts.scrollToTop or opts.resolveWidget) then
+        AfterLayout(function(owner, widget)
             local root = opts.searchRoot or (opts.scrollToTop and owner._contentBody) or tile._pageFrame
             local scrolledToSection = false
 
@@ -7531,7 +7540,11 @@ function GUI:SelectFeatureTile(frame, index, opts)
                 end
             end
 
-            local target = nil
+            local target = widget
+            if opts.resolveWidget and (not target or not target:IsVisible()) then
+                print("|cff60A5FAQUI:|r " .. ns.L["This setting is no longer available."])
+                return
+            end
             if opts.scrollToPath then
                 target = GUI:_findWidgetByPinnedPath(root, opts.scrollToPath)
             end
@@ -7551,7 +7564,7 @@ function GUI:SelectFeatureTile(frame, index, opts)
                         end
                     end
                 end
-                if opts.pulse then GUI:PulseWidget(target) end
+                if opts.pulse then GUI:PulseWidget(target, opts.resolveWidget and 1.2 or nil) end
             elseif not scrolledToSection and opts.scrollToTop and owner._scrollFrame then
                 JumpScrollTo(owner._scrollFrame, 0)
             end
@@ -7593,6 +7606,7 @@ function GUI:AddSidebarSearchBar(frame)
     container:SetHeight(28)
 
     if GUI.CreateNavigationBackButton then GUI:CreateNavigationBackButton(frame, container) end
+    if GUI.CreateElementPickerButton then GUI:CreateElementPickerButton(frame, container) end
 
     local box = GUI:CreateSearchBox(container)
     box:SetAllPoints(container)
@@ -8515,7 +8529,7 @@ function GUI:GetV2Breadcrumb(tabIndex, subTabIndex, sectionName)
     return parts
 end
 
-function GUI:PulseWidget(widget)
+function GUI:PulseWidget(widget, holdDuration)
     if not widget then return end
     local pulse = widget._pulseOverlay
     if not pulse then
@@ -8532,11 +8546,13 @@ function GUI:PulseWidget(widget)
         fadeIn:SetFromAlpha(0); fadeIn:SetToAlpha(1); fadeIn:SetDuration(0.1); fadeIn:SetOrder(1)
         local hold = ag:CreateAnimation("Alpha")
         hold:SetFromAlpha(1); hold:SetToAlpha(1); hold:SetDuration(0.2); hold:SetOrder(2)
+        pulse._hold = hold
         local fadeOut = ag:CreateAnimation("Alpha")
         fadeOut:SetFromAlpha(1); fadeOut:SetToAlpha(0); fadeOut:SetDuration(0.3); fadeOut:SetOrder(3)
         pulse._anim = ag
     end
     ag:Stop()
+    pulse._hold:SetDuration(holdDuration or 0.2)
     ag:Play()
 end
 
