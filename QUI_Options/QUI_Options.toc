@@ -12,6 +12,24 @@
 
 bootstrap.lua
 
+# Deferred Options-only localization (~5.6k keys kept off the login path).
+# Must load before search_cache.lua, framework.lua, and all settings builders.
+# Self-gated on QUIDB.global.selectedLocale / GetLocale(); apply.lua merges
+# directly into ns.L in-place so existing `local L = ns.L` captures see them
+# and immediately frees the temporary optionsKeys/optionsActive arrays.
+..\QUI\core\locale\options\enUS.lua
+..\QUI\core\locale\options\deDE.lua
+..\QUI\core\locale\options\esES.lua
+..\QUI\core\locale\options\esMX.lua
+..\QUI\core\locale\options\frFR.lua
+..\QUI\core\locale\options\itIT.lua
+..\QUI\core\locale\options\koKR.lua
+..\QUI\core\locale\options\ptBR.lua
+..\QUI\core\locale\options\ruRU.lua
+..\QUI\core\locale\options\zhCN.lua
+..\QUI\core\locale\options\zhTW.lua
+..\QUI\core\locale\options\apply.lua
+
 # File list converted from the old options.xml include manifest.
 # Order is load-bearing. ..\QUI\ paths load files from the main addon
 # (parent-dir TOC entries are client-supported; Blizzard_PTRFeedbackGlue ships them).

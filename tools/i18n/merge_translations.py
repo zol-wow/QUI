@@ -40,7 +40,8 @@ os.chdir(REPO)
 sys.path.insert(0, str(REPO))
 
 from tools.i18n.translate_delta import (  # noqa: E402
-    read_enus, load_existing, write_locale, sha1, STATE, LOCALES, lua_bin, luac_bin,
+    read_enus, read_enus_keys, load_existing, overlay_bytes, overlay_path,
+    keyset_checksum, sha1, STATE, LOCALES, lua_bin,
 )
 
 # Mirrors validate_format.lua's SPEC pattern (no space-flag, positional kept).
@@ -106,54 +107,84 @@ def main():
               f"total={len(existing)} still-missing={len(missing)}")
         return
 
-    write_locale(loc, existing)
-
-    # Reuse the Lua validator as the source of truth for format/escape parity.
+    # Reuse the Lua validator BEFORE touching any committed overlay file.
     pairs = "return {" + "".join(
         f"[{json.dumps(k, ensure_ascii=False)}]={json.dumps(existing[k], ensure_ascii=False)},"
         for k in existing) + "}"
     with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False, encoding="utf-8") as tf:
         tf.write(pairs)
         tf_path = tf.name
-    chk = subprocess.run(
-        [lua_bin(), "-e",
-         'local V=assert(loadfile("tools/i18n/validate_format.lua"))();'
-         f'local d=V.validate(assert(loadfile("{tf_path}"))());'
-         'if #d>0 then for _,x in ipairs(d) do io.stderr:write(x.key.."\\n") end os.exit(1) end'],
-        capture_output=True, text=True)
-    os.unlink(tf_path)
-    if chk.returncode != 0:
-        raise SystemExit(f"{loc}: format parity drift:\n{chk.stderr}")
+    try:
+        chk = subprocess.run(
+            [lua_bin(), "-e",
+             'local V=assert(loadfile("tools/i18n/validate_format.lua"))();'
+             f'local d=V.validate(assert(loadfile("{tf_path}"))());'
+             'if #d>0 then for _,x in ipairs(d) do io.stderr:write(x.key.."\\n") end os.exit(1) end'],
+            capture_output=True, text=True)
+        if chk.returncode != 0:
+            raise SystemExit(f"{loc}: format parity drift:\n{chk.stderr}")
 
-    # The overlay wraps its table in a long-bracket string that only compiles at
-    # login, so `luac -p` on the file alone would pass with a broken table
-    # inside. Load it the way the client does — GetLocale() stubbed to this
-    # locale — which compiles the wrapper AND the inner chunk, and prove the
-    # table actually materialized.
-    #
-    # The table is POSITIONAL: slot N holds the translation of enUS key N, so
-    # "it materialized" is not enough — its length must match enUS's key array
-    # or every ID past the drift point resolves to the wrong English string.
-    # Integer-keys-only is the second half of that proof: a table still keyed
-    # by English text is the retired format and would resolve to nothing.
-    subprocess.run([luac_bin(), "-p", f"core/locale/{loc}.lua"], check=True)
-    subprocess.run(
-        [lua_bin(), "-e",
-         f'GetLocale = function() return "{loc}" end; QUIDB = nil;'
-         f'local ns = {{}};'
-         f'assert(loadfile("core/locale/enUS.lua"))("QUI", ns);'
-         f'local keys = ns.LocaleData and ns.LocaleData.keys;'
-         f'assert(type(keys) == "table" and #keys > 0, '
-         f'"core/locale/enUS.lua produced no ns.LocaleData.keys array");'
-         f'assert(loadfile("core/locale/{loc}.lua"))("QUI", ns);'
-         f'local t = ns.LocaleData and ns.LocaleData.active;'
-         f'assert(type(t) == "table" and next(t), "{loc}: overlay produced no table");'
-         f'for k in pairs(t) do assert(type(k) == "number", '
-         f'"{loc}: overlay is keyed by English text, not positional") end;'
-         f'assert(#t == #keys, "{loc}: overlay holds "..#t.." slots but enUS has "'
-         f'..#keys.." keys — regenerate the overlays (a nil in the LAST slot also '
-         f'truncates #, so every slot must be held)")'],
-        check=True)
+        # Render both overlays to temp files, validate compile + hole-safe slot-by-slot
+        # equivalence against `existing`, and only then atomically replace both overlays.
+        rt_keys = read_enus_keys(bucket="runtime")
+        opt_keys = read_enus_keys(bucket="options")
+        buckets_spec = [
+            ("runtime", "core/locale/enUS.lua", overlay_path(loc, "runtime"),
+             "keys", "active", rt_keys),
+            ("options", "core/locale/options/enUS.lua", overlay_path(loc, "options"),
+             "optionsKeys", "optionsActive", opt_keys),
+        ]
+        staged = []
+        try:
+            os.makedirs(os.path.dirname(overlay_path(loc, "options")), exist_ok=True)
+            for bucket, enus_file, target_file, key_field, active_field, bucket_keys in buckets_spec:
+                body = overlay_bytes(
+                    loc, existing, "tools/i18n/translate_delta.py",
+                    keys=bucket_keys, bucket=bucket, warn_orphans=False)
+                want_sum = keyset_checksum(sorted(bucket_keys))
+                if f"\n-- keyset: {want_sum}\n" not in body:
+                    raise SystemExit(f"{loc} ({bucket}): generated overlay missing expected keyset {want_sum}")
+                tmp_path = target_file + ".merge-tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                staged.append((target_file, tmp_path))
+
+                # Hole-safe compile + full slot-by-slot validation in Lua.
+                subprocess.run(
+                    [lua_bin(), "-e",
+                     f'GetLocale = function() return "{loc}" end; QUIDB = nil;'
+                     f'local expected = assert(loadfile("{tf_path}"))();'
+                     f'local ns = {{}};'
+                     f'assert(loadfile("{enus_file}"))("QUI", ns);'
+                     f'local keys = ns.LocaleData and ns.LocaleData.{key_field};'
+                     f'assert(type(keys) == "table" and #keys > 0, '
+                     f'"{enus_file} produced no ns.LocaleData.{key_field} array");'
+                     f'assert(loadfile("{tmp_path}"))("QUI", ns);'
+                     f'local t = ns.LocaleData and ns.LocaleData.{active_field};'
+                     f'assert(type(t) == "table", "{loc} ({bucket}): overlay produced no table");'
+                     f'for k, v in pairs(t) do '
+                     f'assert(type(k) == "number" and k >= 1 and k <= #keys and k == math.floor(k), '
+                     f'"{loc} ({bucket}): invalid overlay key " .. tostring(k)); '
+                     f'assert(type(v) == "string", '
+                     f'"{loc} ({bucket}): non-string value at slot " .. tostring(k)); '
+                     f'end;'
+                     f'for i = 1, #keys do '
+                     f'local want = expected[keys[i]]; '
+                     f'assert(t[i] == want, '
+                     f'"{loc} ({bucket}): slot " .. i .. " mismatch for key " .. tostring(keys[i])); '
+                     f'end'],
+                    check=True)
+
+            for target_file, tmp_path in staged:
+                os.replace(tmp_path, target_file)
+            staged.clear()
+        finally:
+            for _, tmp_path in staged:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+    finally:
+        if os.path.exists(tf_path):
+            os.unlink(tf_path)
 
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     state[loc] = {k: manifest[k] for k in existing}

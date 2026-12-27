@@ -42,6 +42,7 @@ exclude_files = {
     "tests/taint/parser/ParseLua.lua", "tests/taint/parser/Scope.lua",
     "tests/taint/parser/Util.lua", "tests/taint/parser/strict.lua",
     "core/locale/[a-z][a-z][A-Z][A-Z].lua",
+    "core/locale/options/[a-z][a-z][A-Z][A-Z].lua",
 }
 
 -- Suppress noise from common WoW idioms:

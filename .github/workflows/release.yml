@@ -110,9 +110,9 @@ jobs:
           # a stale enUS.lua on every tag.
           bash tools/i18n/gen_all_caches.sh
 
-          if ! git diff --quiet -- '*/search_cache.lua' core/locale/enUS.lua; then
+          if ! git diff --quiet -- '*/search_cache.lua' core/locale/enUS.lua core/locale/options/enUS.lua; then
             echo "::error::Generated files are stale on this tag. Run 'bash tools/i18n/gen_all_caches.sh' and commit before tagging."
-            git diff --stat -- '*/search_cache.lua' core/locale/enUS.lua
+            git diff --stat -- '*/search_cache.lua' core/locale/enUS.lua core/locale/options/enUS.lua
             exit 1
           fi
 
@@ -120,7 +120,7 @@ jobs:
           # `git checkout .`, which would silently discard anything else in the
           # tree. (No TOC is generated any more: gen_all_caches.sh emitted the
           # ten per-locale addon TOCs until those addons were retired.)
-          git checkout -- '*/search_cache.lua' core/locale/enUS.lua
+          git checkout -- '*/search_cache.lua' core/locale/enUS.lua core/locale/options/enUS.lua
 
       - name: Audit search cache
         run: lua tools/audit_search_cache.lua
@@ -235,6 +235,10 @@ jobs:
             build/QUI/core/locale/deDE.lua
             build/QUI/core/locale/zhTW.lua
             build/QUI/core/locale/locale.lua
+            build/QUI/core/locale/options/enUS.lua
+            build/QUI/core/locale/options/deDE.lua
+            build/QUI/core/locale/options/zhTW.lua
+            build/QUI/core/locale/options/apply.lua
           )
 
           # Every shipped suite folder is a real addon with a bootstrap. The one
