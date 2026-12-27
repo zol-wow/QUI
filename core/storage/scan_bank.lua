@@ -69,6 +69,10 @@ function ScanBank.MarkAllDirty()
     end
 end
 
+function ScanBank.IsDirty()
+    return hasDirty
+end
+
 local function ReadTab(bagID, meta)
     local tab = Storage.ScanCommon.ReadContainer(bagID, Storage.ScanCommon.MakePendingHandler(bagID, ScanBank.MarkDirty))
     if meta then

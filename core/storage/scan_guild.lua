@@ -23,10 +23,15 @@ end
 
 function ScanGuild.OnGuildBankClosed()
     guildKey = nil
+    hasDirty = false
 end
 
 function ScanGuild.MarkDirty()
     hasDirty = true
+end
+
+function ScanGuild.IsDirty()
+    return hasDirty and guildKey ~= nil
 end
 
 local function ReadTab(tab, name, icon, remainingWithdrawals)

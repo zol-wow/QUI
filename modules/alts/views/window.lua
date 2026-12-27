@@ -366,6 +366,9 @@ function Window.Toggle()
     if win:IsShown() then
         win:Hide()
     else
+        if ns.Storage and ns.Storage.FlushPending then
+            ns.Storage.FlushPending("alts")
+        end
         Reskin()
         win:Show()
         SelectTab(activeTab or (tabs[1] and tabs[1].id))

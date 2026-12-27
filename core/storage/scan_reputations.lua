@@ -25,6 +25,13 @@ function ScanReputations.OnFactionStandingChanged(factionID)
     hasDirty = true
 end
 
+function ScanReputations.IsDirty()
+    if not hasDirty then return false end
+    if not (C_Reputation and C_Reputation.GetNumFactions) then return false end
+    if fullDirty and InCombatLockdown and InCombatLockdown() then return false end
+    return true
+end
+
 local function ReadEntry(data)
     local entry = {
         standing = data.reaction,

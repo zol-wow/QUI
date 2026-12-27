@@ -176,6 +176,7 @@ local function RenderCategoryHeaders(headers, xOff)
 end
 
 local RunScheduledRepaint
+local SyncLiveBagConsumer
 local ScheduleRefresh = Bags.Chassis.MakeScheduleRefresh(
     function() return win end,
     function() RunScheduledRepaint() end)
@@ -246,11 +247,18 @@ local function EnsureWindow()
         onClose = function(w)
             w:SetScript("OnUpdate", nil)
             w._updateScheduled = false
+            if Storage and Storage.SetLiveBagConsumer then
+                Storage.SetLiveBagConsumer(false)
+            end
         end,
         onUserClose = function() BagWindow.Hide() end,
         compactSearch = true,
         onChromeChanged = function() ScheduleRefresh() end,
     })
+
+    if win.HookScript then
+        win:HookScript("OnShow", SyncLiveBagConsumer)
+    end
 
     win._money = win._footer:CreateFontString(nil, "ARTWORK")
     win._money:SetPoint("RIGHT", -8, 0)
@@ -1011,11 +1019,27 @@ RunScheduledRepaint = function()
     if currency then UpdateCurrencyBar() end
 end
 
+local function IsWindowEffectivelyVisible()
+    if not win then return false end
+    if win.IsVisible then return win:IsVisible() and true or false end
+    return win:IsShown() and true or false
+end
+
+SyncLiveBagConsumer = function()
+    if Storage and Storage.SetLiveBagConsumer then
+        Storage.SetLiveBagConsumer(IsWindowEffectivelyVisible() and viewedCharacter == nil)
+    end
+end
+
 function BagWindow.Show()
     EnsureWindow()
     local wasShown = win:IsShown()
     if not wasShown then viewedCharacter = nil end
+    if viewedCharacter == nil and Storage and Storage.FlushPending then
+        Storage.FlushPending("bags")
+    end
     win:Show()
+    SyncLiveBagConsumer()
     if not wasShown and PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_OPEN then
         PlaySound(SOUNDKIT.IG_BACKPACK_OPEN)
     end
@@ -1031,22 +1055,27 @@ function BagWindow.Hide()
             PlaySound(SOUNDKIT.IG_BACKPACK_CLOSE)
         end
     end
+    SyncLiveBagConsumer()
 end
 
 function BagWindow.FocusItem(itemID, ownerKey)
     EnsureWindow()
     local wasShown = win:IsShown()
+    if ownerKey == nil or ownerKey == Storage.Store.GetCurrentCharacterKey() then
+        viewedCharacter = nil
+        if Storage and Storage.FlushPending then
+            Storage.FlushPending("bags")
+        end
+    else
+        viewedCharacter = ownerKey
+    end
     if not wasShown then
         win:Show()
         if PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_OPEN then
             PlaySound(SOUNDKIT.IG_BACKPACK_OPEN)
         end
     end
-    if ownerKey == nil or ownerKey == Storage.Store.GetCurrentCharacterKey() then
-        viewedCharacter = nil
-    else
-        viewedCharacter = ownerKey
-    end
+    SyncLiveBagConsumer()
     focusItemID = itemID
     if C_Timer and C_Timer.After then
         C_Timer.After(3, function()
@@ -1068,12 +1097,20 @@ function BagWindow.IsShown()
     return win ~= nil and win:IsShown()
 end
 
+function BagWindow.IsLiveShown()
+    return IsWindowEffectivelyVisible() and viewedCharacter == nil
+end
+
 function BagWindow.SetViewedCharacter(key)
     if key == nil or key == Storage.Store.GetCurrentCharacterKey() then
         viewedCharacter = nil
+        if Storage and Storage.FlushPending then
+            Storage.FlushPending("bags")
+        end
     else
         viewedCharacter = key
     end
+    SyncLiveBagConsumer()
     BagWindow.Refresh()
 end
 

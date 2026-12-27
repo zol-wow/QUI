@@ -15,6 +15,9 @@ Alts.IsEnabled = IsEnabled
 
 local function Refresh()
     if not started then return end
+    if ns.Storage and ns.Storage.RefreshAltsEvents then
+        ns.Storage.RefreshAltsEvents()
+    end
     if not IsEnabled() then
         if Alts.Window and Alts.Window.IsShown() then
             Alts.Window.Hide()
