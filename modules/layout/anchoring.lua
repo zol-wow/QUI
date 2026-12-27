@@ -2004,6 +2004,45 @@ local function PinCastbarAnchor(key, frame, pt, target, relPt, x, y)
     ns.Helpers.PinFrameToTargetAbsolute(frame, pt, target, relPt, x * scale / uiScale, y * scale / uiScale)
 end
 
+local function ScheduleAnchorRoundedRefresh(frame)
+    local uikit = ns.UIKit
+    if not (frame and uikit and uikit.ScheduleRefreshRoundedSurfaces) then return end
+    if type(frame) == "table" and not frame.GetObjectType then
+        for i = 1, #frame do
+            if frame[i] then
+                uikit.ScheduleRefreshRoundedSurfaces(frame[i])
+            end
+        end
+        return
+    end
+    uikit.ScheduleRefreshRoundedSurfaces(frame)
+end
+
+local function ScheduleAnchoredDescendantsRoundedRefresh(rootKey)
+    local anchoringDB = QUICore and QUICore.db and QUICore.db.profile
+        and QUICore.db.profile.frameAnchoring
+    if not anchoringDB or not rootKey then return end
+    local visited = { [rootKey] = true }
+    local queue = { rootKey }
+    local head = 1
+    while head <= #queue do
+        local parentKey = queue[head]
+        head = head + 1
+        for childKey, childSettings in pairs(anchoringDB) do
+            if not visited[childKey] and type(childSettings) == "table"
+                and childSettings.parent == parentKey then
+                visited[childKey] = true
+                queue[#queue + 1] = childKey
+                local childFrame = childKey == "bossFrames" and FRAME_RESOLVERS.bossFrames()
+                    or ResolveFrameForKey(childKey)
+                if childFrame then
+                    ScheduleAnchorRoundedRefresh(childFrame)
+                end
+            end
+        end
+    end
+end
+
 local function AnchorOrPin(key, frame, pt, parentFrame, relPt, x, y)
     local live, mover = LiveAuraContainerFor(key)
     if live then
@@ -2016,18 +2055,26 @@ local function AnchorOrPin(key, frame, pt, parentFrame, relPt, x, y)
                 pendingAnchoredFrameUpdateAfterCombat = true
             else
                 PinCastbarAnchor(key, live, pt, parentFrame, relPt, x, y)
+                ScheduleAnchorRoundedRefresh(live)
+                ScheduleAnchoredDescendantsRoundedRefresh(key)
             end
-            if mover then PinCastbarAnchor(key, mover, pt, parentFrame, relPt, x, y) end
+            if mover then
+                PinCastbarAnchor(key, mover, pt, parentFrame, relPt, x, y)
+                ScheduleAnchorRoundedRefresh(mover)
+            end
             return
         end
         ns.SafeCallMethod("best-effort-style", live, "ClearAllPoints")
         ns.SafeCallMethod("best-effort-style", live, "SetPoint", pt, parentFrame, relPt, x, y)
+        ScheduleAnchorRoundedRefresh(live)
+        ScheduleAnchoredDescendantsRoundedRefresh(key)
         if mover then
             local moverParent = parentFrame
             if moverParent and moverParent._quiHostMover then
                 moverParent = moverParent._quiHostMover
             end
             SmoothSetPoint(mover, pt, moverParent, relPt, x, y)
+            ScheduleAnchorRoundedRefresh(mover)
         end
         return
     end
@@ -2036,6 +2083,8 @@ local function AnchorOrPin(key, frame, pt, parentFrame, relPt, x, y)
     end
     if HasCastbarAnchor(key) then
         PinCastbarAnchor(key, frame, pt, parentFrame, relPt, x, y)
+        ScheduleAnchorRoundedRefresh(frame)
+        ScheduleAnchoredDescendantsRoundedRefresh(key)
         return
     end
     pinnedAnchorFrames[frame] = nil
@@ -2044,9 +2093,13 @@ local function AnchorOrPin(key, frame, pt, parentFrame, relPt, x, y)
             or (IsDynamicSizeAnchorKey(key) and not FrameSelfRestricts(frame)))
     then
         ns.Helpers.PinFrameToTargetAbsolute(frame, pt, parentFrame, relPt, x, y)
+        ScheduleAnchorRoundedRefresh(frame)
+        ScheduleAnchoredDescendantsRoundedRefresh(key)
         return
     end
     SmoothSetPoint(frame, pt, parentFrame, relPt, x, y)
+    ScheduleAnchorRoundedRefresh(frame)
+    ScheduleAnchoredDescendantsRoundedRefresh(key)
 end
 
 function QUI_Anchoring:ApplyFrameAnchor(key, settings)
@@ -2847,6 +2900,7 @@ _G.QUI_UpdateFramesAnchoredTo = function(targetKeyOrFrame)
             end
         end
     end
+    ScheduleAnchoredDescendantsRoundedRefresh(targetKey)
 end
 
 if ns.Registry then

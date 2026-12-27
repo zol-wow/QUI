@@ -3693,7 +3693,11 @@ function GUI:CreateFormDropdown(parent, label, options, dbKey, dbTable, onChange
 
     local function SetDropdownBorderColor(r, g, b, a)
         if rounded then
-            rounded:SetColors({ r, g, b, a or 1 }, { dropdown.bg:GetVertexColor() })
+            if rounded.SetBorderColor then
+                rounded:SetBorderColor(r, g, b, a)
+            else
+                rounded:SetColors({ r, g, b, a }, { dropdown.bg:GetVertexColor() })
+            end
         elseif useUIKitBorders then
             UIKit.UpdateBorderLines(dropdown, 1, r, g, b, a or 1, false)
         else
@@ -5800,7 +5804,10 @@ function GUI:CreateMainFrame()
     titleBar:EnableMouse(true)
     titleBar:RegisterForDrag("LeftButton")
     titleBar:SetScript("OnDragStart", function() frame:StartMoving() end)
-    titleBar:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+    titleBar:SetScript("OnDragStop", function()
+        frame:StopMovingOrSizing()
+        if UIKit.RefreshRoundedSurfaces then UIKit.RefreshRoundedSurfaces(frame) end
+    end)
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     SetFont(title, 14, "OUTLINE", C.accentLight)
@@ -6453,6 +6460,7 @@ function GUI:CreateMainFrame()
             gripTexture:Show()
             self.isResizing = false
             self:SetScript("OnUpdate", nil)
+            if UIKit.RefreshRoundedSurfaces then UIKit.RefreshRoundedSurfaces(frame) end
 
             if QUI.QUICore and QUI.QUICore.db then
                 QUI.QUICore.db.profile.configPanelWidth = frame:GetWidth()
@@ -6616,7 +6624,12 @@ function GUI:ShowExportPopup(title, exportString)
         popup:EnableMouse(true)
         popup:RegisterForDrag("LeftButton")
         popup:SetScript("OnDragStart", popup.StartMoving)
-        popup:SetScript("OnDragStop", popup.StopMovingOrSizing)
+        popup:SetScript("OnDragStop", function(self)
+            self:StopMovingOrSizing()
+            if UIKit and UIKit.RefreshRoundedSurfaces then
+                UIKit.RefreshRoundedSurfaces(self)
+            end
+        end)
         CreateBackdrop(popup, {0.08, 0.10, 0.14, 0.98}, {C.accent[1], C.accent[2], C.accent[3], 1})
 
         popup.title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")

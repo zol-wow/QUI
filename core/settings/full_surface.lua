@@ -392,6 +392,10 @@ function FullSurface.SetInlinePreviewCollapsed(parent, collapsed)
             parent:Show()
         end
     end
+    if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+        local container = (parent.GetParent and parent:GetParent()) or parent
+        ns.UIKit.ScheduleRefreshRoundedSurfaces(container)
+    end
     return true
 end
 
@@ -756,6 +760,9 @@ function FullSurface.CreateDockedPreviewPanel(opts)
     end)
     header:SetScript("OnDragStop", function()
         panel:StopMovingOrSizing()
+        if UIKit and UIKit.ScheduleRefreshRoundedSurfaces then
+            UIKit.ScheduleRefreshRoundedSurfaces(panel)
+        end
     end)
     header:SetScript("OnEnter", function() SetBandColor(bandHover) end)
     header:SetScript("OnLeave", function() SetBandColor(bandColor) end)
@@ -859,6 +866,9 @@ function FullSurface.CreateDockedPreviewPanel(opts)
             local point, relTo, relPoint, x, y = window:GetPoint(1)
             if point then
                 window:SetPoint(point, relTo, relPoint, (x or 0) - (overflowPx / ws), y or 0)
+                if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(window)
+                end
                 panel:SetPoint("TOPLEFT", window, "TOPRIGHT", GAP, 0)
                 return
             end
@@ -940,6 +950,9 @@ function FullSurface.CreateDockedPreviewPanel(opts)
     grip:SetScript("OnMouseUp", function(self)
         self:SetScript("OnUpdate", nil)
         Reflow()
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(panel)
+        end
     end)
     panel:HookScript("OnHide", CancelGripDrag)
 
@@ -962,6 +975,9 @@ function FullSurface.CreateDockedPreviewPanel(opts)
         panel:ClearAllPoints()
         UpdateHeaderButtons()
         Reflow()
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(panel)
+        end
     end
     P.header = header
     P.dockButton = dockBtn

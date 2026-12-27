@@ -236,9 +236,38 @@ local function CreateScrollableContent(parent)
     scrollFrame:SetScript("OnSizeChanged", function(self, width, height)
         content:SetWidth(width)
     end)
-
     local scrollBar = scrollFrame.ScrollBar
+    local nativeScrollDragging = false
+    if scrollFrame.HookScript then
+        scrollFrame:HookScript("OnVerticalScroll", function(self)
+            local kit = ns.UIKit
+            local ctl = kit and kit.GetSmoothScroll and kit.GetSmoothScroll(self)
+            if ctl and ctl.writing then return end
+            if nativeScrollDragging or (scrollBar and scrollBar.IsDraggingThumb and scrollBar:IsDraggingThumb()) then return end
+            if kit and kit.ScheduleRefreshRoundedSurfaces then
+                kit.ScheduleRefreshRoundedSurfaces(content)
+            end
+        end)
+    end
+
     if scrollBar then
+        if scrollBar.HookScript then
+            scrollBar:HookScript("OnMouseDown", function()
+                nativeScrollDragging = true
+                local kit = ns.UIKit
+                local ctl = kit and kit.GetSmoothScroll and kit.GetSmoothScroll(scrollFrame)
+                if ctl and ctl.Cancel then ctl:Cancel() end
+            end)
+            scrollBar:HookScript("OnMouseUp", function()
+                nativeScrollDragging = false
+                if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(content)
+                end
+            end)
+            scrollBar:HookScript("OnHide", function()
+                nativeScrollDragging = false
+            end)
+        end
         scrollBar:SetPoint("TOPLEFT", scrollFrame, "TOPRIGHT", 4, -16)
         scrollBar:SetPoint("BOTTOMLEFT", scrollFrame, "BOTTOMRIGHT", 4, 16)
 
@@ -564,6 +593,11 @@ local function CreateCollapsiblePage(parent, pad, topOffset)
             cy = cy - s:GetHeight() - 4
         end
         parent:SetHeight(math.abs(cy) + 20)
+        if UIKit and UIKit.ScheduleRefreshRoundedSurfaces then
+            UIKit.ScheduleRefreshRoundedSurfaces(parent)
+        elseif UIKit and UIKit.RefreshRoundedSurfaces then
+            UIKit.RefreshRoundedSurfaces(parent)
+        end
     end
 
     local function CreateCollapsible(title, contentHeight, buildFunc)
@@ -654,6 +688,11 @@ local function CreateTilePage(parent, pad, topOffset)
             cy = cy - s:GetHeight() - 4
         end
         parent:SetHeight(math.abs(cy) + 20)
+        if UIKit and UIKit.ScheduleRefreshRoundedSurfaces then
+            UIKit.ScheduleRefreshRoundedSurfaces(parent)
+        elseif UIKit and UIKit.RefreshRoundedSurfaces then
+            UIKit.RefreshRoundedSurfaces(parent)
+        end
     end
 
     local function CreateCollapsible(title, contentHeight, buildFunc)

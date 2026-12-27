@@ -813,6 +813,9 @@ function M.functions.applyFrameSettings(f, entry)
 		if sc and f.SetScale then f:SetScale(sc) end
 	end
 	c.applyingLayout = false
+	if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+		ns.UIKit.ScheduleRefreshRoundedSurfaces(f)
+	end
 end
 
 function M.functions.StoreFramePosition(f, entry)
@@ -1033,6 +1036,9 @@ function M.functions.createHooks(root, entry)
 		c.dragging = false
 		M.functions.StoreFramePosition(root, panel)
 		if panel.keepTwoPointSize or usesNativePlacement(root, panel) then M.functions.applyFrameSettings(root, panel) end
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(root)
+		end
 	end
 
 	local function pushScale(next)
@@ -1046,6 +1052,9 @@ function M.functions.createHooks(root, entry)
 			securePlace(root, nil, nil, nil, next)
 		elseif root.SetScale then
 			root:SetScale(next)
+		end
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(root)
 		end
 	end
 
@@ -1320,6 +1329,9 @@ function M.functions.createHooks(root, entry)
 			if sc and self.SetScale then self:SetScale(sc) end
 		end
 		c.applyingLayout = false
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(self)
+		end
 	end
 
 	local reassertQueued = false

@@ -462,7 +462,7 @@ local function ApplyTooltipChrome(tooltip)
 
     if SkinBase.ApplyChromeBackdrop then
         SkinBase.ApplyChromeBackdrop(frame, {
-            radius = 6, background = true, borderPixels = thickness,
+            radius = 6, background = true, borderPixels = thickness, trackPosition = true,
             borderColor = { sr, sg, sb, sa }, bgColor = { bgr, bgg, bgb, bga },
         })
     else
