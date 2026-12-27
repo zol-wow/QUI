@@ -143,7 +143,8 @@ local function PageCatalog(tile, index)
     tile._navigationCatalog = tile._navigationCatalog or {}
     local cached = tile._navigationCatalog[index]
     if cached and not dynamicSections then return cached.sections, cached.tabs end
-    local catalog = ns.QUI_OptionsNavigationCatalog or {}
+    local catalog = (ns.GetOptionsNavigationCatalog and ns.GetOptionsNavigationCatalog())
+        or ns.QUI_OptionsNavigationCatalog or {}
     local sections, tabs, seen = dynamicSections or {}, {}, {}
     if config.featureIds then
         for _, item in ipairs(config.featureIds) do

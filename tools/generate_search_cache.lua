@@ -247,15 +247,57 @@ local function should_load_script(path)
     return false
 end
 
-local function make_auto_table()
-    return setmetatable({}, {
+local function make_auto_table(root_path)
+    local tbl = {}
+    local function observe_table(node, path, seen)
+        if type(node) ~= "table" or type(path) ~= "string" then
+            return
+        end
+        local gui = _G.QUI and _G.QUI.GUI
+        if gui and gui._dbPathIndex and type(gui.RegisterSearchDBTablePath) == "function" then
+            gui:RegisterSearchDBTablePath(node, path)
+        end
+        if getmetatable(node) == nil then
+            setmetatable(node, {
+                __newindex = function(t, k, v)
+                    rawset(t, k, v)
+                    if type(k) == "string" and type(v) == "table" then
+                        observe_table(v, path .. "." .. k)
+                    end
+                end,
+            })
+        end
+        seen = seen or {}
+        if seen[node] then
+            return
+        end
+        seen[node] = true
+        for k, v in pairs(node) do
+            if type(k) == "string" and type(v) == "table" then
+                observe_table(v, path .. "." .. k, seen)
+            end
+        end
+        seen[node] = nil
+    end
+    return setmetatable(tbl, {
         __index = function(t, k)
             if type(k) == "number" then
                 return nil
             end
-            local value = make_auto_table()
+            local child_path = (type(root_path) == "string" and type(k) == "string")
+                and (root_path .. "." .. k) or nil
+            local value = make_auto_table(child_path)
             rawset(t, k, value)
+            if child_path then
+                observe_table(value, child_path)
+            end
             return value
+        end,
+        __newindex = function(t, k, v)
+            rawset(t, k, v)
+            if type(root_path) == "string" and type(k) == "string" and type(v) == "table" then
+                observe_table(v, root_path .. "." .. k)
+            end
         end,
     })
 end
@@ -885,7 +927,7 @@ _G.C_Timer = {
 -- errors, and the failed build knocks the page's labels out of the cache).
 _G.QUI_SEARCH_HARVEST = true
 
-local profile_db = make_auto_table()
+local profile_db = make_auto_table("profile")
 profile_db.damageMeter.native.windows[1] = {}
 profile_db.general.showOptionTooltips = true
 profile_db.quiGroupFrames = {
@@ -907,8 +949,8 @@ profile_db.quiGroupFrames = {
 _G.QUI = {
     db = {
         profile = profile_db,
-        char = make_auto_table(),
-        global = make_auto_table(),
+        char = make_auto_table("char"),
+        global = make_auto_table("global"),
         GetProfiles = function(self)
             local names = {}
             local profiles = self and self.sv and self.sv.profiles or {}
@@ -1021,7 +1063,14 @@ do
     -- identity fallback below is exactly what that lookup always produced,
     -- with no table to load. Emitting the KEY is the requirement here; see the
     -- comment above and tests/unit/search_cache_locale_consistency_test.lua.
-    ns.L = setmetatable({}, { __index = function(_, key) return key end })
+    local function IdentityLocaleIndex(_, key)
+        return key
+    end
+    ns.L = setmetatable({}, {
+        _quiIdentityLocale = true,
+        _quiIdentityIndex = IdentityLocaleIndex,
+        __index = IdentityLocaleIndex,
+    })
 end
 
 local function build_lsm_options(kind, fallback)
@@ -2807,12 +2856,480 @@ end
 local settings_schema   = pack_emit.derive_schema(settings_entries)
 local navigation_schema = pack_emit.derive_schema(navigation_entries)
 
-local packed = table.concat({
-    "{settings=", pack_emit.rows(settings_entries, settings_schema),
-    ",navigation=", pack_emit.rows(navigation_entries, navigation_schema),
-    ",version=1}",
-})
+local function encode_compact_navigation_catalog(catalog)
+    local str_freq = {}
+    local ctx_freq = {}
+    local function count_str(value)
+        if type(value) == "string" then
+            str_freq[value] = (str_freq[value] or 0) + 1
+        end
+    end
+    local function count_sections(sections)
+        if type(sections) ~= "table" then return end
+        for _, sec in ipairs(sections) do
+            count_str(sec.label)
+            if sec.id ~= sec.label then
+                count_str(sec.id)
+            end
+            if type(sec.contexts) == "table" then
+                local q = pack_emit.quote(sec.contexts)
+                ctx_freq[q] = (ctx_freq[q] or 0) + 1
+            end
+        end
+    end
 
+    local feature_ids = {}
+    for id, record in pairs(catalog) do
+        feature_ids[#feature_ids + 1] = id
+        count_sections(record.sections)
+        for _, tab in ipairs(record.tabs or {}) do
+            count_str(tab.key)
+            count_str(tab.label)
+            count_sections(tab.sections)
+        end
+    end
+    table.sort(feature_ids)
+
+    local strs = {}
+    for s, freq in pairs(str_freq) do
+        local q = pack_emit.quote(s)
+        if freq >= 2 and (#q * freq > #q + 1 + freq * 4) then
+            strs[#strs + 1] = { s = s, freq = freq, q = q }
+        end
+    end
+    table.sort(strs, function(a, b)
+        if a.freq ~= b.freq then return a.freq > b.freq end
+        return a.s < b.s
+    end)
+    local str_id, str_pool = {}, {}
+    for i, item in ipairs(strs) do
+        str_id[item.s] = i
+        str_pool[i] = item.q
+    end
+
+    local ctxs = {}
+    for q, freq in pairs(ctx_freq) do
+        if freq >= 2 then
+            ctxs[#ctxs + 1] = { q = q, freq = freq }
+        end
+    end
+    table.sort(ctxs, function(a, b)
+        if a.freq ~= b.freq then return a.freq > b.freq end
+        return a.q < b.q
+    end)
+    local ctx_id, ctx_pool = {}, {}
+    for i, item in ipairs(ctxs) do
+        ctx_id[item.q] = i
+        ctx_pool[i] = item.q
+    end
+
+    local function enc_str(value)
+        if value == nil then return "0" end
+        local id = str_id[value]
+        if id then return tostring(id) end
+        return pack_emit.quote(value)
+    end
+    local function enc_ctx(value)
+        if value == nil then return "0" end
+        local q = pack_emit.quote(value)
+        local id = ctx_id[q]
+        if id then return tostring(id) end
+        return q
+    end
+    local function enc_sections(sections)
+        assert(type(sections) == "table", "encode_compact_navigation_catalog: expected table for sections")
+        if #sections == 0 then
+            return "0"
+        end
+        local parts = {}
+        for i, sec in ipairs(sections) do
+            assert(type(sec) == "table" and sec.id ~= nil,
+                "encode_compact_navigation_catalog: section missing id")
+            if sec.id ~= sec.label then
+                parts[i] = "{" .. enc_str(sec.label) .. "," .. enc_ctx(sec.contexts) .. "," .. enc_str(sec.id) .. "}"
+            else
+                parts[i] = "{" .. enc_str(sec.label) .. "," .. enc_ctx(sec.contexts) .. "}"
+            end
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    local function enc_tabs(tabs)
+        assert(type(tabs) == "table", "encode_compact_navigation_catalog: expected table for tabs")
+        if #tabs == 0 then
+            return "0"
+        end
+        local parts = {}
+        for i, tab in ipairs(tabs) do
+            assert(type(tab) == "table", "encode_compact_navigation_catalog: expected table for tab")
+            parts[i] = "{" .. enc_str(tab.key) .. "," .. enc_str(tab.label) .. "," .. enc_sections(tab.sections) .. "}"
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+
+    local entries = {}
+    for i, id in ipairs(feature_ids) do
+        local record = catalog[id]
+        entries[i] = "[" .. pack_emit.quote(id) .. "]={" .. enc_sections(record.sections) .. "," .. enc_tabs(record.tabs) .. "}"
+    end
+
+    return table.concat({
+        "(function()",
+        "local S={" .. table.concat(str_pool, ",") .. "}",
+        "local C={" .. table.concat(ctx_pool, ",") .. "}",
+        "local TY=type",
+        "local function rs(v) if TY(v)=='number' then return S[v] end return v end",
+        "local function ds(list)",
+        "if list==0 then return {} end",
+        "local out={}",
+        "for i=1,#list do",
+        "local s=list[i];local l=rs(s[1]);local c=s[2]",
+        "if c==0 then c=nil elseif TY(c)=='number' then c=C[c] end",
+        "out[i]={id=s[3] and rs(s[3]) or l,label=l,contexts=c}",
+        "end",
+        "return out",
+        "end",
+        "local function dt(list)",
+        "if list==0 then return {} end",
+        "local out={}",
+        "for i=1,#list do",
+        "local t=list[i]",
+        "out[i]={key=rs(t[1]),label=rs(t[2]),sections=ds(t[3])}",
+        "end",
+        "return out",
+        "end",
+        "local raw={" .. table.concat(entries, ",\n") .. "}",
+        "local cat={}",
+        "for id,rec in pairs(raw) do cat[id]={sections=ds(rec[1]),tabs=dt(rec[2])} end",
+        "return cat",
+        "end)()",
+    }, "\n")
+end
+
+local function encode_compact_search_cache(s_rows, s_schema, n_rows, n_schema)
+    local function slot_of(schema, field)
+        for i = 1, #schema do
+            if schema[i] == field then return i end
+        end
+        return nil
+    end
+
+    local cat_slot = assert(slot_of(s_schema, "category"))
+    local feat_slot = assert(slot_of(s_schema, "featureId"))
+    local prov_slot = assert(slot_of(s_schema, "providerKey"))
+    local wd_slot = assert(slot_of(s_schema, "widgetDescriptor"))
+    local wt_slot = assert(slot_of(s_schema, "widgetType"))
+
+    -- Classify each schema column by observed value types so string/table
+    -- columns can use integer pool indices + 0 for absent without ever
+    -- colliding with numeric columns (e.g. tabIndex, subTabIndex, subPageIndex).
+    local function classify_columns(rows, schema, has_wd)
+        local kind = {}
+        for i = 1, #schema do
+            local col = schema[i]
+            if has_wd and col == "widgetDescriptor" then
+                kind[i] = "wd"
+            else
+                local saw_str, saw_tbl, saw_other = false, false, false
+                for r = 1, #rows do
+                    local v = rows[r][col]
+                    if v == false then
+                        error(("encode_compact_search_cache: row %d field %q holds literal false"):format(r, col), 0)
+                    elseif v ~= nil then
+                        local tv = type(v)
+                        if tv == "string" then
+                            saw_str = true
+                        elseif tv == "table" then
+                            saw_tbl = true
+                        else
+                            saw_other = true
+                        end
+                    end
+                end
+                if saw_str and not saw_tbl and not saw_other then
+                    kind[i] = "str"
+                elseif saw_tbl and not saw_str and not saw_other then
+                    kind[i] = "tbl"
+                else
+                    kind[i] = "raw"
+                end
+            end
+        end
+        return kind
+    end
+
+    local s_col_kind = classify_columns(s_rows, s_schema, true)
+    local n_col_kind = classify_columns(n_rows, n_schema, false)
+
+    local STANDARD_WD_KEYS = {
+        kind = true, dbPath = true, dbKey = true, featureId = true,
+        category = true, providerKey = true, options = true, min = true,
+        max = true, step = true, fallbackDbPath = true, dropdownOptions = true,
+    }
+
+    local function can_compact_bound_wd(row, wd)
+        if type(wd) ~= "table" then return false end
+        if wd.dbPath == nil and wd.dbKey == nil then return false end
+        if wd.dbPath ~= nil and type(wd.dbPath) ~= "string" then return false end
+        if wd.dbKey ~= nil and type(wd.dbKey) ~= "string" then return false end
+        if wd.fallbackDbPath ~= nil and type(wd.fallbackDbPath) ~= "string" then return false end
+        if wd.min ~= nil and type(wd.min) ~= "number" then return false end
+        if wd.max ~= nil and type(wd.max) ~= "number" then return false end
+        if wd.step ~= nil and type(wd.step) ~= "number" then return false end
+        if wd.options ~= nil and type(wd.options) ~= "table" then return false end
+        if wd.dropdownOptions ~= nil and type(wd.dropdownOptions) ~= "table" then return false end
+        -- If any row-inherited field is explicitly nil on wd while non-nil on row,
+        -- fall back to a plain keyed table to remain 100% lossless.
+        if wd.kind == nil and row.widgetType ~= nil then return false end
+        if wd.featureId == nil and row.featureId ~= nil then return false end
+        if wd.category == nil and row.category ~= nil then return false end
+        if wd.providerKey == nil and row.providerKey ~= nil then return false end
+        return true
+    end
+
+    local function wd_extra_fields(row, wd)
+        local extra = nil
+        if wd.kind ~= row.widgetType then
+            extra = extra or {}; extra.kind = wd.kind
+        end
+        if wd.featureId ~= row.featureId then
+            extra = extra or {}; extra.featureId = wd.featureId
+        end
+        if wd.category ~= row.category then
+            extra = extra or {}; extra.category = wd.category
+        end
+        if wd.providerKey ~= row.providerKey then
+            extra = extra or {}; extra.providerKey = wd.providerKey
+        end
+        for k, v in pairs(wd) do
+            if not STANDARD_WD_KEYS[k] and not (type(k) == "string" and k:sub(1, 1) == "_") then
+                extra = extra or {}; extra[k] = v
+            end
+        end
+        return extra
+    end
+
+    local str_freq, tbl_freq = {}, {}
+    local function count_str(v)
+        if type(v) == "string" then str_freq[v] = (str_freq[v] or 0) + 1 end
+    end
+    local function count_tbl(t)
+        if type(t) == "table" then
+            local q = pack_emit.quote(t)
+            tbl_freq[q] = (tbl_freq[q] or 0) + 1
+        end
+    end
+
+    local function tally_group(rows, schema, col_kind)
+        for r = 1, #rows do
+            local row = rows[r]
+            for i = 1, #schema do
+                local v = row[schema[i]]
+                local k = col_kind[i]
+                if k == "str" then
+                    count_str(v)
+                elseif k == "tbl" then
+                    count_tbl(v)
+                elseif k == "wd" and type(v) == "table" then
+                    if can_compact_bound_wd(row, v) then
+                        count_str(v.dbPath)
+                        count_str(v.dbKey)
+                        count_str(v.fallbackDbPath)
+                        if type(v.options) == "table" and (v.kind == "dropdown" or next(v.options) ~= nil) then
+                            count_tbl(v.options)
+                        end
+                        if type(v.dropdownOptions) == "table" and next(v.dropdownOptions) ~= nil then
+                            count_tbl(v.dropdownOptions)
+                        end
+                    else
+                        count_tbl(v)
+                    end
+                end
+            end
+        end
+    end
+
+    tally_group(s_rows, s_schema, s_col_kind)
+    tally_group(n_rows, n_schema, n_col_kind)
+
+    local strs = {}
+    for s, freq in pairs(str_freq) do
+        local q = pack_emit.quote(s)
+        if freq >= 2 and (#q * freq > #q + 1 + freq * 4) then
+            strs[#strs + 1] = { s = s, freq = freq, q = q }
+        end
+    end
+    table.sort(strs, function(a, b)
+        if a.freq ~= b.freq then return a.freq > b.freq end
+        return a.s < b.s
+    end)
+    local str_id, str_pool = {}, {}
+    for i, item in ipairs(strs) do
+        str_id[item.s] = i
+        str_pool[i] = item.q
+    end
+
+    local tbls = {}
+    for q, freq in pairs(tbl_freq) do
+        if freq >= 2 then
+            tbls[#tbls + 1] = { q = q, freq = freq }
+        end
+    end
+    table.sort(tbls, function(a, b)
+        if a.freq ~= b.freq then return a.freq > b.freq end
+        return a.q < b.q
+    end)
+    local tbl_id, tbl_pool = {}, {}
+    for i, item in ipairs(tbls) do
+        tbl_id[item.q] = i
+        tbl_pool[i] = item.q
+    end
+
+    local function enc_str(v)
+        if v == nil then return "0" end
+        local id = str_id[v]
+        if id then return tostring(id) end
+        return pack_emit.quote(v)
+    end
+    local function enc_tbl(t)
+        if t == nil then return "0" end
+        local q = pack_emit.quote(t)
+        local id = tbl_id[q]
+        if id then return tostring(id) end
+        return q
+    end
+
+    local function enc_wd(row, wd)
+        if type(wd) ~= "table" then
+            return "0"
+        end
+        if not can_compact_bound_wd(row, wd) then
+            return enc_tbl(wd)
+        end
+        local opt = type(wd.options) == "table" and (wd.kind == "dropdown" or next(wd.options) ~= nil) and wd.options or nil
+        local dd = type(wd.dropdownOptions) == "table" and next(wd.dropdownOptions) ~= nil and wd.dropdownOptions or nil
+        local extra = wd_extra_fields(row, wd)
+
+        local dp = { "0", enc_str(wd.dbPath), enc_str(wd.dbKey) }
+        local max_slot = 3
+        if extra ~= nil then
+            max_slot = 10
+        elseif dd ~= nil then
+            max_slot = 9
+        elseif wd.fallbackDbPath ~= nil then
+            max_slot = 8
+        elseif wd.min ~= nil or wd.max ~= nil or wd.step ~= nil then
+            max_slot = 7
+        elseif opt ~= nil then
+            max_slot = 4
+        end
+
+        if max_slot >= 4 then dp[4] = enc_tbl(opt) end
+        if max_slot >= 5 then dp[5] = wd.min ~= nil and tostring(wd.min) or "false" end
+        if max_slot >= 6 then dp[6] = wd.max ~= nil and tostring(wd.max) or "false" end
+        if max_slot >= 7 then dp[7] = wd.step ~= nil and tostring(wd.step) or "false" end
+        if max_slot >= 8 then dp[8] = enc_str(wd.fallbackDbPath) end
+        if max_slot >= 9 then dp[9] = enc_tbl(dd) end
+        if max_slot >= 10 then dp[10] = pack_emit.quote(extra) end
+        return "{" .. table.concat(dp, ",") .. "}"
+    end
+
+    local function emit_rows(rows, schema, col_kind)
+        local out = {}
+        for r = 1, #rows do
+            local row = rows[r]
+            local slots = {}
+            for i = 1, #schema do
+                local v = row[schema[i]]
+                local k = col_kind[i]
+                if k == "str" then
+                    slots[i] = enc_str(v)
+                elseif k == "tbl" then
+                    slots[i] = enc_tbl(v)
+                elseif k == "wd" then
+                    slots[i] = enc_wd(row, v)
+                else
+                    slots[i] = pack_emit.quote(v) or "false"
+                end
+            end
+            out[r] = "{" .. table.concat(slots, ",") .. "}"
+        end
+        return "{" .. table.concat(out, ",\n") .. "}"
+    end
+
+    local function col_indices(col_kind, target)
+        local list = {}
+        for i = 1, #col_kind do
+            if col_kind[i] == target then list[#list + 1] = tostring(i) end
+        end
+        return "{" .. table.concat(list, ",") .. "}"
+    end
+
+    return table.concat({
+        "(function()",
+        "local S={" .. table.concat(str_pool, ",") .. "}",
+        "local O={" .. table.concat(tbl_pool, ",") .. "}",
+        "local RG,SM,TY=rawget,setmetatable,type",
+        "local DM={__quiCompact=true,__index=function(d,k)",
+        "if k=='dbPath' then local v=RG(d,2);if v~=false then return v end return nil end",
+        "if k=='dbKey' then local v=RG(d,3);if v~=false then return v end return nil end",
+        "if k=='options' then local v=RG(d,4);if v~=false then return v end return nil end",
+        "if k=='min' then local v=RG(d,5);if v~=false then return v end return nil end",
+        "if k=='max' then local v=RG(d,6);if v~=false then return v end return nil end",
+        "if k=='step' then local v=RG(d,7);if v~=false then return v end return nil end",
+        "if k=='fallbackDbPath' then local v=RG(d,8);if v~=false then return v end return nil end",
+        "if k=='dropdownOptions' then local v=RG(d,9);if v~=false then return v end return nil end",
+        "local ex=RG(d,10);if ex and ex[k]~=nil then return ex[k] end",
+        "local r=RG(d,1)",
+        "if r then",
+        "local v",
+        "if RG(r,1)==nil then",
+        "if k=='kind' then v=r.widgetType elseif k=='featureId' or k=='category' or k=='providerKey' then v=r[k] end",
+        "else",
+        ("if k=='kind' then v=RG(r,%d) elseif k=='featureId' then v=RG(r,%d) elseif k=='category' then v=RG(r,%d) elseif k=='providerKey' then v=RG(r,%d) end")
+            :format(wt_slot, feat_slot, cat_slot, prov_slot),
+        "end",
+        "if v~=false then return v end",
+        "end",
+        "return nil",
+        "end}",
+        "local function dec(rows,sc,tc,wc)",
+        "local sn,tn=#sc,#tc",
+        "for i=1,#rows do",
+        "local r=rows[i]",
+        "for j=1,sn do local c=sc[j];local v=r[c];if v==0 then r[c]=false elseif TY(v)=='number' then r[c]=S[v] end end",
+        "for j=1,tn do local c=tc[j];local v=r[c];if v==0 then r[c]=false elseif TY(v)=='number' then r[c]=O[v] end end",
+        "if wc then",
+        "local d=r[wc]",
+        "if d==0 then r[wc]=false",
+        "elseif TY(d)=='number' then r[wc]=O[d]",
+        "elseif TY(d)=='table' and RG(d,1)==0 then",
+        "d[1]=r",
+        "local v=d[2];if v==0 then d[2]=false elseif TY(v)=='number' then d[2]=S[v] end",
+        "v=d[3];if v==0 then d[3]=false elseif TY(v)=='number' then d[3]=S[v] end",
+        "v=d[4];if v==0 then d[4]=false elseif TY(v)=='number' then d[4]=O[v] end",
+        "v=d[8];if v==0 then d[8]=false elseif TY(v)=='number' then d[8]=S[v] end",
+        "v=d[9];if v==0 then d[9]=false elseif TY(v)=='number' then d[9]=O[v] end",
+        "SM(d,DM)",
+        "end",
+        "end",
+        "end",
+        "return rows",
+        "end",
+        "local R=" .. emit_rows(s_rows, s_schema, s_col_kind),
+        "local N=" .. emit_rows(n_rows, n_schema, n_col_kind),
+        ("return {settings=dec(R,%s,%s,%d),navigation=dec(N,%s,%s),version=1}")
+            :format(
+                col_indices(s_col_kind, "str"), col_indices(s_col_kind, "tbl"), wd_slot,
+                col_indices(n_col_kind, "str"), col_indices(n_col_kind, "tbl")
+            ),
+        "end)()",
+    }, "\n")
+end
+
+local nav_packed = encode_compact_navigation_catalog(navigation_catalog)
+pack_emit.assert_long_bracket_safe(nav_packed, "]==]")
+
+local packed = encode_compact_search_cache(settings_entries, settings_schema, navigation_entries, navigation_schema)
 pack_emit.assert_long_bracket_safe(packed, "]==]")
 
 -- Two things about the emitted file that used to be explained in comments
@@ -2820,11 +3337,15 @@ pack_emit.assert_long_bracket_safe(packed, "]==]")
 -- a generator that emits comments makes its output permanently "stale" against
 -- that, so the explanations live here instead:
 --
+--   * ns.QUI_OptionsNavigationCatalogPacked — lazy-packed navigation catalog;
+--     ns.GetOptionsNavigationCatalog() unpacks it on first demand and frees the
+--     packed string so QUI_Options load does not stall parsing a 68 KB table.
 --   * ns.QUI_SearchCacheSchema — records are POSITIONAL: row[i] is the field
 --     named schema[i]. An absent field is `false`, not a hole, so every row has
 --     the schema's arity; a trailing nil would truncate the array and shift
 --     every later read.
---   * ns.QUI_SearchCachePacked — a long-bracket STRING, so loading the file
+--   * ns.QUI_SearchCachePacked — a long-bracket STRING with interned string &
+--     table pools and compact row-backed widgetDescriptors, so loading the file
 --     lexes ONE token. QUI_Options/framework.lua compiles it on first search
 --     via ns.Unpack.
 --
@@ -2834,7 +3355,48 @@ local output = table.concat({
     "-- Generated by tools/generate_search_cache.lua; do not edit by hand.",
     "local ADDON_NAME, ns = ...",
     "",
-    "ns.QUI_OptionsNavigationCatalog = " .. pack_emit.quote(navigation_catalog),
+    "ns.QUI_OptionsNavigationCatalog = nil",
+    "ns.QUI_OptionsNavigationCatalogPacked = [==[",
+    nav_packed,
+    "]==]",
+    "",
+    "local function unpackNavigationCatalog()",
+    "    local packed = ns.QUI_OptionsNavigationCatalogPacked",
+    "    if type(packed) ~= \"string\" then",
+    "        return nil",
+    "    end",
+    "    local catalog",
+    "    if type(ns.Unpack) == \"function\" then",
+    "        catalog = ns.Unpack(packed, \"@QUI_Options/search_cache.lua:nav\")",
+    "    else",
+    "        local chunk = assert(loadstring(\"return \" .. packed, \"@QUI_Options/search_cache.lua:nav\"))",
+    "        catalog = chunk()",
+    "    end",
+    "    if type(catalog) == \"table\" then",
+    "        ns.QUI_OptionsNavigationCatalog = catalog",
+    "        ns.QUI_OptionsNavigationCatalogPacked = nil",
+    "        return catalog",
+    "    end",
+    "    return nil",
+    "end",
+    "",
+    "function ns.GetOptionsNavigationCatalog()",
+    "    local catalog = ns.QUI_OptionsNavigationCatalog",
+    "    if catalog then",
+    "        return catalog",
+    "    end",
+    "    return unpackNavigationCatalog()",
+    "end",
+    "",
+    "if getmetatable(ns) == nil then",
+    "    setmetatable(ns, {",
+    "        __index = function(_, k)",
+    "            if k == \"QUI_OptionsNavigationCatalog\" then",
+    "                return unpackNavigationCatalog()",
+    "            end",
+    "        end,",
+    "    })",
+    "end",
     "",
     "ns.QUI_SearchCacheSchema = {",
     "    settings = " .. pack_emit.schema(settings_schema) .. ",",

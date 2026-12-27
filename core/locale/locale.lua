@@ -6,10 +6,14 @@ local type = type
 local data = ns.LocaleData or {}
 ns.LocaleData = data
 
+local function IdentityIndex(_, key)
+    return key
+end
+
 local L = setmetatable({}, {
-    __index = function(_, key)
-        return key
-    end,
+    _quiIdentityLocale = true,
+    _quiIdentityIndex = IdentityIndex,
+    __index = IdentityIndex,
 })
 ns.L = L
 

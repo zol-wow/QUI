@@ -605,32 +605,74 @@ local function CopySearchRegistryEntry(entry)
     return copy
 end
 
+function GUI:HydrateSearchWidgetDescriptor(descriptor)
+    if type(descriptor) ~= "table" then
+        return descriptor
+    end
+    local mt = getmetatable(descriptor)
+    if not (mt and mt.__quiCompact) then
+        return descriptor
+    end
+    local hydrated = {
+        kind = descriptor.kind,
+        dbPath = descriptor.dbPath,
+        dbKey = descriptor.dbKey,
+        featureId = descriptor.featureId,
+        category = descriptor.category,
+        providerKey = descriptor.providerKey,
+        options = descriptor.options,
+        min = descriptor.min,
+        max = descriptor.max,
+        step = descriptor.step,
+        fallbackDbPath = descriptor.fallbackDbPath,
+        dropdownOptions = descriptor.dropdownOptions,
+    }
+    local extra = rawget(descriptor, 10)
+    if type(extra) == "table" then
+        for key, value in pairs(extra) do
+            hydrated[key] = value
+        end
+    end
+    return hydrated
+end
+
 local function BuildSearchBindingIdentity(entry)
     local binding = entry and entry.widgetDescriptor
-    return table.concat({ binding and binding.dbPath or "", tostring(binding and binding.dbKey or "") }, "\31")
+    if not binding then
+        return "\31"
+    end
+    local dbPath = binding.dbPath
+    local dbKey = binding.dbKey
+    if not dbPath and dbKey == nil then
+        return "\31"
+    end
+    return (dbPath or "") .. "\31" .. (dbKey ~= nil and tostring(dbKey) or "")
 end
 
 local function BuildStaticRegistryKey(entry, extra)
-    local parts = {
-        extra or "",
-        entry and entry.label or "",
-        entry and entry.navType or "",
-        tostring(entry and entry.tabIndex or 0),
-        tostring(entry and entry.subTabIndex or 0),
-        entry and entry.tileId or "",
-        tostring(entry and entry.subPageIndex or 0),
-        entry and entry.tabName or "",
-        entry and entry.subTabName or "",
-        entry and entry.sectionName or "",
-        entry and entry.featureId or "",
-        entry and entry.providerKey or "",
-        entry and entry.category or "",
-        entry and entry.surfaceTabKey or "",
-        entry and entry.surfaceUnitKey or "",
-        entry and entry.surfaceTypeKey or "",
-    }
-    parts[#parts + 1] = BuildSearchBindingIdentity(entry)
-    return table.concat(parts, "\31")
+    local parts = GUI._staticRegKeyParts
+    if not parts then
+        parts = {}
+        GUI._staticRegKeyParts = parts
+    end
+    parts[1] = extra or ""
+    parts[2] = entry and entry.label or ""
+    parts[3] = entry and entry.navType or ""
+    parts[4] = tostring(entry and entry.tabIndex or 0)
+    parts[5] = tostring(entry and entry.subTabIndex or 0)
+    parts[6] = entry and entry.tileId or ""
+    parts[7] = tostring(entry and entry.subPageIndex or 0)
+    parts[8] = entry and entry.tabName or ""
+    parts[9] = entry and entry.subTabName or ""
+    parts[10] = entry and entry.sectionName or ""
+    parts[11] = entry and entry.featureId or ""
+    parts[12] = entry and entry.providerKey or ""
+    parts[13] = entry and entry.category or ""
+    parts[14] = entry and entry.surfaceTabKey or ""
+    parts[15] = entry and entry.surfaceUnitKey or ""
+    parts[16] = entry and entry.surfaceTypeKey or ""
+    parts[17] = BuildSearchBindingIdentity(entry)
+    return table.concat(parts, "\31", 1, 17)
 end
 
 local function BuildSearchRouteLabels(info)
@@ -710,87 +752,201 @@ local function BuildSearchNavigationKeywords(info)
     return keywords
 end
 
-function GUI:ResetStaticSearchIndex()
+function GUI:ResetStaticSearchIndex(skipInvalidate)
     self.StaticSettingsRegistry = {}
     self.StaticSettingsRegistryKeys = {}
+    self._staticSettingsKeysDirty = false
     self.StaticNavigationRegistry = {}
     self.StaticNavigationRegistryKeys = {}
-    self:InvalidateSearchTokenIndex()
+    if not skipInvalidate then
+        self:InvalidateSearchTokenIndex()
+    end
 end
 
-function GUI:ResetRuntimeSearchIndex()
+function GUI:ResetRuntimeSearchIndex(skipInvalidate)
     self.SettingsRegistry = {}
     self.SettingsRegistryKeys = {}
     self.NavigationRegistry = {}
     self.NavigationRegistryKeys = {}
-    self:InvalidateSearchTokenIndex()
+    if not skipInvalidate then
+        self:InvalidateSearchTokenIndex()
+    end
 end
 
-local function RehydrateSearchRows(rows, order)
-    if type(rows) ~= "table" then
-        return {}
+local function EnsureStaticSettingsKeys(gui)
+    if not gui._staticSettingsKeysDirty then
+        return
     end
-    if type(order) ~= "table" or #order == 0 then
-        return rows
+    gui._staticSettingsKeysDirty = false
+    local keys = gui.StaticSettingsRegistryKeys
+    local reg = gui.StaticSettingsRegistry
+    for index = 1, #reg do
+        keys[BuildStaticRegistryKey(reg[index], "setting")] = true
     end
+end
 
-    local out = {}
-    for index = 1, #rows do
-        local row = rows[index]
-        if type(row) == "table" then
-            local record = {}
-            for slot = 1, #order do
-                local value = row[slot]
-                if value ~= false then
-                    record[order[slot]] = value
-                end
-            end
-            out[#out + 1] = record
+local function RehydrateSearchRow(row, order, slotCount)
+    local record = {}
+    for slot = 1, slotCount do
+        local value = row[slot]
+        if value ~= false then
+            record[order[slot]] = value
         end
     end
-    return out
+    local wd = record.widgetDescriptor
+    if type(wd) == "table" then
+        local mt = getmetatable(wd)
+        if mt and mt.__quiCompact and rawget(wd, 1) == row then
+            wd[1] = record
+        end
+    end
+    return record
 end
 
-function GUI:ApplyGeneratedSearchCache(cache, schema)
-    self:ResetStaticSearchIndex()
-    self:ResetRuntimeSearchIndex()
+function GUI:ApplyGeneratedSearchCache(cache, schema, skipInvalidate)
+    self:ResetStaticSearchIndex(true)
+    self:ResetRuntimeSearchIndex(true)
     self._generatedSearchCacheVersion = nil
 
     if type(cache) ~= "table" then
+        if not skipInvalidate then
+            self:InvalidateSearchTokenIndex()
+        end
         return false
     end
 
     local order = type(schema) == "table" and schema or {}
+    local isForever = ns.Client and ns.Client.isForever and true or false
+    local hasSwingTimers = ns.SwingTimers and true or false
     local function IsAvailable(entry)
-        if entry.featureId == "actionBarsGeneral" and entry.widgetDescriptor
-            and entry.widgetDescriptor.dbKey == "autoUpgradeSpellRanks" then
-            return ns.Client and ns.Client.isForever
-        end
-        if (entry.featureId == "unitFramesPage" or entry.featureId == "nameplatesPage" or entry.featureId == "groupFramesPage")
-            and entry.label == "Show Last Name" then
-            return ns.Client and ns.Client.isForever
-        end
-        if entry.featureId == "skinningPage" then
-            local key = entry.widgetDescriptor and entry.widgetDescriptor.dbKey
-            local isForever = ns.Client and ns.Client.isForever
+        local featureId = entry.featureId
+        if featureId == "actionBarsGeneral" then
+            local wd = entry.widgetDescriptor
+            if wd and wd.dbKey == "autoUpgradeSpellRanks" then
+                return isForever
+            end
+        elseif featureId == "unitFramesPage" or featureId == "nameplatesPage" or featureId == "groupFramesPage" then
+            if entry.label == "Show Last Name" then
+                return isForever
+            end
+        elseif featureId == "skinningPage" then
+            local wd = entry.widgetDescriptor
+            local key = wd and wd.dbKey
             if key == "skinLegacySystem" or key == "skinStable" then return isForever end
             if key == "skinKeystoneFrame" then return not isForever end
+        elseif featureId == "groupFinder" then
+            if isForever then
+                local wd = entry.widgetDescriptor
+                if wd then
+                    local key = wd.dbKey
+                    return key ~= "prioritize" and key ~= "quickSignup" and key ~= "review" and key ~= "staleSeconds"
+                        and key ~= "applicants" and key ~= "note1" and key ~= "note2" and key ~= "note3"
+                end
+            end
         end
-        if entry.featureId == "groupFinder" and entry.widgetDescriptor and ns.Client and ns.Client.isForever then
-            local key = entry.widgetDescriptor.dbKey
-            return key ~= "prioritize" and key ~= "quickSignup" and key ~= "review" and key ~= "staleSeconds"
-                and key ~= "applicants" and key ~= "note1" and key ~= "note2" and key ~= "note3"
+        return hasSwingTimers or not (type(featureId) == "string" and featureId:sub(1, 10) == "swingTimer")
+    end
+
+    local localeTable = ns.L
+    local needLocalize = false
+    if type(localeTable) == "table" then
+        if next(localeTable) ~= nil then
+            needLocalize = true
+        else
+            local localeMT = getmetatable(localeTable)
+            if localeMT ~= nil then
+                if type(localeMT) ~= "table"
+                    or localeMT._quiIdentityLocale ~= true
+                    or type(localeMT._quiIdentityIndex) ~= "function"
+                    or localeMT.__index ~= localeMT._quiIdentityIndex
+                then
+                    needLocalize = true
+                end
+            end
         end
-        return ns.SwingTimers or not (type(entry.featureId) == "string" and entry.featureId:match("^swingTimer"))
     end
-    for _, entry in ipairs(RehydrateSearchRows(cache.navigation, order.navigation)) do
-        if IsAvailable(entry) then self:RegisterStaticNavigationEntry(entry) end
+    local prepCache = {
+        loc = needLocalize and {} or nil,
+        kwLoc = needLocalize and {} or nil,
+        fold = {},
+        norm = {},
+        kw = {},
+        ctx = {},
+    }
+
+    local navRows = cache.navigation
+    if type(navRows) == "table" then
+        local navOrder = order.navigation
+        local positional = type(navOrder) == "table" and #navOrder > 0
+        local slotCount = positional and #navOrder or 0
+        local navReg = self.StaticNavigationRegistry
+        local navKeys = self.StaticNavigationRegistryKeys
+        local navCount = #navReg
+        for index = 1, #navRows do
+            local row = navRows[index]
+            if type(row) == "table" then
+                local entry = positional and RehydrateSearchRow(row, navOrder, slotCount) or CopySearchRegistryEntry(row)
+                if type(entry.label) == "string" and entry.label ~= "" and IsAvailable(entry) then
+                    self:PrepareSearchEntry(entry, needLocalize, prepCache)
+                    local regKey = BuildStaticRegistryKey(entry, "nav")
+                    if not navKeys[regKey] then
+                        navKeys[regKey] = true
+                        entry.navType = entry.navType or "tab"
+                        navCount = navCount + 1
+                        navReg[navCount] = entry
+                    end
+                end
+            end
+        end
     end
-    for _, entry in ipairs(RehydrateSearchRows(cache.settings, order.settings)) do
-        if IsAvailable(entry) then self:RegisterStaticSettingEntry(entry) end
+
+    local settingRows = cache.settings
+    if type(settingRows) == "table" then
+        local settingOrder = order.settings
+        local positional = type(settingOrder) == "table" and #settingOrder > 0
+        local slotCount = positional and #settingOrder or 0
+        local setReg = self.StaticSettingsRegistry
+        local setKeys = self.StaticSettingsRegistryKeys
+        local setCount = #setReg
+        if positional and not needLocalize then
+            -- Generated English positional cache rows are already deduplicated
+            -- at build time (verified by search_cache_no_duplicate_rows_test).
+            -- Defer building the string dedup key map until a post-load registration.
+            self._staticSettingsKeysDirty = true
+            for index = 1, #settingRows do
+                local row = settingRows[index]
+                if type(row) == "table" then
+                    local entry = RehydrateSearchRow(row, settingOrder, slotCount)
+                    if type(entry.label) == "string" and entry.label ~= "" and IsAvailable(entry) then
+                        self:PrepareSearchEntry(entry, false, prepCache)
+                        setCount = setCount + 1
+                        setReg[setCount] = entry
+                    end
+                end
+            end
+        else
+            for index = 1, #settingRows do
+                local row = settingRows[index]
+                if type(row) == "table" then
+                    local entry = positional and RehydrateSearchRow(row, settingOrder, slotCount) or CopySearchRegistryEntry(row)
+                    if type(entry.label) == "string" and entry.label ~= "" and IsAvailable(entry) then
+                        self:PrepareSearchEntry(entry, needLocalize, prepCache)
+                        local regKey = BuildStaticRegistryKey(entry, "setting")
+                        if not setKeys[regKey] then
+                            setKeys[regKey] = true
+                            setCount = setCount + 1
+                            setReg[setCount] = entry
+                        end
+                    end
+                end
+            end
+        end
     end
 
     self._generatedSearchCacheVersion = cache.version
+    if not skipInvalidate then
+        self:InvalidateSearchTokenIndex()
+    end
     return true
 end
 
@@ -804,25 +960,34 @@ function GUI:EnsureSearchCacheLoaded()
     end
     self._searchCacheLoadAttempted = true
 
+    local deferInvalidate = self.MainFrame ~= nil
     if ns.QUI_SearchCachePacked then
         local ok, cache = pcall(ns.Unpack, ns.QUI_SearchCachePacked,
             "@QUI_Options/search_cache.lua")
         ns.QUI_SearchCachePacked = nil
         if ok then
-            self:ApplyGeneratedSearchCache(cache, ns.QUI_SearchCacheSchema)
+            self:ApplyGeneratedSearchCache(cache, ns.QUI_SearchCacheSchema, deferInvalidate)
         end
     end
     if self:HasGeneratedSearchCache() and self.MainFrame then
-        self:SeedStaticSearchRoutesFromTiles(self.MainFrame)
+        self:SeedStaticSearchRoutesFromTiles(self.MainFrame, true)
+        self:InvalidateSearchTokenIndex()
+    elseif deferInvalidate then
+        self:InvalidateSearchTokenIndex()
     end
 end
 
-function GUI:RegisterStaticNavigationEntry(entry)
+function GUI:RegisterStaticNavigationEntry(entry, opts)
     if type(entry) ~= "table" or type(entry.label) ~= "string" or entry.label == "" then
         return nil
     end
 
-    local stored = self:PrepareSearchEntry(CopySearchRegistryEntry(entry), true)
+    local noCopy = type(opts) == "table" and opts.noCopy == true
+    local deferInvalidate = type(opts) == "table" and opts.deferInvalidate == true
+    local prepCache = type(opts) == "table" and opts.prepCache or nil
+
+    local target = noCopy and entry or CopySearchRegistryEntry(entry)
+    local stored = self:PrepareSearchEntry(target, true, prepCache)
 
     local regKey = BuildStaticRegistryKey(stored, "nav")
     if self.StaticNavigationRegistryKeys[regKey] then
@@ -831,17 +996,27 @@ function GUI:RegisterStaticNavigationEntry(entry)
 
     self.StaticNavigationRegistryKeys[regKey] = true
     stored.navType = stored.navType or "tab"
-    table.insert(self.StaticNavigationRegistry, stored)
-    self:InvalidateSearchTokenIndex()
+    local registry = self.StaticNavigationRegistry
+    registry[#registry + 1] = stored
+    if not deferInvalidate then
+        self:InvalidateSearchTokenIndex()
+    end
     return stored
 end
 
-function GUI:RegisterStaticSettingEntry(entry)
+function GUI:RegisterStaticSettingEntry(entry, opts)
     if type(entry) ~= "table" or type(entry.label) ~= "string" or entry.label == "" then
         return nil
     end
 
-    local stored = self:PrepareSearchEntry(CopySearchRegistryEntry(entry), true)
+    EnsureStaticSettingsKeys(self)
+
+    local noCopy = type(opts) == "table" and opts.noCopy == true
+    local deferInvalidate = type(opts) == "table" and opts.deferInvalidate == true
+    local prepCache = type(opts) == "table" and opts.prepCache or nil
+
+    local target = noCopy and entry or CopySearchRegistryEntry(entry)
+    local stored = self:PrepareSearchEntry(target, true, prepCache)
 
     local regKey = BuildStaticRegistryKey(stored, "setting")
     if self.StaticSettingsRegistryKeys[regKey] then
@@ -849,8 +1024,11 @@ function GUI:RegisterStaticSettingEntry(entry)
     end
 
     self.StaticSettingsRegistryKeys[regKey] = true
-    table.insert(self.StaticSettingsRegistry, stored)
-    self:InvalidateSearchTokenIndex()
+    local registry = self.StaticSettingsRegistry
+    registry[#registry + 1] = stored
+    if not deferInvalidate then
+        self:InvalidateSearchTokenIndex()
+    end
     return stored
 end
 
@@ -891,82 +1069,285 @@ local function CopySerializableValue(value, depth, seen)
     return copy
 end
 
-local SEARCH_DB_PATH_SKIP_KEYS = {
-    _migrationBackup = true,
-    _schemaVersion = true,
-    _defaultsVersion = true,
-}
-
-local function FindDBTablePath(target, current, prefix, seen, depth)
-    if target == nil or current == nil or type(current) ~= "table" then
-        return nil
-    end
-    if current == target then
-        return prefix
-    end
-
-    depth = (depth or 0) + 1
-    if depth > 12 then
-        return nil
-    end
-
-    seen = seen or {}
-    if seen[current] then
-        return nil
-    end
-    seen[current] = true
-
-    for key, value in pairs(current) do
-        if type(key) == "string"
-            and type(value) == "table"
-            and not SEARCH_DB_PATH_SKIP_KEYS[key]
-            and rawget(value, "_quiTransientOptionsProxy") ~= true
-        then
-            local path = FindDBTablePath(target, value, prefix .. "." .. key, seen, depth)
-            if path then
-                seen[current] = nil
-                return path
-            end
-        end
-    end
-
-    seen[current] = nil
-    return nil
-end
-
-function GUI:ResolveSearchDBTablePath(dbTable)
-    if type(dbTable) ~= "table" then
-        return nil
-    end
-    if rawget(dbTable, "_quiTransientOptionsProxy") == true then
-        return nil
-    end
-
-    local cached = self._dbPathCache and self._dbPathCache[dbTable]
-    if type(cached) == "string" and cached ~= "" then
-        return cached
-    end
-
-    local db = QUI and QUI.db
-    if not db then
-        return nil
-    end
-
-    local roots = {
-        { path = "profile", value = db.profile },
-        { path = "char", value = db.char },
-        { path = "global", value = db.global },
+do
+    local SEARCH_DB_PATH_SKIP_KEYS = {
+        _migrationBackup = true,
+        _schemaVersion = true,
+        _defaultsVersion = true,
+        _shippedProfileDefaults = true,
+        _shippedProfileDefaultsBlob = true,
+        _shippedProfileDefaultsHash = true,
+        _shippedDefaults = true,
+        _shippedDefaultsHash = true,
+        _pinnedDefaultsHash = true,
+        imports = true,
+        specTrackerSpells = true,
+        spellCatalog = true,
+        itemCache = true,
+        conditionalOverrides = true,
+        goldData = true,
+        spellScanner = true,
+        nameplateProfiles = true,
     }
 
-    for _, root in ipairs(roots) do
-        local path = FindDBTablePath(dbTable, root.value, root.path)
-        if path then
-            self._dbPathCache[dbTable] = path
-            return path
+    local DB_PATH_NOT_FOUND = false
+
+    local function IsSafeTable(tbl)
+        if issecretvalue and issecretvalue(tbl) then
+            return false -- @secret-policy: reject-secret-value
         end
+        if type(tbl) ~= "table" then
+            return false
+        end
+        if canaccesstable and not canaccesstable(tbl) then
+            return false -- @secret-policy: reject-secret-value
+        end
+        return true
     end
 
-    return nil
+    local function IsSkippedDBChild(prefix, key)
+        if SEARCH_DB_PATH_SKIP_KEYS[key] then
+            return true
+        end
+        if key == "history" and (prefix == "global" or prefix == "char.chat") then
+            return true
+        end
+        return false
+    end
+
+    local function VerifyDBPath(db, path, target)
+        if type(path) ~= "string" or path == "" then
+            return false
+        end
+        local current = db
+        for segment in path:gmatch("[^%.]+") do
+            if not IsSafeTable(current) then
+                return false
+            end
+            local nextVal = rawget(current, segment)
+            if issecretvalue and issecretvalue(nextVal) then
+                return false -- @secret-policy: reject-secret-value
+            end
+            current = nextVal
+        end
+        if issecretvalue and issecretvalue(current) then
+            return false -- @secret-policy: reject-secret-value
+        end
+        return current == target
+    end
+
+    local function IndexDBTablePaths(index, current, prefix, seen, depth)
+        if not IsSafeTable(current) then
+            return
+        end
+        if rawget(current, "_quiTransientOptionsProxy") == true then
+            return
+        end
+
+        if not index[current] then
+            index[current] = prefix
+        end
+
+        depth = (depth or 0) + 1
+        if depth > 12 then
+            return
+        end
+
+        seen = seen or {}
+        if seen[current] then
+            return
+        end
+        seen[current] = true
+
+        for key, value in pairs(current) do
+            if not (issecretvalue and (issecretvalue(key) or issecretvalue(value)))
+                and type(key) == "string"
+                and key ~= ""
+                and not key:find(".", 1, true)
+                and not IsSkippedDBChild(prefix, key)
+                and IsSafeTable(value)
+                and rawget(value, "_quiTransientOptionsProxy") ~= true
+            then
+                local childPath = index[value]
+                if not childPath then
+                    childPath = prefix .. "." .. key
+                    index[value] = childPath
+                end
+                IndexDBTablePaths(index, value, childPath, seen, depth)
+            end
+        end
+
+        seen[current] = nil
+    end
+
+    local function RebuildDBPathIndex(gui, db)
+        local index = setmetatable({}, { __mode = "k" })
+        gui._dbPathIndex = index
+        local cache = gui._dbPathCache
+        if not cache then
+            cache = setmetatable({}, { __mode = "k" })
+            gui._dbPathCache = cache
+        end
+        gui._dbPathMissSuppressedAt = nil
+        local seen = {}
+        IndexDBTablePaths(index, db.profile, "profile", seen, 0)
+        IndexDBTablePaths(index, db.char, "char", seen, 0)
+        IndexDBTablePaths(index, db.global, "global", seen, 0)
+        for tbl, cached in pairs(cache) do
+            if cached ~= DB_PATH_NOT_FOUND or index[tbl] ~= nil then
+                cache[tbl] = nil
+            end
+        end
+        return index
+    end
+
+    function GUI:InvalidateSearchDBPathCache()
+        self._dbPathCache = setmetatable({}, { __mode = "k" })
+        self._dbPathIndex = nil
+        self._dbPathIndexProfile = nil
+        self._dbPathIndexChar = nil
+        self._dbPathIndexGlobal = nil
+        self._dbPathMissSuppressedAt = nil
+    end
+
+    function GUI:RegisterSearchDBTablePath(dbTable, dbPath)
+        if not IsSafeTable(dbTable) or rawget(dbTable, "_quiTransientOptionsProxy") == true then
+            return false
+        end
+        if type(dbPath) ~= "string" or dbPath == ""
+            or dbPath:sub(1, 1) == "." or dbPath:sub(-1) == "."
+            or dbPath:find("..", 1, true)
+        then
+            return false
+        end
+        if self._dbPathIndex then
+            self._dbPathIndex[dbTable] = dbPath
+        end
+        if self._dbPathCache and self._dbPathCache[dbTable] == DB_PATH_NOT_FOUND then
+            self._dbPathCache[dbTable] = nil
+        end
+        self._dbPathMissSuppressedAt = nil
+        return true
+    end
+
+    function GUI:ResolveSearchDBTablePath(dbTable)
+        if not IsSafeTable(dbTable) then
+            return nil
+        end
+        if rawget(dbTable, "_quiTransientOptionsProxy") == true then
+            return nil
+        end
+
+        local db = QUI and QUI.db
+        if not IsSafeTable(db) then
+            return nil
+        end
+
+        local dbProfile = rawget(db, "profile")
+        local dbChar = rawget(db, "char")
+        local dbGlobal = rawget(db, "global")
+        if (issecretvalue and (issecretvalue(dbProfile) or issecretvalue(dbChar) or issecretvalue(dbGlobal))) then
+            return nil -- @secret-policy: reject-secret-value
+        end
+
+        if self._dbPathIndexDB ~= db
+            or self._dbPathIndexProfile ~= dbProfile
+            or self._dbPathIndexChar ~= dbChar
+            or self._dbPathIndexGlobal ~= dbGlobal
+        then
+            self:InvalidateSearchDBPathCache()
+            self._dbPathIndexDB = db
+            self._dbPathIndexProfile = dbProfile
+            self._dbPathIndexChar = dbChar
+            self._dbPathIndexGlobal = dbGlobal
+            if self._dbPathCallbackDB ~= db
+                and type(db.callbacks) == "table"
+                and type(db.RegisterCallback) == "function"
+            then
+                self._dbPathCallbackDB = db
+                local owner = self._dbPathCallbackOwner
+                if not owner then
+                    owner = {}
+                    self._dbPathCallbackOwner = owner
+                end
+                local function OnProfileChange()
+                    GUI:InvalidateSearchDBPathCache()
+                end
+                db.RegisterCallback(owner, "OnProfileChanged", OnProfileChange)
+                db.RegisterCallback(owner, "OnProfileCopied", OnProfileChange)
+                db.RegisterCallback(owner, "OnProfileReset", OnProfileChange)
+                db.RegisterCallback(owner, "OnDatabaseReset", OnProfileChange)
+            end
+        end
+
+        local cache = self._dbPathCache
+        if not cache then
+            cache = setmetatable({}, { __mode = "k" })
+            self._dbPathCache = cache
+        end
+
+        local cached = cache[dbTable]
+        if cached == DB_PATH_NOT_FOUND then
+            return nil
+        end
+        if type(cached) == "string" and cached ~= "" then
+            if VerifyDBPath(db, cached, dbTable) then
+                return cached
+            end
+            local rebuilt = RebuildDBPathIndex(self, db)
+            local resolved = rebuilt[dbTable]
+            if type(resolved) == "string" and resolved ~= "" and VerifyDBPath(db, resolved, dbTable) then
+                self._dbPathCache[dbTable] = resolved
+                return resolved
+            end
+            self._dbPathCache[dbTable] = DB_PATH_NOT_FOUND
+            return nil
+        end
+
+        local index = self._dbPathIndex
+        local freshBuild = false
+        if not index then
+            index = RebuildDBPathIndex(self, db)
+            cache = self._dbPathCache
+            freshBuild = true
+        end
+
+        local indexed = index[dbTable]
+        if type(indexed) == "string" and indexed ~= "" then
+            if VerifyDBPath(db, indexed, dbTable) then
+                cache[dbTable] = indexed
+                return indexed
+            end
+            local rebuilt = RebuildDBPathIndex(self, db)
+            local resolved = rebuilt[dbTable]
+            if type(resolved) == "string" and resolved ~= "" and VerifyDBPath(db, resolved, dbTable) then
+                self._dbPathCache[dbTable] = resolved
+                return resolved
+            end
+            self._dbPathCache[dbTable] = DB_PATH_NOT_FOUND
+            return nil
+        end
+
+        local now = GetTime and GetTime() or 0
+        if not freshBuild then
+            if self._dbPathMissSuppressedAt == now then
+                return nil
+            end
+            local rebuilt = RebuildDBPathIndex(self, db)
+            local resolved = rebuilt[dbTable]
+            if type(resolved) == "string" and resolved ~= "" and VerifyDBPath(db, resolved, dbTable) then
+                self._dbPathCache[dbTable] = resolved
+                return resolved
+            end
+            self._dbPathMissSuppressedAt = now
+            self._dbPathCache[dbTable] = DB_PATH_NOT_FOUND
+            return nil
+        end
+
+        self._dbPathMissSuppressedAt = now
+        cache[dbTable] = DB_PATH_NOT_FOUND
+        return nil
+    end
 end
 
 function GUI:ResolveSearchDBTable(dbPath)
@@ -1190,6 +1571,9 @@ function GUI:RefreshFormBinding(target, key, preferred)
 end
 
 function GUI:RefreshWidgetInstances()
+    if self.InvalidateSearchDBPathCache then
+        self:InvalidateSearchDBPathCache()
+    end
     for _, instances in pairs(self.WidgetInstances or {}) do
         for _, widget in ipairs(instances) do
             if widget and type(widget.Refresh) == "function" then
@@ -4361,15 +4745,15 @@ end
 local SEARCH_DEBOUNCE = 0.15
 local SEARCH_MIN_CHARS = 2
 local SEARCH_MAX_RESULTS = 30
+local SEARCH_NORM_PATTERN = "[%z\1-\31_%-%./\\&%s]+"
 
 local function NormalizeSearchText(text)
     text = ns.Helpers.FoldSearchUTF8(text)
-    text = text:gsub("[%z\1-\31]", " ")
-    text = text:gsub("[_%-%./\\&]+", " ")
-    text = text:gsub("%s+", " ")
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-    return text
+    if text == "" then
+        return ""
+    end
+    text = text:gsub(SEARCH_NORM_PATTERN, " ")
+    return text:match("^ ?(.-) ?$") or ""
 end
 
 local SEARCH_LOCALIZE_MAX_DEPTH = 3
@@ -4428,71 +4812,182 @@ local function LocalizeGeneratedString(text, depth)
     return text
 end
 
-function GUI:PrepareSearchEntry(entry, localize)
-    if type(entry) ~= "table" then
+do
+    local function LocCached(text, locMap)
+        if type(text) ~= "string" or text == "" then
+            return text
+        end
+        if locMap then
+            local cached = locMap[text]
+            if cached ~= nil then
+                return cached
+            end
+            local result = LocalizeGeneratedString(text)
+            locMap[text] = result
+            return result
+        end
+        return LocalizeGeneratedString(text)
+    end
+
+    local function FoldCached(text, foldMap)
+        if type(text) ~= "string" or text == "" then
+            return ""
+        end
+        if foldMap then
+            local cached = foldMap[text]
+            if cached ~= nil then
+                return cached
+            end
+            local result = ns.Helpers.FoldSearchUTF8(text)
+            foldMap[text] = result
+            return result
+        end
+        return ns.Helpers.FoldSearchUTF8(text)
+    end
+
+    local function NormCached(text, foldMap, normMap)
+        if type(text) ~= "string" or text == "" then
+            return ""
+        end
+        if normMap then
+            local cached = normMap[text]
+            if cached ~= nil then
+                return cached
+            end
+            local folded = FoldCached(text, foldMap)
+            local result = folded == "" and "" or (folded:gsub(SEARCH_NORM_PATTERN, " "):match("^ ?(.-) ?$") or "")
+            normMap[text] = result
+            return result
+        end
+        return NormalizeSearchText(text)
+    end
+
+    function GUI:LocalizeSearchEntry(entry, prepCache)
+        if type(entry) ~= "table" then
+            return entry
+        end
+        local locMap = prepCache and prepCache.loc
+        local kwLocMap = prepCache and prepCache.kwLoc
+        local sourceLabel = entry.label
+        local localizedLabel = LocCached(sourceLabel, locMap)
+        entry.label = localizedLabel
+        if type(sourceLabel) == "string" and localizedLabel ~= sourceLabel then
+            entry.sourceLabel = sourceLabel
+        end
+        if entry.description then entry.description = LocCached(entry.description, locMap) end
+        if entry.tabName then entry.tabName = LocCached(entry.tabName, locMap) end
+        if entry.subTabName then entry.subTabName = LocCached(entry.subTabName, locMap) end
+        if entry.sectionName then entry.sectionName = LocCached(entry.sectionName, locMap) end
+        if entry.contextLabel then entry.contextLabel = LocCached(entry.contextLabel, locMap) end
+        local kws = entry.keywords
+        if type(kws) == "table" then
+            local cachedKw = kwLocMap and kwLocMap[kws]
+            if cachedKw then
+                entry.keywords = cachedKw
+            else
+                local localized = nil
+                for index = 1, #kws do
+                    local original = kws[index]
+                    local translated = LocCached(original, locMap)
+                    if translated ~= original then
+                        if not localized then
+                            localized = {}
+                            for prev = 1, index - 1 do
+                                localized[prev] = kws[prev]
+                            end
+                        end
+                        localized[index] = translated
+                    elseif localized then
+                        localized[index] = translated
+                    end
+                end
+                local finalKw = localized or kws
+                entry.keywords = finalKw
+                if kwLocMap then
+                    kwLocMap[kws] = finalKw
+                end
+            end
+        end
         return entry
     end
 
-    if localize then
-        local sourceLabel = entry.label
-        entry.label = LocalizeGeneratedString(entry.label)
-        if type(sourceLabel) == "string" and entry.label ~= sourceLabel then
-            entry.sourceLabel = sourceLabel
+    function GUI:PrepareSearchEntry(entry, localize, prepCache)
+        if type(entry) ~= "table" then
+            return entry
         end
-        entry.description = LocalizeGeneratedString(entry.description)
-        entry.tabName = LocalizeGeneratedString(entry.tabName)
-        entry.subTabName = LocalizeGeneratedString(entry.subTabName)
-        entry.sectionName = LocalizeGeneratedString(entry.sectionName)
-        entry.contextLabel = LocalizeGeneratedString(entry.contextLabel)
-        if type(entry.keywords) == "table" then
-            local localized = {}
-            for index, keyword in ipairs(entry.keywords) do
-                localized[index] = LocalizeGeneratedString(keyword)
+
+        local foldMap = prepCache and prepCache.fold
+        local normMap = prepCache and prepCache.norm
+        local kwMap = prepCache and prepCache.kw
+        local ctxMap = prepCache and prepCache.ctx
+
+        if localize then
+            self:LocalizeSearchEntry(entry, prepCache)
+        end
+
+        entry._rawLabel = FoldCached(entry.label, foldMap)
+        entry._normLabel = NormCached(entry.label, foldMap, normMap)
+
+        if type(entry.sourceLabel) == "string" then
+            entry._rawSourceLabel = FoldCached(entry.sourceLabel, foldMap)
+            entry._normSourceLabel = NormCached(entry.sourceLabel, foldMap, normMap)
+        end
+
+        local kws = entry.keywords
+        if type(kws) == "table" then
+            local cachedKw = kwMap and kwMap[kws]
+            if cachedKw then
+                entry._rawKeywords = cachedKw[1]
+                entry._normKeywords = cachedKw[2]
+            else
+                local raw, normalized = {}, {}
+                for index = 1, #kws do
+                    local keyword = kws[index]
+                    raw[index] = FoldCached(keyword, foldMap)
+                    normalized[index] = NormCached(keyword, foldMap, normMap)
+                end
+                entry._rawKeywords = raw
+                entry._normKeywords = normalized
+                if kwMap then
+                    kwMap[kws] = { raw, normalized }
+                end
             end
-            entry.keywords = localized
+        else
+            entry._rawKeywords = nil
+            entry._normKeywords = nil
         end
-    end
 
-    entry._rawLabel = ns.Helpers.FoldSearchUTF8(entry.label)
-    entry._normLabel = NormalizeSearchText(entry.label)
-
-    if type(entry.sourceLabel) == "string" then
-        entry._rawSourceLabel = ns.Helpers.FoldSearchUTF8(entry.sourceLabel)
-        entry._normSourceLabel = NormalizeSearchText(entry.sourceLabel)
-    end
-
-    if type(entry.keywords) == "table" then
-        local raw, normalized = {}, {}
-        for index, keyword in ipairs(entry.keywords) do
-            raw[index] = ns.Helpers.FoldSearchUTF8(keyword)
-            normalized[index] = NormalizeSearchText(keyword)
+        local tabName = entry.tabName
+        local subTabName = entry.subTabName
+        local sectionName = entry.sectionName
+        local contextLabel = entry.contextLabel
+        if tabName or subTabName or sectionName or contextLabel then
+            local context = (tabName or "") .. " " .. (subTabName or "") .. " " .. (contextLabel or "") .. " " .. (sectionName or "")
+            local rawCtx, normCtx
+            local cachedCtx = ctxMap and ctxMap[context]
+            if cachedCtx then
+                rawCtx = cachedCtx[1]
+                normCtx = cachedCtx[2]
+            else
+                rawCtx = FoldCached(context, foldMap)
+                normCtx = NormCached(context, foldMap, normMap)
+                if ctxMap then
+                    ctxMap[context] = { rawCtx, normCtx }
+                end
+            end
+            entry._rawContext = rawCtx
+            entry._normContext = normCtx
+            entry._rawLabelContext = nil
+            entry._normLabelContext = nil
+        else
+            entry._rawContext = nil
+            entry._normContext = nil
+            entry._rawLabelContext = nil
+            entry._normLabelContext = nil
         end
-        entry._rawKeywords = raw
-        entry._normKeywords = normalized
-    else
-        entry._rawKeywords = nil
-        entry._normKeywords = nil
-    end
 
-    if entry.tabName or entry.subTabName or entry.sectionName or entry.contextLabel then
-        local context = table.concat({
-            entry.tabName or "",
-            entry.subTabName or "",
-            entry.contextLabel or "",
-            entry.sectionName or "",
-        }, " ")
-        entry._rawContext = ns.Helpers.FoldSearchUTF8(context)
-        entry._normContext = NormalizeSearchText(context)
-        entry._rawLabelContext = (entry._rawLabel or "") .. " " .. entry._rawContext
-        entry._normLabelContext = (entry._normLabel or "") .. " " .. entry._normContext
-    else
-        entry._rawContext = nil
-        entry._normContext = nil
-        entry._rawLabelContext = nil
-        entry._normLabelContext = nil
+        return entry
     end
-
-    return entry
 end
 
 local function TokenizeSearchText(text)
@@ -4715,11 +5210,15 @@ end
 function GUI:BuildSearchTokenIndex()
     local navIndex, settingsIndex = {}, {}
     local navWords, settingsWords = {}, {}
+    local prepCache = nil
 
     local function feed(index, words, registry)
         for _, entry in ipairs(registry or {}) do
             if not entry._normLabel then
-                self:PrepareSearchEntry(entry)
+                if not prepCache then
+                    prepCache = { fold = {}, norm = {}, kw = {}, ctx = {} }
+                end
+                self:PrepareSearchEntry(entry, false, prepCache)
             end
             IndexSearchText(index, words, entry._normLabel, entry)
             IndexSearchText(index, words, entry._normSourceLabel, entry)
@@ -4811,7 +5310,8 @@ local function MergeSearchHit(gui, mergedResults, mergedByKey, entry, score)
 
     local existing = mergedByKey[key]
     if not existing then
-        local stored = { data = CopySearchRegistryEntry(entry), score = score }
+        local copy = CopySearchRegistryEntry(entry)
+        local stored = { data = copy, score = score }
         mergedByKey[key] = stored
         table.insert(mergedResults, stored)
         return
@@ -5000,9 +5500,13 @@ function GUI:ExecuteSearch(searchTerm)
     local navResults = {}
     local searchTerms = BuildSearchTerms(searchTerm)
 
+    local scorePrepCache = nil
     local function ScoreEntry(entry, keywordWeight, contextWeight)
         if not entry._rawLabel then
-            self:PrepareSearchEntry(entry)
+            if not scorePrepCache then
+                scorePrepCache = { fold = {}, norm = {}, kw = {}, ctx = {} }
+            end
+            self:PrepareSearchEntry(entry, false, scorePrepCache)
         end
 
         local bestScore = 0
@@ -5020,9 +5524,17 @@ function GUI:ExecuteSearch(searchTerm)
                 end
             end
             if contextWeight and entry._rawContext then
+                local rawLabelCtx = entry._rawLabelContext
+                local normLabelCtx = entry._normLabelContext
+                if not rawLabelCtx then
+                    rawLabelCtx = (entry._rawLabel or "") .. " " .. entry._rawContext
+                    normLabelCtx = (entry._normLabel or "") .. " " .. (entry._normContext or "")
+                    entry._rawLabelContext = rawLabelCtx
+                    entry._normLabelContext = normLabelCtx
+                end
                 score = math.max(score,
                     ScorePreparedText(entry._rawContext, entry._normContext, term) * contextWeight,
-                    ScorePreparedText(entry._rawLabelContext, entry._normLabelContext, term) * contextWeight)
+                    ScorePreparedText(rawLabelCtx, normLabelCtx, term) * contextWeight)
             end
             bestScore = math.max(bestScore, score)
         end
@@ -5092,9 +5604,15 @@ function GUI:ExecuteSearch(searchTerm)
     end
 
     for _, result in ipairs(mergedSettingsResults) do
+        if result.data and result.data.widgetDescriptor then
+            result.data.widgetDescriptor = self:HydrateSearchWidgetDescriptor(result.data.widgetDescriptor)
+        end
         table.insert(results, result)
     end
     for _, result in ipairs(mergedNavResults) do
+        if result.data and result.data.widgetDescriptor then
+            result.data.widgetDescriptor = self:HydrateSearchWidgetDescriptor(result.data.widgetDescriptor)
+        end
         result.isNavigation = true
         table.insert(navResults, result)
     end
@@ -5147,6 +5665,7 @@ function GUI:CreateSearchWidgetFromDescriptor(parent, entry)
     if type(descriptor) ~= "table" then
         return nil
     end
+    descriptor = self:HydrateSearchWidgetDescriptor(descriptor)
 
     local dbTable = self:ResolveSearchDBTable(descriptor.dbPath)
     if not dbTable then
@@ -7232,19 +7751,7 @@ function GUI:BuildTilePage(frame, tile, initialSubPageIndex)
     tile._built = true
 end
 
-local function FindStaticNavigationRoute(gui, navType, tileId, subPageIndex)
-    for _, entry in ipairs(gui and gui.StaticNavigationRegistry or {}) do
-        if entry.navType == navType
-            and entry.tileId == tileId
-            and entry.subPageIndex == subPageIndex and not entry.surfaceTabKey then
-            return entry
-        end
-    end
-
-    return nil
-end
-
-function GUI:SeedStaticSearchRoutesFromTiles(frame)
+function GUI:SeedStaticSearchRoutesFromTiles(frame, skipInvalidate)
     if not frame or not frame._tiles then
         return
     end
@@ -7306,14 +7813,36 @@ function GUI:SeedStaticSearchRoutesFromTiles(frame)
     for _, entry in ipairs(self.StaticSettingsRegistry or {}) do
         BackfillRoute(entry)
     end
+    local existingRoutes = {}
+    local function RouteKey(navType, tileId, subPageIndex)
+        return (navType or "") .. "\31" .. (tileId or "") .. "\31" .. tostring(subPageIndex or "")
+    end
     for _, entry in ipairs(self.StaticNavigationRegistry or {}) do
         BackfillRoute(entry)
+        if not entry.surfaceTabKey then
+            existingRoutes[RouteKey(entry.navType, entry.tileId, entry.subPageIndex)] = true
+        end
+    end
+
+    local navCatalog = (ns.GetOptionsNavigationCatalog and ns.GetOptionsNavigationCatalog())
+        or ns.QUI_OptionsNavigationCatalog
+    local seedOpts = { deferInvalidate = true }
+    local addedAny = false
+    local function RegisterSeeded(entry)
+        local stored = self:RegisterStaticNavigationEntry(entry, seedOpts)
+        if stored then
+            addedAny = true
+            if not stored.surfaceTabKey then
+                existingRoutes[RouteKey(stored.navType, stored.tileId, stored.subPageIndex)] = true
+            end
+        end
+        return stored
     end
 
     for _, tile in ipairs(frame._tiles) do
         if tile and tile.config then
             local function SeedSurfaceTabs(config, pageIndex)
-                local record = ns.QUI_OptionsNavigationCatalog and ns.QUI_OptionsNavigationCatalog[config.featureId]
+                local record = navCatalog and navCatalog[config.featureId]
                 for _, tab in ipairs(record and record.tabs or {}) do
                     local entry = {
                         navType = "subtab", tileId = tile.id, subPageIndex = pageIndex,
@@ -7324,12 +7853,12 @@ function GUI:SeedStaticSearchRoutesFromTiles(frame)
                     }
                     entry.label = BuildSearchNavigationLabel("subtab", entry)
                     entry.keywords = BuildSearchNavigationKeywords(entry)
-                    self:RegisterStaticNavigationEntry(entry)
+                    RegisterSeeded(entry)
                 end
             end
             if not tile.config.subPages then SeedSurfaceTabs(tile.config) end
-            if not FindStaticNavigationRoute(self, "tab", tile.id, nil) then
-                self:RegisterStaticNavigationEntry({
+            if not existingRoutes[RouteKey("tab", tile.id, nil)] then
+                RegisterSeeded({
                     navType = "tab",
                     label = tile.config.name,
                     tabName = tile.config.name,
@@ -7346,8 +7875,8 @@ function GUI:SeedStaticSearchRoutesFromTiles(frame)
                 if type(subPage) == "table"
                     and type(subPage.name) == "string"
                     and subPage.name ~= ""
-                    and not FindStaticNavigationRoute(self, "subtab", tile.id, subPageIndex) then
-                    self:RegisterStaticNavigationEntry({
+                    and not existingRoutes[RouteKey("subtab", tile.id, subPageIndex)] then
+                    RegisterSeeded({
                         navType = "subtab",
                         label = BuildSearchNavigationLabel("subtab", {
                             tabName = tile.config.name,
@@ -7393,7 +7922,7 @@ function GUI:SeedStaticSearchRoutesFromTiles(frame)
                         end
 
                         if type(sectionLabel) == "string" and sectionLabel ~= "" then
-                            self:RegisterStaticNavigationEntry({
+                            RegisterSeeded({
                                 navType = "section",
                                 label = BuildSearchNavigationLabel("section", {
                                     tabName = tile.config.name,
@@ -7421,6 +7950,10 @@ function GUI:SeedStaticSearchRoutesFromTiles(frame)
                 end
             end
         end
+    end
+
+    if addedAny and not skipInvalidate then
+        self:InvalidateSearchTokenIndex()
     end
 end
 
