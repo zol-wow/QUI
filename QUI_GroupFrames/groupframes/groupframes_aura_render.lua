@@ -737,9 +737,9 @@ local function ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve)
     local instID = auraData and auraData.auraInstanceID
     if not instID then return false end
     local ok, color = pcall(C_UnitAuras.GetAuraDispelTypeColor, unit, instID, borderCurve)
-    if not ok then return false end
+    if not ok then return false, true end
     -- @secret-policy: reject-secret-value
-    if RenderIsSecretValue(color) then color = nil end
+    if RenderIsSecretValue(color) then return false, true end
     if not color then return false end
     ShowTypeBorder(icon, color)
     return true
@@ -762,7 +762,9 @@ local function ApplyLinearSwipe(sb, unit, element, auraData)
     local ok, durObj = pcall(C_UnitAuras.GetAuraDuration, unit, instID)
     if not ok or not durObj then
         sb:Hide()
-        return false
+        local dur = auraData and auraData.duration
+        local incomplete = (not ok) or RenderIsSecretValue(dur) or dur ~= 0
+        return false, incomplete
     end
     sb:SetOrientation(style == "vertical" and "VERTICAL" or "HORIZONTAL")
     sb:SetTimerDuration(durObj, 0, (element.reverseSwipe and 0) or 1)
@@ -857,10 +859,23 @@ local function StyleStrip(icon, element)
 end
 
 local function SetStripCaster(fs, cfg, source)
+    local incomplete = false
     local name = source and GetUnitName(source, cfg.showRealmName == true)
-    fs:SetText(ns.Helpers.SafeValue(name, nil) or "")
+    if RenderIsSecretValue(name) then
+        incomplete = true -- @secret-policy: reject-secret-value
+        name = nil
+        fs:SetText("")
+    else
+        fs:SetText(name or "")
+    end
+    local class
     if cfg.useClassColors then
-        local class = source and _G.UnitClassBase and ns.Helpers.SafeValue(_G.UnitClassBase(source), nil)
+        local rawClass = source and _G.UnitClassBase and _G.UnitClassBase(source)
+        if RenderIsSecretValue(rawClass) then
+            incomplete = true -- @secret-policy: reject-secret-value
+        else
+            class = rawClass
+        end
         local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
         if color then
             fs:SetTextColor(color.r, color.g, color.b)
@@ -869,9 +884,18 @@ local function SetStripCaster(fs, cfg, source)
             fs:SetTextColor(fallback and fallback[1] or 1, fallback and fallback[2] or 1, fallback and fallback[3] or 1)
         end
     end
+    return incomplete, name, class
+end
+
+local function IsPermanentAuraTiming(dur, expTime)
+    if RenderIsSecretValue(dur) or RenderIsSecretValue(expTime) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    return type(dur) == "number" and type(expTime) == "number" and (dur <= 0 or expTime <= 0)
 end
 
 local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, ba, borderCurve)
+    local incomplete = false
     if icon.solidColor then icon.solidColor:Hide() end
     local changed = icon._priorityStrip and icon._auraInstanceID ~= (auraData and auraData.auraInstanceID)
     icon._auraInstanceID = auraData and auraData.auraInstanceID
@@ -901,22 +925,37 @@ local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, 
 
         local dur = auraData and auraData.duration
         local expTime = auraData and auraData.expirationTime
-        if dur and expTime then
+        local hasDurExp = (RenderIsSecretValue(dur) or dur ~= nil) and (RenderIsSecretValue(expTime) or expTime ~= nil)
+        if hasDurExp then
             -- ApplyCooldownFromAura prefers SetCooldownFromDurationObject
             local H = ns.Helpers
-            if CanMutateCooldown(cd) and H and H.ApplyCooldownFromAura then
-                H.ApplyCooldownFromAura(cd, unit, auraData.auraInstanceID, expTime, dur,
+            if not CanMutateCooldown(cd) then
+                incomplete = true
+            elseif H and H.ApplyCooldownFromAura then
+                local applied = H.ApplyCooldownFromAura(cd, unit, auraData.auraInstanceID, expTime, dur,
                     nil, auraData.timeMod)
+                if not applied then
+                    if IsPermanentAuraTiming(dur, expTime) then
+                        if not ClearCooldown(cd) then incomplete = true end
+                    else
+                        incomplete = true
+                    end
+                end
             end
             if icon._priorityStrip and element.hideSwipe then
                 icon._swipeBar:Hide()
             else
-                ApplyLinearSwipe(icon._swipeBar, unit, element, auraData)
+                local _, swipeIncomplete = ApplyLinearSwipe(icon._swipeBar, unit, element, auraData)
+                if swipeIncomplete then incomplete = true end
             end
-        elseif CanMutateCooldown(cd) then
-            ClearCooldown(cd)
+        else
+            if not CanMutateCooldown(cd) then
+                incomplete = true
+            elseif not ClearCooldown(cd) then
+                incomplete = true
+            end
+            if icon._swipeBar then icon._swipeBar:Hide() end
         end
-        if not (dur and expTime) and icon._swipeBar then icon._swipeBar:Hide() end
     end
 
     if icon._priorityStrip then
@@ -924,7 +963,15 @@ local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, 
         local n = auraData.applications
         local stack = element.stack
         icon._stripStack:SetText((not stack or stack.show ~= false) and n and n > 1 and n or "")
-        if element.casterName then SetStripCaster(icon._stripCaster, element.casterName, auraData.sourceUnit) end
+        if element.casterName then
+            local casterInc, cName, cClass = SetStripCaster(icon._stripCaster, element.casterName, auraData.sourceUnit)
+            icon._renderedCasterName = cName
+            icon._renderedCasterClass = cClass
+            if casterInc then incomplete = true end
+        else
+            icon._renderedCasterName = nil
+            icon._renderedCasterClass = nil
+        end
         if changed and GameTooltip and GameTooltip:IsOwned(icon) then ShowStripTooltip(icon) end
         local color = element.borderColor
         if color then br, bg, bb, ba = color[1], color[2], color[3], color[4] or 1 end
@@ -935,10 +982,13 @@ local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, 
         if ring then br, bg, bb, ba, borderCurve = ring.r, ring.g, ring.b, 1, nil end
     end
     icon:SetAlpha(1)
-    if not ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve) then
+    local borderApplied, borderIncomplete = ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve)
+    if borderIncomplete then incomplete = true end
+    if not borderApplied then
         HideTypeBorder(icon)
         icon:SetBackdropBorderColor(br, bg, bb, ba)
     end
+    return incomplete
 end
 
 function R.RenderIcon(self, frame, element, matches)
@@ -1046,6 +1096,7 @@ function R.RenderIcon(self, frame, element, matches)
     local cfgGen = (ns.QUI_GroupFrameAuras and ns.QUI_GroupFrameAuras._configGeneration) or 0
     local borderCurve = ns.QUI_GroupFrameAuraBorderCurve and ns.QUI_GroupFrameAuraBorderCurve(frame._isRaid)
 
+    local anyIncomplete = false
     for idx = 1, count do
         local icon = state.icons[idx]
         if not icon then
@@ -1070,7 +1121,9 @@ function R.RenderIcon(self, frame, element, matches)
             end
         end
 
-        ApplyIconData(icon, unit, element, ordered[idx], cfgGen, br, bg, bb, ba, borderCurve)
+        if ApplyIconData(icon, unit, element, ordered[idx], cfgGen, br, bg, bb, ba, borderCurve) then
+            anyIncomplete = true
+        end
         icon:Show()
     end
 
@@ -1080,6 +1133,7 @@ function R.RenderIcon(self, frame, element, matches)
     end
 
     for i = #ordered, 1, -1 do ordered[i] = nil end
+    return not anyIncomplete
 end
 
 function R.RenderSquare(self, frame, element, matches)

@@ -9,6 +9,8 @@ end
 
 local CDMSpellData = {}
 
+CDMSpellData.mapGen = 0
+
 CDMSpellData._cdmCooldownLearnedPreferred = {}
 
 CDMSpellData._cdmAuraLearnedFamily = {}
@@ -1037,6 +1039,7 @@ local RACE_RACIALS = {
 }
 
 RebuildSpellToCooldownID = function()
+    local hadAnyBefore = next(_spellToCooldownID) ~= nil or next(_auraIDsForSpell) ~= nil
     ClearDeprecatedLearnedCastToAuraDB()
     wipe(_spellToCooldownID)
     wipe(_spellInCDMCooldowns)
@@ -1087,6 +1090,10 @@ RebuildSpellToCooldownID = function()
 
     CDMSpellData._cdmTrackedDisplayReady = nil
     CDMSpellData._cdmTrackedDisplayVersion = nil
+    local hasAnyAfter = next(_spellToCooldownID) ~= nil or next(_auraIDsForSpell) ~= nil
+    if hadAnyBefore or hasAnyAfter then
+        CDMSpellData.mapGen = (CDMSpellData.mapGen or 0) + 1
+    end
 end
 
 local function LearnedCatalogSignature()
