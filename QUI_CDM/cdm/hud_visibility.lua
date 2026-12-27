@@ -213,26 +213,23 @@ local function CreateVisibilityController(config)
     return controller
 end
 
-function VisibilityController:ShouldBeVisible()
-    if self.masterGate and not self.masterGate() then return false end
-
-    local vis = self.getSettings()
+local function EvaluateVisibilityConditions(self, vis, includeMouseover)
     if not vis then return true end
-
     if self.forceVisible and self.forceVisible() then return true end
-
     if ShouldHideForLocationRules(vis, self.includeVehicle) then return false end
-
     if vis.showAlways then return true end
-
-    if vis.showWhenTargetExists and UnitExists("target") then return true end
-    if vis.showInCombat and UnitAffectingCombat("player") then return true end
+    if vis.showWhenTargetExists and UnitExists and UnitExists("target") then return true end
+    if vis.showInCombat and UnitAffectingCombat and UnitAffectingCombat("player") then return true end
     if vis.showInGroup and IsPlayerInGroup() then return true end
     if vis.showInInstance and IsPlayerInInstance() then return true end
-    if vis.showOnMouseover and self.mouseOver then return true end
-    if vis.showWhenMounted and Helpers.IsPlayerMounted() then return true end
-
+    if includeMouseover and vis.showOnMouseover and self.mouseOver then return true end
+    if vis.showWhenMounted and Helpers.IsPlayerMounted and Helpers.IsPlayerMounted() then return true end
     return false
+end
+
+function VisibilityController:ShouldBeVisible()
+    if self.masterGate and not self.masterGate() then return false end
+    return EvaluateVisibilityConditions(self, self.getSettings(), true)
 end
 
 function VisibilityController:StopFade()
@@ -241,6 +238,7 @@ function VisibilityController:StopFade()
     if self.fadeFrame then
         self.fadeFrame:SetScript("OnUpdate", nil)
     end
+    if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
 end
 
 function VisibilityController:Tick(frame)
@@ -251,6 +249,7 @@ function VisibilityController:Tick(frame)
         self.currentlyHidden = (targetAlpha < 1)
         self.fadeTargets = nil
         frame:SetScript("OnUpdate", nil)
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
         return
     end
 
@@ -261,6 +260,7 @@ function VisibilityController:Tick(frame)
         self.fadeTargetAlpha = 1
         self.fadeTargets = nil
         frame:SetScript("OnUpdate", nil)
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
         return
     end
 
@@ -280,14 +280,21 @@ function VisibilityController:Tick(frame)
         self.currentlyHidden = (targetAlpha < 1)
         self.fadeTargets = nil
         frame:SetScript("OnUpdate", nil)
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
     end
 end
 
 function VisibilityController:StartFade(targetAlpha, framesOverride)
-    if self.suppressed and self.suppressed() then return end
+    if self.suppressed and self.suppressed() then
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
+        return
+    end
 
     local frames = framesOverride or self.getFrames()
-    if #frames == 0 then return end
+    if #frames == 0 then
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
+        return
+    end
 
     local forceInstant = (self.forceVisible and self.forceVisible()) and true or false
     if forceInstant and targetAlpha < 1 then
@@ -305,6 +312,7 @@ function VisibilityController:StartFade(targetAlpha, framesOverride)
         self.fadeStartAlpha = targetAlpha
         self.fadeTargetAlpha = targetAlpha
         if self.onAlpha then self.onAlpha(targetAlpha) end
+        if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
         return
     end
 
@@ -323,6 +331,7 @@ function VisibilityController:StartFade(targetAlpha, framesOverride)
         self.fadeFrame = CreateFrame("Frame")
     end
     self.fadeFrame:SetScript("OnUpdate", self.fadeTick)
+    if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
 end
 
 function VisibilityController:Snap()
@@ -335,11 +344,82 @@ function VisibilityController:Snap()
     if self.fadeFrame then
         self.fadeFrame:SetScript("OnUpdate", nil)
     end
+    if self.SyncMouseoverDetector then self:SyncMouseoverDetector() end
 end
 
 function VisibilityController:MouseoverEnabled()
     local vis = self.getSettings()
     return (vis and not vis.showAlways and vis.showOnMouseover) and true or false
+end
+
+function VisibilityController:IsForcedVisibleWithoutMouseover()
+    if (Helpers.IsEditModeActive and Helpers.IsEditModeActive())
+        or (Helpers.IsLayoutModeActive and Helpers.IsLayoutModeActive()) then
+        return true
+    end
+    return EvaluateVisibilityConditions(self, self.getSettings(), false)
+end
+
+function VisibilityController:EnsureMouseoverDetectorReady()
+    if not self.setupMouseover or self._settingUpMouseover then return end
+    if not self:MouseoverEnabled() then return end
+    local detector = self.mouseoverDetector
+    local hasScript = detector and ((detector.GetScript and detector:GetScript("OnUpdate")) or self._detectorScriptInstalled)
+    if not detector or not hasScript then
+        self._settingUpMouseover = true
+        self.setupMouseover()
+        self._settingUpMouseover = nil
+    end
+end
+
+function VisibilityController:SyncMouseoverDetector()
+    if not self.parkDetectorWhenVisible then return end
+    if self:MouseoverEnabled() then
+        self:EnsureMouseoverDetectorReady()
+    end
+    local detector = self.mouseoverDetector
+    if not detector then return end
+
+    if not self:MouseoverEnabled() then
+        if self.clearMouseOverOnPark then
+            self.mouseOver = false
+        end
+        detector:Hide()
+        return
+    end
+
+    local vis = self.getSettings()
+    local forcedVisible = self:IsForcedVisibleWithoutMouseover()
+    local locationHidden = vis and ShouldHideForLocationRules(vis, self.includeVehicle)
+    if forcedVisible or locationHidden then
+        if self.clearMouseOverOnPark then
+            self.mouseOver = false
+        end
+        detector:Hide()
+        return
+    end
+
+    local fadingOut = self.isFading and ReadNumber(self.fadeTargetAlpha, 1) < 1
+    local shouldPoll
+    if self.pollWhileMouseOver then
+        local frames = self.getFrames()
+        if #frames == 0 then
+            if self.clearMouseOverOnPark then
+                self.mouseOver = false
+            end
+            detector:Hide()
+            return
+        end
+        shouldPoll = self.currentlyHidden or fadingOut or self.mouseOver
+    else
+        shouldPoll = (not self.mouseOver) and (self.currentlyHidden or fadingOut)
+    end
+
+    if shouldPoll then
+        detector:Show()
+    else
+        detector:Hide()
+    end
 end
 
 function VisibilityController:HookFrame(frame)
@@ -386,6 +466,7 @@ function VisibilityController:ResetMouseover()
         self.mouseoverDetector:SetScript("OnUpdate", nil)
         self.mouseoverDetector:Hide()
     end
+    self._detectorScriptInstalled = nil
 
     if self.leaveTimer then
         self.leaveTimer:Cancel()
@@ -617,26 +698,51 @@ local function ApplyAuraDisplaysAlpha(_, alpha)
     end
 end
 
+local SetupAuraDisplaysMouseoverDetector
 local AuraDisplaysVisibility = CreateVisibilityController({
     getSettings = GetAuraDisplaysVisibilitySettings,
     getFrames = GetAuraDisplayFrames,
     getAlpha = GetAuraDisplaysAlpha,
     applyAlpha = ApplyAuraDisplaysAlpha,
     includeVehicle = true,
+    parkDetectorWhenVisible = true,
+    pollWhileMouseOver = true,
+    clearMouseOverOnPark = true,
+    setupMouseover = function()
+        if SetupAuraDisplaysMouseoverDetector then SetupAuraDisplaysMouseoverDetector() end
+    end,
     update = function() UpdateAuraDisplaysVisibility() end,
 })
 
 UpdateAuraDisplaysVisibility = function()
+    AuraDisplaysVisibility:EnsureMouseoverDetectorReady()
+    local frames = GetAuraDisplayFrames()
     local targetAlpha
     if Helpers.IsEditModeActive() or Helpers.IsLayoutModeActive() then
+        if AuraDisplaysVisibility.clearMouseOverOnPark then
+            AuraDisplaysVisibility.mouseOver = false
+        end
         targetAlpha = 1
     else
         local vis = GetAuraDisplaysVisibilitySettings()
+        local locationHidden = vis and ShouldHideForLocationRules(vis, AuraDisplaysVisibility.includeVehicle)
+        if locationHidden or #frames == 0 then
+            if AuraDisplaysVisibility.clearMouseOverOnPark then
+                AuraDisplaysVisibility.mouseOver = false
+            end
+        elseif AuraDisplaysVisibility:MouseoverEnabled()
+            and not AuraDisplaysVisibility:IsForcedVisibleWithoutMouseover() then
+            local det = AuraDisplaysVisibility.mouseoverDetector
+            if not det or not det:IsShown() then
+                AuraDisplaysVisibility.mouseOver = IsAuraDisplayMouseOver() and true or false
+            end
+        end
         targetAlpha = AuraDisplaysVisibility:ShouldBeVisible() and 1 or (vis and vis.fadeOutAlpha or 0)
     end
 
-    local frames = GetAuraDisplayFrames()
     if #frames == 0 then
+        AuraDisplaysVisibility.currentlyHidden = (targetAlpha < 1)
+        AuraDisplaysVisibility.fadeTargetAlpha = targetAlpha
         AuraDisplaysVisibility:StopFade()
         ApplyAuraDisplaysAlpha(frames, targetAlpha)
         return
@@ -644,7 +750,7 @@ UpdateAuraDisplaysVisibility = function()
     AuraDisplaysVisibility:StartFade(targetAlpha, frames)
 end
 
-local function SetupAuraDisplaysMouseoverDetector()
+SetupAuraDisplaysMouseoverDetector = function()
     AuraDisplaysVisibility:ResetMouseover()
     if not AuraDisplaysVisibility:MouseoverEnabled() then return end
 
@@ -661,6 +767,8 @@ local function SetupAuraDisplaysMouseoverDetector()
             UpdateAuraDisplaysVisibility()
         end
     end)
+    AuraDisplaysVisibility._detectorScriptInstalled = true
+    AuraDisplaysVisibility:SyncMouseoverDetector()
 end
 
 local function IsUnitframesCombatLocked()
@@ -868,6 +976,7 @@ local function GetActionBarEntryAlpha(entry)
     return entry.container:GetAlpha()
 end
 
+local SetupActionBarsMouseoverDetector
 local ActionBarsVisibility = CreateVisibilityController({
     getSettings = GetActionBarsVisibilitySettings,
     getFrames = GetActionBarFrames,
@@ -875,7 +984,11 @@ local ActionBarsVisibility = CreateVisibilityController({
     getAlpha = GetActionBarEntryAlpha,
     includeVehicle = true,
     instantApply = true,
+    parkDetectorWhenVisible = true,
     leaveDelay = 0.3,
+    setupMouseover = function()
+        if SetupActionBarsMouseoverDetector then SetupActionBarsMouseoverDetector() end
+    end,
     update = function() UpdateActionBarsVisibility() end,
 })
 
@@ -915,6 +1028,7 @@ local function IsActionBarMouseoverFadeEnabled()
 end
 
 UpdateActionBarsVisibility = function()
+    ActionBarsVisibility:EnsureMouseoverDetectorReady()
     if Helpers.IsEditModeActive() or Helpers.IsLayoutModeActive() then
         ActionBarsVisibility:StartFade(1)
         return
@@ -925,8 +1039,9 @@ UpdateActionBarsVisibility = function()
 
     if shouldShow then
         if IsActionBarMouseoverFadeEnabled() then
-            ActionBarsVisibility:StopFade()
             ActionBarsVisibility.currentlyHidden = false
+            ActionBarsVisibility.fadeTargetAlpha = 1
+            ActionBarsVisibility:StopFade()
             if type(_G.QUI_RefreshActionBarFade) == "function" then
                 _G.QUI_RefreshActionBarFade()
             end
@@ -938,7 +1053,7 @@ UpdateActionBarsVisibility = function()
     end
 end
 
-local function SetupActionBarsMouseoverDetector()
+SetupActionBarsMouseoverDetector = function()
     ActionBarsVisibility:ResetMouseover()
     if not ActionBarsVisibility:MouseoverEnabled() then return end
 
@@ -976,6 +1091,8 @@ local function SetupActionBarsMouseoverDetector()
             end
         end
     end)
+    ActionBarsVisibility._detectorScriptInstalled = true
+    ActionBarsVisibility:SyncMouseoverDetector()
 end
 
 local function GetChatVisibilitySettings()
@@ -1168,6 +1285,15 @@ if ns.Registry then
         priority = 10,
         group = "cooldowns",
         importCategories = { "customTrackers" },
+    })
+    ns.Registry:Register("actionBarsVisibility", {
+        refresh = function()
+            SetupActionBarsMouseoverDetector()
+            UpdateActionBarsVisibility()
+        end,
+        priority = 10,
+        group = "ui",
+        importCategories = { "actionBars" },
     })
     ns.Registry:Register("auraDisplaysVisibility", {
         refresh = function()
