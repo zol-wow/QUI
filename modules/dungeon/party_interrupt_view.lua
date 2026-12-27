@@ -6,6 +6,7 @@ tracker.View = View
 
 local host, db, ticker, sample, example
 local bars, plates, pool = {}, {}, {}
+local spellIcons, spellNames = {}, {}
 local ready = ns.L["Ready"]
 local question = 134400
 local white = "Interface\\Buttons\\WHITE8X8"
@@ -39,8 +40,27 @@ local function NewBar()
     return bar
 end
 
+local function ResetWidgetCache(widget)
+    widget._lastTexture = nil
+    widget._lastDesat = nil
+    widget._lastMemberName = nil
+    widget._lastSpellName = nil
+    widget._lastColorR = nil
+    widget._lastColorG = nil
+    widget._lastColorB = nil
+    widget._lastColorA = nil
+    widget._lastTotal = nil
+    widget._lastValue = nil
+    widget._lastNative = nil
+    widget._lastTimeMode = nil
+    widget._lastTimeText = nil
+    widget._lastCountdownStatus = nil
+    widget.seconds = nil
+end
+
 local function StyleBar(bar, index)
     Helpers.ApplyBarStyle(bar, white)
+    ResetWidgetCache(bar)
     local height = db.barHeight
     local offset = (index - 1) * (height + db.spacing)
     local edge = db.growUp and "BOTTOM" or "TOP"
@@ -77,51 +97,158 @@ local function Visible(row, status)
     return db.showReady or (status ~= "ready" and status ~= "likely")
 end
 
+function View.InvalidateSpellCache()
+    for k in pairs(spellIcons) do spellIcons[k] = nil end
+    for k in pairs(spellNames) do spellNames[k] = nil end
+end
+
+local function SpellTexture(spell)
+    if not spell then return question end
+    local id = spell.id
+    local icon = id and spellIcons[id]
+    if icon ~= nil then return icon end
+    local raw = Read(C_Spell and C_Spell.GetSpellTexture, id)
+    if raw ~= nil then
+        if id and not (Helpers.IsSecretValue and Helpers.IsSecretValue(raw)) then
+            spellIcons[id] = raw
+        end
+        return raw
+    end
+    return question
+end
+
+local function SpellName(spell)
+    if not spell then return nil end
+    local id = spell.id
+    local name = id and spellNames[id]
+    if name ~= nil then return name end
+    local raw = Read(C_Spell and C_Spell.GetSpellName, id)
+    if type(raw) == "string" and raw ~= "" then
+        if id and not (Helpers.IsSecretValue and Helpers.IsSecretValue(raw)) then
+            spellNames[id] = raw
+        end
+        return raw
+    end
+    return nil
+end
+
 local function SetCountdown(widget, remaining)
-    if widget.label then widget:SetValue(remaining) end
+    if widget.label then
+        local wasNative = widget._lastNative ~= nil
+        widget._lastNative = nil
+        if wasNative then
+            local maxVal = widget._lastTotal or 1
+            widget._lastTotal = maxVal
+            widget:SetMinMaxValues(0, maxVal)
+        end
+        if wasNative or widget._lastValue ~= remaining then
+            widget._lastValue = remaining
+            widget:SetValue(remaining)
+        end
+    end
     local seconds = math.max(1, math.ceil(remaining - 0.000001))
-    if seconds ~= widget.seconds then
+    if seconds ~= widget.seconds or widget._lastTimeMode ~= "countdown"
+        or widget._lastCountdownStatus ~= widget.status then
         widget.seconds = seconds
-        widget.time:SetText((widget.status == "estimate" and "~" or "") .. seconds)
+        widget._lastTimeMode = "countdown"
+        widget._lastCountdownStatus = widget.status
+        local text = (widget.status == "estimate" and "~" or "") .. seconds
+        if widget._lastTimeText ~= text then
+            widget._lastTimeText = text
+            widget.time:SetText(text)
+        end
     end
 end
 
 local function Paint(widget, row, status, remaining, total, now)
     local bar = widget.label ~= nil
     local spell = row.spell
-    local texture = spell and Read(C_Spell and C_Spell.GetSpellTexture, spell.id)
-    widget.icon:SetTexture(texture or question)
-    widget.icon:SetDesaturated(status == "unknown")
-    widget.status, widget.seconds, widget.ends = status, nil, nil
+    local texture = SpellTexture(spell)
+    if widget._lastTexture ~= texture then
+        widget._lastTexture = texture
+        widget.icon:SetTexture(texture)
+    end
+    local desat = status == "unknown"
+    if widget._lastDesat ~= desat then
+        widget._lastDesat = desat
+        widget.icon:SetDesaturated(desat)
+    end
+    widget.status, widget.ends = status, nil
     local available = status == "ready" or status == "likely"
     if bar then
         local name = row.member.name
-        local spellName = db.showSpell and spell and Read(C_Spell and C_Spell.GetSpellName, spell.id)
-        widget.label:SetText(spellName and name .. "  " .. spellName or name)
-        if available then
-            widget:SetStatusBarColor(unpack(db.readyColor))
-        elseif db.classColors then
-            local r, g, b = Helpers.GetClassColor(row.member.class)
-            widget:SetStatusBarColor(r, g, b, 0.78)
-        else
-            widget:SetStatusBarColor(unpack(db.cooldownColor))
+        local spellName = db.showSpell and SpellName(spell) or nil
+        if widget._lastMemberName ~= name or widget._lastSpellName ~= spellName then
+            widget._lastMemberName = name
+            widget._lastSpellName = spellName
+            widget.label:SetText(spellName and (name .. "  " .. spellName) or name)
         end
-        widget:SetMinMaxValues(0, total or 1)
+        local r, g, b, a
+        if available then
+            local c = db.readyColor
+            r, g, b, a = c[1], c[2], c[3], c[4]
+        elseif db.classColors then
+            r, g, b = Helpers.GetClassColor(row.member.class)
+            a = 0.78
+        else
+            local c = db.cooldownColor
+            r, g, b, a = c[1], c[2], c[3], c[4]
+        end
+        if widget._lastColorR ~= r or widget._lastColorG ~= g
+            or widget._lastColorB ~= b or widget._lastColorA ~= a then
+            widget._lastColorR, widget._lastColorG, widget._lastColorB, widget._lastColorA = r, g, b, a
+            widget:SetStatusBarColor(r, g, b, a)
+        end
+        local maxVal = total or 1
+        local native = (not remaining and status == "active") and row.native or nil
+        local keepingNative = native ~= nil and rawequal(widget._lastNative, native)
+        local leavingNative = widget._lastNative ~= nil and not keepingNative
+        if not keepingNative and (leavingNative or widget._lastTotal ~= maxVal) then
+            widget._lastTotal = maxVal
+            widget:SetMinMaxValues(0, maxVal)
+        end
+        if leavingNative then
+            widget._lastNative = nil
+        end
         if not remaining then
-            widget:SetValue(available and 1 or 0)
-            if status == "active" and row.native then ns.CastEngine.ApplyTimerDriven(widget, row.native, 1) end
+            local val = available and 1 or 0
+            if native then
+                if not keepingNative then
+                    widget._lastValue = val
+                    widget:SetValue(val)
+                    if ns.CastEngine.ApplyTimerDriven(widget, native, 1) then
+                        widget._lastNative = native
+                    else
+                        widget._lastNative = nil
+                    end
+                end
+            elseif leavingNative or widget._lastValue ~= val then
+                widget._lastValue = val
+                widget:SetValue(val)
+            end
         end
     end
     if remaining then
         if not row.sample then widget.ends = now + remaining end
         SetCountdown(widget, remaining)
-    elseif available then
-        local text = bar and ready or "+"
-        widget.time:SetText(status == "likely" and "~" .. text or text)
     else
-        widget.time:SetText(status == "active" and ns.L["CD"] or "?")
+        widget.seconds, widget._lastTimeMode, widget._lastCountdownStatus = nil, nil, nil
+        local text
+        if available then
+            local base = bar and ready or "+"
+            text = status == "likely" and ("~" .. base) or base
+        else
+            text = status == "active" and ns.L["CD"] or "?"
+        end
+        if widget._lastTimeText ~= text then
+            widget._lastTimeText = text
+            widget.time:SetText(text)
+        end
     end
-    widget:Show()
+    if widget._shown ~= true then
+        widget._shown = true
+        widget:Show()
+    end
     return widget.ends ~= nil
 end
 
@@ -149,10 +276,12 @@ function View.RemovePlate(unit)
     local badge = plates[unit]
     if not badge then return end
     plates[unit] = nil
+    badge._shown = false
     badge:Hide()
     badge:ClearAllPoints()
     badge:SetParent(UIParent)
     badge.member, badge.ends, badge.token = nil, nil, nil
+    ResetWidgetCache(badge)
     pool[#pool + 1] = badge
 end
 
@@ -186,6 +315,7 @@ function View.Credit(unit, member)
     if not badge then return end
     badge.credit:SetTextColor(Helpers.GetClassColor(member.class))
     badge.credit:SetText(member.name)
+    badge._shown = true
     badge:Show()
     local token = {}
     badge.token = token
@@ -198,7 +328,10 @@ local function PaintPlate(badge, now)
     local row = badge.member.primary
     local status, left, total = tracker.Status(row, now)
     if Visible(row, status) then return Paint(badge, row, status, left, total, now) end
-    badge:Hide()
+    if badge._shown ~= false then
+        badge._shown = false
+        badge:Hide()
+    end
     badge.ends = nil
 end
 
@@ -274,7 +407,10 @@ function View.Draw(config, members, preview)
     wipe(rechecks)
     local running, count = false, 0
     local now = GetTime()
-    if sample then sample:Hide() end
+    if sample and sample._shown ~= false then
+        sample._shown = false
+        sample:Hide()
+    end
     if config and (preview or (config.enabled and config.showBars)) then
         for _, member in ipairs(preview and Example() or members) do
             for i = 1, member.extra and 2 or 1 do
@@ -306,8 +442,12 @@ function View.Draw(config, members, preview)
         end
     end
     for i = count + 1, #bars do
-        bars[i].ends = nil
-        bars[i]:Hide()
+        local bar = bars[i]
+        bar.ends = nil
+        if bar._shown ~= false then
+            bar._shown = false
+            bar:Hide()
+        end
     end
     if host then
         local hidden = _G.QUI_IsFrameHiddenByAnchor and _G.QUI_IsFrameHiddenByAnchor("partyInterrupts")

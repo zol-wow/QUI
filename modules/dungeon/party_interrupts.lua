@@ -11,9 +11,11 @@ for i, unit in ipairs(units) do
 end
 
 local events = CreateFrame("Frame")
+local unitFrames = {}
 local roster, byGUID = {}, {}
-local settings, active, preview, friendly
+local settings, active, preview, friendly, showPlayerSub, interruptSub
 local pendingRoster = false
+local OnEvent
 
 local function Draw()
     View.Draw(settings, roster, preview)
@@ -238,8 +240,8 @@ local function Cast(unit, castGUID, id)
     Remember(member, spell, id, castGUID, GetTime())
 end
 
-local function Interrupted(unit, source)
-    local member = byGUID[source]
+local function Interrupted(unit, source, member)
+    member = member or byGUID[source]
     if not member or type(unit) ~= "string" or GUID(member.unit) ~= member.guid then return end
     if source ~= member.guid and GUID(member.petUnit) ~= source then return end
     if Plain(UnitCanAttack("player", unit)) ~= true then return end
@@ -292,27 +294,57 @@ end
 
 local baseEvents = { "PLAYER_ENTERING_WORLD", "GROUP_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA" }
 local liveEvents = {
-    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "PLAYER_TALENT_UPDATE",
+    "SPELLS_CHANGED", "PLAYER_TALENT_UPDATE",
     "INSPECT_READY", "CHALLENGE_MODE_START", "CHALLENGE_MODE_RESET", "CHALLENGE_MODE_COMPLETED",
-    "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_REGEN_ENABLED", "UNIT_SPELLCAST_INTERRUPTED",
-    "UNIT_SPELLCAST_CHANNEL_STOP",
+    "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_REGEN_ENABLED",
 }
+local unitOwnerEvents = {
+    "UNIT_PET", "UNIT_CONNECTION", "UNIT_NAME_UPDATE", "UNIT_FLAGS",
+    "PLAYER_SPECIALIZATION_CHANGED",
+}
+
+local function UnregisterUnitFrames()
+    for i = 1, #units do
+        local uf = unitFrames[i]
+        if uf then uf:UnregisterAllEvents() end
+    end
+end
 
 local function Subscribe()
     events:UnregisterAllEvents()
+    UnregisterUnitFrames()
     if preview then events:RegisterEvent("PLAYER_REGEN_DISABLED") end
     if not settings or not settings.enabled then return end
     for _, event in ipairs(baseEvents) do events:RegisterEvent(event) end
     if not active then return end
     for _, event in ipairs(liveEvents) do events:RegisterEvent(event) end
+    if interruptSub then
+        -- Interrupt credit comes from enemy-unit casts whose unit tokens are arbitrary,
+        -- so these two events must stay global while party interrupt tracking is live
+        -- and reject non-party sources on the source GUID before touching unit APIs.
+        events:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
+        events:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
+    end
     if settings.showPlayer then
         events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
         events:RegisterEvent("PET_BAR_UPDATE_COOLDOWN")
     end
-    for _, event in ipairs({ "UNIT_PET", "UNIT_CONNECTION", "UNIT_NAME_UPDATE", "UNIT_FLAGS" }) do
-        events:RegisterUnitEvent(event, unpack(units))
+    -- Keep each party slot + pet pair on its own 2-token unit-event frame sharing
+    -- one OnEvent handler for conservative cross-client RegisterUnitEvent scoping.
+    local first = settings.showPlayer and 1 or 2
+    for i = first, #units do
+        local uf = unitFrames[i]
+        if not uf then
+            uf = CreateFrame("Frame")
+            uf:SetScript("OnEvent", OnEvent)
+            unitFrames[i] = uf
+        end
+        local u, p = units[i], pets[i]
+        uf:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", u, p)
+        for _, event in ipairs(unitOwnerEvents) do
+            uf:RegisterUnitEvent(event, u)
+        end
     end
-    events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "party1", "party2", "party3", "party4", unpack(pets))
     if friendly or settings.enemyPlates then
         events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
         events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
@@ -323,6 +355,7 @@ local function Rebuild(reset, force)
     pendingRoster = false
     local previous = reset and {} or byGUID
     local wasActive, wasFriendly = active, friendly
+    local wasShowPlayer, wasInterruptSub = showPlayerSub, interruptSub
     roster, byGUID = {}, {}
     local inInstance, kind = IsInInstance()
     active = settings and settings.enabled and IsInGroup() and not IsInRaid()
@@ -334,7 +367,15 @@ local function Rebuild(reset, force)
             Collect(previous, units[i], pets[i])
         end
     end
-    if force or active ~= wasActive or friendly ~= wasFriendly then Subscribe() end
+    showPlayerSub = active and settings.showPlayer == true or false
+    interruptSub = active and (settings.enemyPlates == true or #roster > 0) or false
+    if force or active ~= wasActive or friendly ~= wasFriendly
+        or showPlayerSub ~= wasShowPlayer or interruptSub ~= wasInterruptSub then
+        if active and not wasActive and View.InvalidateSpellCache then
+            View.InvalidateSpellCache()
+        end
+        Subscribe()
+    end
     View.ClearPlates(active and settings.enemyPlates and not preview and byGUID)
     Draw()
     if friendly and not preview then View.ScanPlates(byGUID) end
@@ -375,12 +416,16 @@ function tracker.Preview(enabled, owner)
     Rebuild(false, true)
 end
 
-events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
+OnEvent = function(_, event, unit, castGUID, id, source)
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if pendingRoster and tracker.spells[Plain(id)] then Rebuild() end
         Cast(Plain(unit), Plain(castGUID), Plain(id))
     elseif event == "UNIT_SPELLCAST_INTERRUPTED" or event == "UNIT_SPELLCAST_CHANNEL_STOP" then
-        Interrupted(Plain(unit), Plain(source))
+        local src = Plain(source)
+        local member = src and byGUID[src]
+        if member then
+            Interrupted(Plain(unit), src, member)
+        end
     elseif event == "UNIT_FLAGS" then
         local member = Plain(unit) and byGUID[GUID(unit)]
         if member then
@@ -412,8 +457,18 @@ events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
         local member = byGUID[guid]
         if member and member.guid == guid and member.unit ~= "player"
             and GUID(member.unit) == member.guid and not InCombatLockdown() then
+            local prevSpec = member.spec
+            local prevMod = member.modifier
+            local prevPrimary = member.primary
+            local prevSpell = prevPrimary and prevPrimary.spell
+            local prevExcluded = prevPrimary and prevPrimary.excluded
             UpdateMember(member, true)
-            Draw()
+            local curPrimary = member.primary
+            if member.spec ~= prevSpec or member.modifier ~= prevMod
+                or curPrimary ~= prevPrimary
+                or (curPrimary and (curPrimary.spell ~= prevSpell or curPrimary.excluded ~= prevExcluded)) then
+                Draw()
+            end
         end
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
         local member = Plain(unit) and byGUID[GUID(unit)]
@@ -427,12 +482,16 @@ events:SetScript("OnEvent", function(_, event, unit, castGUID, id, source)
         tracker.Preview(false, preview)
     elseif event == "PLAYER_ENTERING_WORLD" then
         Rebuild(true)
+    elseif event == "SPELLS_CHANGED" then
+        if View.InvalidateSpellCache then View.InvalidateSpellCache() end
+        QueueRoster()
     elseif event:find("^CHALLENGE_MODE_") then
         tracker.Reset()
     else
         QueueRoster()
     end
-end)
+end
+events:SetScript("OnEvent", OnEvent)
 
 ns.WhenLoggedIn(tracker.Refresh)
 ns.Registry:Register("partyInterrupts", {

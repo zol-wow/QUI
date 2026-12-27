@@ -107,6 +107,40 @@ local function ReadableGUID(source)
     return guid
 end
 
+local function CopySourceSnapshot(dest, src)
+    if not src then return nil end
+    dest = dest or {}
+    dest.rank             = src.rank
+    dest.name             = src.name
+    dest.classFilename    = src.classFilename
+    dest.specIconID       = src.specIconID
+    dest.totalAmount      = src.totalAmount
+    dest.amountPerSecond  = src.amountPerSecond
+    dest.isLocalPlayer    = src.isLocalPlayer
+    dest.sourceGUID       = src.sourceGUID
+    dest.sourceCreatureID = src.sourceCreatureID
+    dest.deathRecapID     = src.deathRecapID
+    return dest
+end
+
+local function SamePlainField(a, b)
+    local aSec = IsSecret(a)
+    local bSec = IsSecret(b)
+    if aSec or bSec then
+        return aSec == bSec
+    end
+    return a == b
+end
+
+local function SnapshotStillMatchesRow(snap, row)
+    if not (snap and row) then return false end
+    return SamePlainField(snap.sourceGUID, row.sourceGUID)
+        and SamePlainField(snap.sourceCreatureID, row.sourceCreatureID)
+        and SamePlainField(snap.specIconID, row.specIconID)
+        and SamePlainField(snap.name, row.name)
+        and SamePlainField(snap.deathRecapID, row.deathRecapID)
+end
+
 local function SameSource(left, right, matchDeathRecap)
     if not (left and right) then return false end
     if left == right then return true end
@@ -118,7 +152,16 @@ local function SameSource(left, right, matchDeathRecap)
     if left.isLocalPlayer == true and right.isLocalPlayer == true then return true end
     local leftGUID = ReadableGUID(left)
     local rightGUID = ReadableGUID(right)
-    return leftGUID ~= nil and rightGUID ~= nil and leftGUID == rightGUID
+    if leftGUID ~= nil or rightGUID ~= nil then
+        return leftGUID ~= nil and rightGUID ~= nil and leftGUID == rightGUID
+    end
+    local leftCID = left.sourceCreatureID
+    local rightCID = right.sourceCreatureID
+    if not IsSecret(leftCID) and not IsSecret(rightCID)
+        and type(leftCID) == "number" and leftCID == rightCID then
+        return true
+    end
+    return false
 end
 
 local function SameTarget(left, right)
@@ -407,9 +450,47 @@ end
 function Breakout:_ResolveSelectedSource(view)
     local previousSource = self.source
     local matchDeathRecap = self.damageMeterType == (Enum and Enum.DamageMeterType and Enum.DamageMeterType.Deaths)
-    self.source = FindMatchingSource(previousSource, view.sources, true, matchDeathRecap)
-    if previousSource and not SameSource(previousSource, self.source, matchDeathRecap) then
+    local matched
+    local sameRowUnchanged = false
+    local sameGen = self._matchedGeneration ~= nil and view.generation ~= nil
+        and self._matchedGeneration == view.generation
+    if (self._pendingSelection or sameGen) and self._matchedSource then
+        for _, src in ipairs(view.sources or {}) do
+            if rawequal(src, self._matchedSource) then
+                local rowIntact
+                if self._matchedWriteSeq ~= nil or src._quiWriteSeq ~= nil then
+                    rowIntact = (src._quiWriteSeq == self._matchedWriteSeq)
+                else
+                    rowIntact = (not previousSource or SnapshotStillMatchesRow(previousSource, src))
+                end
+                if rowIntact then
+                    matched = src
+                    sameRowUnchanged = true
+                end
+                break
+            end
+        end
+    end
+    self._pendingSelection = false
+    if not matched then
+        matched = FindMatchingSource(previousSource, view.sources, true, matchDeathRecap)
+    end
+    if previousSource and not sameRowUnchanged
+        and not SameSource(previousSource, matched, matchDeathRecap) then
         self.selectedTarget = nil
+    end
+    self._matchedSource = matched
+    self._matchedWriteSeq = matched and matched._quiWriteSeq or nil
+    self._matchedGeneration = view.generation
+    if matched then
+        if matched._quiPooled then
+            self._sourceSnapshot = CopySourceSnapshot(self._sourceSnapshot, matched)
+            self.source = self._sourceSnapshot
+        else
+            self.source = matched
+        end
+    else
+        self.source = nil
     end
     local inCombat = IsCombatDataRestricted()
     self.sourceGUID, self.sourceCreatureID, self.selectorKind =
@@ -433,7 +514,9 @@ function Breakout:_RefreshPlayers(view)
         row.Icon:Show()
         self.sourceRenderer:_SetRowSource(row, view.sources[i], view.maxAmount)
         row._source = view.sources[i]
-        row.Bar:SetAlpha(SameSource(self.source, view.sources[i], matchDeathRecap) and 1 or 0.72)
+        local isSelected = (self._matchedSource ~= nil and self._matchedSource == view.sources[i])
+            or SameSource(self.source, view.sources[i], matchDeathRecap)
+        row.Bar:SetAlpha(isSelected and 1 or 0.72)
         row:Show()
     end
     ShowSectionRows(section, count, rowHeight, rowGap)
@@ -749,7 +832,15 @@ end
 function Breakout:_OnRowClick(section, row, button)
     if button == "RightButton" then self:Close(); return end
     if section.key == "players" and row._source then
-        self.source = row._source
+        if row._source._quiPooled then
+            self._sourceSnapshot = CopySourceSnapshot(self._sourceSnapshot, row._source)
+            self.source = self._sourceSnapshot
+        else
+            self.source = row._source
+        end
+        self._matchedSource = row._source
+        self._matchedWriteSeq = row._source._quiWriteSeq
+        self._pendingSelection = true
         self.selectedTarget = nil
         self:Refresh()
     elseif section.key == "segments" and row._segment then
@@ -789,6 +880,10 @@ end
 function Breakout:_ClearContext()
     self.ownerWindow = nil
     self.source = nil
+    self._matchedSource = nil
+    self._matchedWriteSeq = nil
+    self._matchedGeneration = nil
+    self._pendingSelection = nil
     self.sourceGUID = nil
     self.sourceCreatureID = nil
     self.selectorKind = nil
@@ -804,7 +899,16 @@ end
 function Breakout:Open(ownerWindow, source, sourceGUID, sourceCreatureID, restricted)
     if not (ownerWindow and source) then return false end
     self.ownerWindow = ownerWindow
-    self.source = source
+    if source._quiPooled then
+        self._sourceSnapshot = CopySourceSnapshot(self._sourceSnapshot, source)
+        self.source = self._sourceSnapshot
+    else
+        self.source = source
+    end
+    self._matchedSource = source
+    self._matchedWriteSeq = source._quiWriteSeq
+    self._matchedGeneration = nil
+    self._pendingSelection = true
     self.sourceGUID = sourceGUID
     self.sourceCreatureID = sourceCreatureID
     self.restricted = restricted == true
