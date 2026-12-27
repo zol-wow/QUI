@@ -14,10 +14,15 @@ end
 
 function ScanAuctions.OnAuctionHouseClosed()
     atAuctionHouse = false
+    hasDirty = false
 end
 
 function ScanAuctions.MarkDirty()
     hasDirty = true
+end
+
+function ScanAuctions.IsDirty()
+    return hasDirty and atAuctionHouse
 end
 
 function ScanAuctions.Drain()
