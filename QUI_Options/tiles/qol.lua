@@ -51,6 +51,7 @@ function V2.Register(frame)
             SubPage("soundMute",        ns.L["Sound Mute"],  "soundMute",        14, ns.L["Sound Mute"]),
             SubPage("notifications",    ns.L["Notifications"], "notifications",  15, ns.L["Notifications"]),
             SubPage("bonusRoll",        ns.L["Bonus Roll"],  "bonusRollFrame",    16, ns.L["Bonus Roll"]),
+            SubPage("loadouts",         ns.L["Loadouts"],    "loadouts",          17, ns.L["Loadouts"]),
         },
     })
 end
