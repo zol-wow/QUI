@@ -1,7 +1,7 @@
 local ADDON_NAME, ns = ...
 
 local Helpers = ns.Helpers
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 local GetDB = Helpers.CreateDBGetter("quiGroupFrames")
 local TruncateUTF8 = Helpers.TruncateUTF8
 local ApplyFontWithFallback = Helpers.ApplyFontWithFallback

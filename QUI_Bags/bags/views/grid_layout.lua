@@ -21,3 +21,19 @@ function GridLayout.Compute(count, config)
     out.height = rows > 0 and (rows * size + (rows - 1) * gap) or 0
     return out
 end
+
+-- A view keeps its slot cells from one repaint to the next: it claims them in order, each one emptied, and trims what is left over.
+function GridLayout.ClaimCell(cells, index)
+    local cell = cells[index]
+    if not cell then
+        cell = {}
+        cells[index] = cell
+        return cell
+    end
+    for key in pairs(cell) do cell[key] = nil end
+    return cell
+end
+
+function GridLayout.TrimCells(cells, count)
+    for index = #cells, count + 1, -1 do cells[index] = nil end
+end

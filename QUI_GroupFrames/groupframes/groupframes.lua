@@ -892,7 +892,6 @@ end
 -- it from there via the QUI_TEST_EXTRACT sentinel.
 local ApplyOverlayBar = Chrome.ApplyOverlayBar
 local function InvalidateCache()
-    Chrome.InvalidateAssetCache()
     _state.cachedVDB_party = nil
     _state.cachedVDB_raid = nil
     _state.partyFade, _state.raidFade = nil, nil
@@ -6187,7 +6186,6 @@ local function SetupDebugInstrumentation()
         return #QUI_GF.allFrames, 0
     end }
     mp[#mp + 1] = { name = "GF_backdropCache", tbl = Chrome.BackdropCache }
-    mp[#mp + 1] = { name = "GF_fontCache", tbl = Chrome.FontPathCache }
     ns.QUI_PerfRegistry = ns.QUI_PerfRegistry or {}
     ns.QUI_PerfRegistry[#ns.QUI_PerfRegistry + 1] = { name = "GroupFrames", frame = eventFrame }
 end

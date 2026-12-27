@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 local QUICore = ns.Addon
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 local Helpers = ns.Helpers
 
 local function CJKFont(fs, p, s, f)

@@ -1,15 +1,18 @@
 local _, ns = ...
 local Helpers = ns.Helpers
 
+local issecretvalue = _G.issecretvalue
+local pcall = pcall
+local type = type
+
 local I = assert(ns.QUI.Chat and ns.QUI.Chat._internals,
     "QUI Chat: message_format.lua loaded before chat.lua. Check chat.xml — chat.lua must precede message_format.lua.")
 
 ns.QUI.Chat.MessageFormat = ns.QUI.Chat.MessageFormat or {}
 local Format = ns.QUI.Chat.MessageFormat
 
-local function IsSecret(v)
-    return Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(v) or false
-end
+-- Asked about every argument of every message, so this is the client's own function and not a wrapper around it.
+local IsSecret = (Helpers and Helpers.IsSecretValue) or issecretvalue or function() return false end
 
 local function FormatString(fmt, ...)
     local ok, formatted = ns.SafeCall("report", string.format, fmt, ...)
@@ -19,7 +22,8 @@ end
 
 local function FormatPrefixedMessage(fmt, msg, ...)
     local prefix = FormatString(fmt, ...)
-    if prefix == nil then return nil end
+    if type(prefix) == "nil" then return nil end
+    if not IsSecret(prefix) and not IsSecret(msg) then return prefix .. msg end
     return FormatString("%s%s", prefix, msg)
 end
 
@@ -40,6 +44,21 @@ end
 local function ShowRealmNames()
     local settings = I.GetSettings and I.GetSettings()
     return (settings and settings.modifiers and settings.modifiers.showRealmNames) == true
+end
+
+-- A cache that starts over once it is full, so a stream of new names cannot make it grow forever.
+local function BoundedCache(cap)
+    local entries, count = {}, 0
+    local cache = {}
+    function cache.Get(key) return entries[key] end
+    function cache.Put(key, value)
+        if entries[key] == nil then
+            if count >= cap then entries, count = {}, 0 end
+            count = count + 1
+        end
+        entries[key] = value
+    end
+    return cache
 end
 
 local CLASS_CACHE_CAP = 2000
@@ -66,45 +85,60 @@ local function StoreNameClass(name, englishClass)
     nameClassCache[key] = englishClass
 end
 
-local function StoreNameClassAliases(name, englishClass)
-    StoreNameClass(name, englishClass)
-    if type(name) ~= "string" or IsSecret(name) then return end
-    if _G.Ambiguate then
-        local ok, short = ns.SafeCall("best-effort-style", _G.Ambiguate, name, "short")
-        if ok then StoreNameClass(short, englishClass) end
+-- A name is always shortened the same way, unless something replaces Ambiguate, and the same people talk all evening.
+local shortNames, shortener
+
+local function ShortName(name)
+    local ambiguate = _G.Ambiguate
+    if not ambiguate then return nil end
+    if ambiguate ~= shortener then
+        shortNames, shortener = BoundedCache(CLASS_CACHE_CAP), ambiguate
     end
+    local known = shortNames.Get(name)
+    if known then return known end
+    local ok, short = ns.SafeCall("best-effort-style", ambiguate, name, "short")
+    if not ok or IsSecret(short) or type(short) ~= "string" or short == "" then return nil end
+    shortNames.Put(name, short)
+    return short
+end
+
+-- The name with the spaces taken out of its realm. Nil when there are none.
+local function CompactRealmName(name)
+    if not name:find("%s") then return nil end
+    local player, realm = name:match("^([^-]+)%-(.+)$")
+    if not player then return nil end
+    local compactRealm = realm:gsub("%s+", "")
+    if compactRealm == realm then return nil end
+    return player .. "-" .. compactRealm
+end
+
+local function StoreNameClassAliases(name, englishClass)
+    local key = CacheableName(name)
+    if not key then return end
+    StoreNameClass(key, englishClass)
+    StoreNameClass(ShortName(key), englishClass)
 end
 
 local function StoreNameClassVariants(name, englishClass)
-    StoreNameClassAliases(name, englishClass)
-    if type(name) ~= "string" or IsSecret(name) then return end
-    local player, realm = name:match("^([^-]+)%-(.+)$")
-    if player and realm then
-        local compactRealm = realm:gsub("%s+", "")
-        if compactRealm ~= realm then
-            StoreNameClassAliases(player .. "-" .. compactRealm, englishClass)
-        end
-    end
+    local key = CacheableName(name)
+    if not key then return end
+    StoreNameClassAliases(key, englishClass)
+    local compact = CompactRealmName(key)
+    if compact then StoreNameClassAliases(compact, englishClass) end
 end
 
-local function LookupNameClass(name)
-    local key = CacheableName(name)
-    if not key then return nil end
-    local direct = nameClassCache[key]
-    if direct then return direct end
-    local player, realm = key:match("^([^-]+)%-(.+)$")
-    if player and realm then
-        local compactRealm = realm:gsub("%s+", "")
-        if compactRealm ~= realm then
-            local compact = nameClassCache[player .. "-" .. compactRealm]
-            if compact then return compact end
-        end
-    end
-    if _G.Ambiguate then
-        local ok, short = ns.SafeCall("best-effort-style", _G.Ambiguate, key, "short")
-        if ok then return nameClassCache[short] end
-    end
-    return nil
+-- The class last heard for this very name.
+local function OwnNameClass(key)
+    local class = nameClassCache[key]
+    if class then return class end
+    local compact = CompactRealmName(key)
+    return compact and nameClassCache[compact]
+end
+
+-- The class last heard for the short name, which may be somebody else's on another realm.
+local function ShortNameClass(key)
+    local short = ShortName(key)
+    return short and nameClassCache[short]
 end
 
 local function StoreGuidClass(guid, englishClass)
@@ -123,17 +157,22 @@ local function SeedUnitClass(unit)
     if not _G.UnitExists then return end
     local okExists, exists = ns.SafeCall("best-effort-style", _G.UnitExists, unit)
     if not okExists or not exists then return end
-    if _G.UnitIsPlayer then
-        local okPlayer, isPlayer = ns.SafeCall("best-effort-style", _G.UnitIsPlayer, unit)
-        if not okPlayer or not isPlayer then return end
-    end
-    if not _G.UnitClass then return end
-    local ok, _, englishClass = pcall(_G.UnitClass, unit)
-    if not ok or IsSecret(englishClass)
-        or type(englishClass) ~= "string" or englishClass == "" then return end
+    local guid
     if _G.UnitGUID then
-        local okGuid, guid = ns.SafeCall("best-effort-style", _G.UnitGUID, unit)
-        if okGuid then StoreGuidClass(guid, englishClass) end
+        local okGuid, value = ns.SafeCall("best-effort-style", _G.UnitGUID, unit)
+        if okGuid and not IsSecret(value) then guid = value end
+    end
+    local englishClass = guid and guidClassCache[guid]
+    if not englishClass then
+        if _G.UnitIsPlayer then
+            local okPlayer, isPlayer = ns.SafeCall("best-effort-style", _G.UnitIsPlayer, unit)
+            if not okPlayer or not isPlayer then return end
+        end
+        if not _G.UnitClass then return end
+        local ok, _, class = pcall(_G.UnitClass, unit)
+        if not ok or IsSecret(class) or type(class) ~= "string" or class == "" then return end
+        englishClass = class
+        StoreGuidClass(guid, englishClass)
     end
     if _G.UnitName then
         local okName, name, server = pcall(_G.UnitName, unit)
@@ -202,6 +241,21 @@ function Format.SeedKnownClasses(includeGuild)
     end
 end
 
+-- When the client was last asked about a sender that the GUID cache cannot answer for: by GUID, or by name when that is secret.
+local ASK_AGAIN_SECONDS = 10
+local askedAt = BoundedCache(CLASS_CACHE_CAP)
+
+-- Takes what pcall made of a class lookup: nil for a client that lacks it or has no answer.
+local function AnsweredClass(ok, _, englishClass)
+    if ok and (IsSecret(englishClass) or (type(englishClass) == "string" and englishClass ~= "")) then
+        return englishClass
+    end
+    return nil
+end
+
+-- The GUID decides. The name stands in while the client says nothing readable about the GUID, and as long as it does,
+-- the client is not asked again with every message. A class known only for the short name can be somebody else's, so it is
+-- not saved for this sender, and even an answer in secret comes before it.
 local function ResolveSenderClass(guid, name)
     local cname = CacheableName(name)
     local secret = IsSecret(guid)
@@ -212,31 +266,55 @@ local function ResolveSenderClass(guid, name)
             return cached
         end
     end
-    if _G.GetPlayerInfoByGUID then
-        local ok, _, englishClass = pcall(_G.GetPlayerInfoByGUID, guid)
-        if ok
-            and (IsSecret(englishClass) or (type(englishClass) == "string" and englishClass ~= "")) then
-            if not IsSecret(englishClass) then
-                if not secret then StoreGuidClass(guid, englishClass) end
-                if cname then StoreNameClassVariants(cname, englishClass) end
-            end
-            return englishClass
-        end
+    local ownClass = cname and OwnNameClass(cname)
+    local byName = ownClass or (cname and ShortNameClass(cname))
+    local sender, now = secret and cname or guid, _G.GetTime and _G.GetTime() or 0
+    if byName then
+        local asked = askedAt.Get(sender)
+        if asked and now - asked < ASK_AGAIN_SECONDS then return byName end
     end
-    if _G.UnitClassFromGUID then
-        local ok, _, englishClass = pcall(_G.UnitClassFromGUID, guid)
-        if ok
-            and (IsSecret(englishClass) or (type(englishClass) == "string" and englishClass ~= "")) then
-            if not IsSecret(englishClass) then
-                if not secret then StoreGuidClass(guid, englishClass) end
-                if cname then StoreNameClassVariants(cname, englishClass) end
-            end
-            return englishClass
-        end
+    local englishClass = AnsweredClass(pcall(_G.GetPlayerInfoByGUID, guid))
+    if not IsSecret(englishClass) and not englishClass then
+        englishClass = AnsweredClass(pcall(_G.UnitClassFromGUID, guid))
     end
-    local byName = LookupNameClass(cname)
-    if byName then return byName end
+    if IsSecret(englishClass) and not ownClass then return englishClass end
+    if cname then askedAt.Put(sender, now) end
+    if IsSecret(englishClass) or not englishClass then return byName end
+    if not secret then StoreGuidClass(guid, englishClass) end
+    if cname then StoreNameClassVariants(cname, englishClass) end
+    return englishClass
+end
+
+local function WrapInColor(color, text)
+    local ok, wrapped = pcall(color.WrapTextInColorCode, color, text)
+    if ok and (IsSecret(wrapped) or wrapped) then return wrapped end
     return nil
+end
+
+-- What each class's color puts around a name. The color is asked for every time, because it can change, and only writing it
+-- out as hex is saved while it stays the same.
+local TEXT_MARK = "\1"
+local classMarkup = BoundedCache(64)
+
+local function WrapInClassColor(englishClass, classSecret, text)
+    local source = _G.C_ClassColor and _G.C_ClassColor.GetClassColor
+    if not source then return nil end
+    local ok, color = ns.SafeCall("best-effort-style", source, englishClass)
+    if not ok or type(color) ~= "table" or not color.WrapTextInColorCode then return nil end
+    -- @secret-policy: sink-passthrough — a secret class cannot be a key and a secret name is the client's to wrap
+    if classSecret or IsSecret(text) then return WrapInColor(color, text) end
+    local r, g, b = color.r, color.g, color.b
+    if IsSecret(r) or IsSecret(g) or IsSecret(b) or not (r and g and b) then return WrapInColor(color, text) end
+    local markup = classMarkup.Get(englishClass)
+    if not markup or markup.r ~= r or markup.g ~= g or markup.b ~= b then
+        local wrapped = WrapInColor(color, TEXT_MARK)
+        if IsSecret(wrapped) or type(wrapped) ~= "string" then return WrapInColor(color, text) end
+        local open, close = wrapped:match("^(.*)" .. TEXT_MARK .. "(.*)$")
+        if not open then return WrapInColor(color, text) end
+        markup = { r = r, g = g, b = b, open = open, close = close }
+        classMarkup.Put(englishClass, markup)
+    end
+    return markup.open .. text .. markup.close
 end
 
 local function ColorizeSenderName(guid, name, text)
@@ -244,19 +322,14 @@ local function ColorizeSenderName(guid, name, text)
     if not guidSecret and not guid then return text end
     local settings = I.GetSettings and I.GetSettings()
     local mods = settings and settings.modifiers
-    local classColors = mods and mods.classColors
-    if classColors and classColors.enabled == false then return text end
+    local colorSettings = mods and mods.classColors
+    if colorSettings and colorSettings.enabled == false then return text end
     local englishClass = ResolveSenderClass(guid, name)
     local clsSecret = IsSecret(englishClass)
     if not clsSecret and not englishClass then return text end
-    if _G.C_ClassColor and _G.C_ClassColor.GetClassColor then
-        local ok, color = ns.SafeCall("best-effort-style", _G.C_ClassColor.GetClassColor, englishClass)
-        if ok and type(color) == "table" and color.WrapTextInColorCode then
-            local ok2, wrapped = pcall(color.WrapTextInColorCode, color, text)
-            if ok2 and (IsSecret(wrapped) or wrapped) then return wrapped end
-        end
-    end
-    if not IsSecret(englishClass) then
+    local wrapped = WrapInClassColor(englishClass, clsSecret, text)
+    if IsSecret(wrapped) or wrapped then return wrapped end
+    if not clsSecret then
         local cc = _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[englishClass]
         local colorStr = cc and cc.colorStr
         if type(colorStr) == "string" then
@@ -290,12 +363,11 @@ function Format.DecorateSender(event, ...)
     if IsSecret(sender) or type(sender) ~= "string" or sender == "" then return nil end
     local typeKey = Format.EventToTypeKey(event)
     local decorated = sender
-    if _G.Ambiguate then
-        local mode = ShowRealmNames()
-            and (typeKey == "GUILD" and "guild" or "none")
-            or "short"
-        local ok, short = ns.SafeCall("best-effort-style", _G.Ambiguate, sender, mode)
-        if ok and type(short) == "string" and short ~= "" then decorated = short end
+    if not ShowRealmNames() then
+        decorated = ShortName(sender) or sender
+    elseif _G.Ambiguate then
+        local ok, shown = ns.SafeCall("best-effort-style", _G.Ambiguate, sender, typeKey == "GUILD" and "guild" or "none")
+        if ok and type(shown) == "string" and shown ~= "" then decorated = shown end
     end
     local guid = select(12, ...)
     local classLookupName = sender
@@ -398,17 +470,25 @@ local TYPE_PREFIX = {
     YELL = "[Y] ",
 }
 
+local SENDER_FORMAT = "%s: "
+local PREFIXED_SENDER_FORMAT = {}
+for typeKey, prefix in pairs(TYPE_PREFIX) do PREFIXED_SENDER_FORMAT[typeKey] = prefix .. SENDER_FORMAT end
+
+local typeKeyByEvent = BoundedCache(256) -- false for an event that has none
+
 function Format.EventToTypeKey(event)
     if type(event) ~= "string" then return nil end
-    local typeKey = event:match("^CHAT_MSG_(.+)$")
-    if typeKey then return typeKey end
-    if BOSS_NOTICE_EVENTS[event] then return event end
-    return nil
+    local typeKey = typeKeyByEvent.Get(event)
+    if typeKey == nil then
+        typeKey = event:match("^CHAT_MSG_(.+)$") or (BOSS_NOTICE_EVENTS[event] and event) or false
+        typeKeyByEvent.Put(event, typeKey)
+    end
+    return typeKey or nil
 end
 
 local function IsMonsterOrRaidBossType(typeKey)
     return type(typeKey) == "string"
-        and (typeKey:sub(1, 7) == "MONSTER" or typeKey:sub(1, 9) == "RAID_BOSS")
+        and (typeKey:find("^MONSTER") or typeKey:find("^RAID_BOSS")) ~= nil
 end
 
 local RAW_TYPES = {
@@ -419,9 +499,7 @@ local RAW_TYPES = {
 
 local function IsRawType(typeKey)
     if RAW_TYPES[typeKey] then return true end
-    return typeKey:sub(1, 7) == "COMBAT_"
-        or typeKey:sub(1, 6) == "SPELL_"
-        or typeKey:sub(1, 10) == "BG_SYSTEM_"
+    return (typeKey:find("^COMBAT_") or typeKey:find("^SPELL_") or typeKey:find("^BG_SYSTEM_")) ~= nil
 end
 
 local function ChatCategory(typeKey)
@@ -591,7 +669,7 @@ local function UTF8Prefix(text, n)
     return out
 end
 
-local function LetterChannelLabel(name)
+local function BuildLetterChannelLabel(name)
     if name:find("Services", 1, true) then return "S" end
     if name:sub(1, 5) == "Trade" then return "T" end
     if name:sub(1, 7) == "General" then return "Gen" end
@@ -599,6 +677,17 @@ local function LetterChannelLabel(name)
     if name:sub(1, 12) == "WorldDefense" then return "WD" end
     if name:sub(1, 15) == "LookingForGroup" then return "LFG" end
     return UTF8Prefix(name, 3)
+end
+
+local letterLabels = BoundedCache(256)
+
+local function LetterChannelLabel(name)
+    local label = letterLabels.Get(name)
+    if not label then
+        label = BuildLetterChannelLabel(name)
+        letterLabels.Put(name, label)
+    end
+    return label
 end
 
 local function HasChannelContext(p, typeKey)
@@ -649,10 +738,10 @@ local function OutFormat(typeKey)
         return GetOutMessageFormatKey(typeKey)
     end
     if ShortenPreset() then
-        return (TYPE_PREFIX[typeKey] or "") .. "%s: "
+        return PREFIXED_SENDER_FORMAT[typeKey] or SENDER_FORMAT
     end
     local fmt = GetOutMessageFormatKey(typeKey)
-    if fmt == "%s " then fmt = "%s: " end
+    if fmt == "%s " then fmt = SENDER_FORMAT end
     return fmt
 end
 

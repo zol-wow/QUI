@@ -643,6 +643,8 @@ local function RenderFooter()
     win._logsBtn:Show()
 end
 
+local gridCells = {}
+
 function GuildWindow.Refresh()
     if not win or not win:IsShown() then return end
     local s = GetSettings()
@@ -691,27 +693,26 @@ function GuildWindow.Refresh()
 
     local cols = appearance.guildColumns or appearance.columns
     local renderAll = selectedTab == "all" and not (bodyMode == "log" and liveMode)
-    local pending = {}
+    local cells, count = gridCells, 0
     local gridW, gridH
     if renderAll then
-        local cells = {}
         for _, entry in ipairs(tabs) do
             if not entry.purchase and not entry.all then
                 local t = rec and rec.tabs and rec.tabs[entry.tab]
                 local size = t and t.size or 0
                 for slot = 1, size do
-                    cells[#cells + 1] = { tab = entry.tab, slot = slot,
-                        entry = t.slots and t.slots[slot] or nil }
+                    count = count + 1
+                    local cell = Bags.GridLayout.ClaimCell(cells, count)
+                    cell.tab, cell.slot, cell.entry = entry.tab, slot, t.slots and t.slots[slot] or nil
                 end
             end
         end
-        local layout = Bags.GridLayout.Compute(#cells, {
+        local layout = Bags.GridLayout.Compute(count, {
             columns = cols * 2, iconSize = snappedSize, spacing = snappedGap,
         })
-        for i, c in ipairs(cells) do
-            pending[#pending + 1] = { tab = c.tab, slot = c.slot,
-                entry = c.entry,
-                x = layout[i].x, y = layout[i].y - TAB_STRIP_H }
+        for i = 1, count do
+            local cell, at = cells[i], layout[i]
+            cell.x, cell.y = at.x, at.y - TAB_STRIP_H
         end
         gridW, gridH = layout.width, layout.height
     else
@@ -723,12 +724,14 @@ function GuildWindow.Refresh()
             columns = cols, iconSize = snappedSize, spacing = snappedGap,
         })
         for slot = 1, size do
-            pending[#pending + 1] = { tab = selectedTab, slot = slot,
-                entry = slots and slots[slot],
-                x = layout[slot].x, y = layout[slot].y - TAB_STRIP_H }
+            local cell, at = Bags.GridLayout.ClaimCell(cells, slot), layout[slot]
+            cell.tab, cell.slot, cell.entry = selectedTab, slot, slots and slots[slot]
+            cell.x, cell.y = at.x, at.y - TAB_STRIP_H
         end
+        count = size
         gridW, gridH = layout.width, layout.height
     end
+    Bags.GridLayout.TrimCells(cells, count)
 
     win._ownerSelect:Update()
     local headerMinW = Bags.Chassis.MeasureHeaderWidth({
@@ -752,8 +755,9 @@ function GuildWindow.Refresh()
         RenderLog()
     else
         win._logPanel:Hide()
-        for _, pl in ipairs(pending) do
-            PlaceGridButton(pl.tab, pl.slot, pl.entry, pl.x + xOff, pl.y, snappedSize)
+        for i = 1, count do
+            local cell = cells[i]
+            PlaceGridButton(cell.tab, cell.slot, cell.entry, cell.x + xOff, cell.y, snappedSize)
         end
     end
 

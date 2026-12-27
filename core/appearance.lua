@@ -133,9 +133,10 @@ local function ApplyFinish(parent, texture, enabled)
     SyncFinishVisibility(finish, texture)
 end
 
+-- False when the client refused the texture.
 function Helpers.ApplyBarStyle(bar, path)
     local styled = Helpers.GetStyledBarTexture(path)
-    bar:SetStatusBarTexture(styled)
+    return bar:SetStatusBarTexture(styled)
 end
 
 function Helpers.ApplyTextureStyle(_parent, texture, path)

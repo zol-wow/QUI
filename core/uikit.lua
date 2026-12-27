@@ -9,7 +9,7 @@ function ns.IsSkinningEnabled()
     return p.skinning.enabled ~= false
 end
 
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 local Helpers = ns.Helpers
 local DEFAULT_FONT = "Fonts\\FRIZQT__.TTF"
 

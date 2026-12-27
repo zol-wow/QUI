@@ -2,7 +2,6 @@ local GetSpecialization = (C_SpecializationInfo and C_SpecializationInfo.GetSpec
 local _, ns = ...
 local Helpers = ns.Helpers
 local QUICore = ns.Addon
-local LSM = ns.LSM
 local Shared = ns.CDMShared
 
 local CDMIcons = {}
@@ -2053,11 +2052,11 @@ local function ConfigureIcon(icon, rowConfig)
     local generalOutline = GetGeneralFontOutline()
     local durationFont = generalFont
     local stackFont = generalFont
-    if LSM and rowConfig.durationFont and rowConfig.durationFont ~= "" then
-        durationFont = LSM:Fetch("font", rowConfig.durationFont) or durationFont
+    if rowConfig.durationFont and rowConfig.durationFont ~= "" then
+        durationFont = Helpers.FetchMedia("font", rowConfig.durationFont) or durationFont
     end
-    if LSM and rowConfig.stackFont and rowConfig.stackFont ~= "" then
-        stackFont = LSM:Fetch("font", rowConfig.stackFont) or stackFont
+    if rowConfig.stackFont and rowConfig.stackFont ~= "" then
+        stackFont = Helpers.FetchMedia("font", rowConfig.stackFont) or stackFont
     end
 
     local durationSize = rowConfig.durationSize or 14

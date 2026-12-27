@@ -9,7 +9,6 @@ env.SetChunkEnv(1, env)
 ADDON_NAME, ns = ...
 Helpers = ns.Helpers
 GetCore = Helpers.GetCore
-LSM = ns.LSM
 
 type = type
 pairs = pairs
