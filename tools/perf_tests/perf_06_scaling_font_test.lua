@@ -100,6 +100,7 @@ do
         end,
     }
     _G.QUI = { QUICore = ns.Addon }
+    local combatQueue = dofile("tools/_combat_queue.lua")(ns, { createFrame = false })
 
     -- Load core/scaling.lua with secret-value throw instrumentation AND pcall counter
     _G.pcall = function(fn, ...)
@@ -183,6 +184,19 @@ do
     core.db = { profile = { general = { uiScale = 0.8 } } }
     core:ApplyUIScale()
     assertNear(core:GetPixelSize(nil), baselinePx(1080, 0.8), "ApplyUIScale updates UIParent scale and cache")
+
+    -- A scale changed in combat is applied by PLAYER_REGEN_ENABLED itself: every pixel size depends on it.
+    inCombat = true
+    core.db.profile.general.uiScale = 0.7
+    core:ApplyUIScale()
+    assertNear(uiParent:GetScale(), 0.8, "UIParent keeps its scale in combat")
+    inCombat = false
+    combatQueue.CombatEnd()
+    assertNear(uiParent:GetScale(), 0.7, "combat end applies the scale on frame 0")
+    assertNear(core:GetPixelSize(nil), baselinePx(1080, 0.7), "and refreshes the pixel cache with it")
+    assert(not combatQueue.Ticking() and not combatQueue.events.PLAYER_REGEN_ENABLED, "nothing is left to tick")
+    core.db.profile.general.uiScale = 0.8
+    core:ApplyUIScale()
 
     physW, physH = 2560, 1536
     core:InvalidatePixelScaleCache()

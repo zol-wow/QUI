@@ -4,8 +4,6 @@ local QUICore = ns.Addon
 local QUI_AbilityTimeline = {}
 ns.QUI_AbilityTimeline = QUI_AbilityTimeline
 
-local pendingUpdate = false
-
 local TARGET_KEYS = {
     timeline = "abilityTimelineTimeline",
     bigIcon = "abilityTimelineBigIcon",
@@ -49,6 +47,7 @@ function QUI_AbilityTimeline:GetAnchorFrame(anchorName)
 end
 
 local QueueRetry = ns.QUI_IntegrationShared.MakeQueueRetry("QUI_AbilityTimeline")
+local QueueCombatRetry = ns.QUI_IntegrationShared.MakeCombatRetry("QUI_AbilityTimeline")
 
 local anchoredFramesHookInstalled = false
 local function TryInstallAnchoredFramesHook()
@@ -104,14 +103,14 @@ function QUI_AbilityTimeline:ApplyPosition(frameKey)
 
     local addonFrame = self:GetAddonFrame(frameKey)
     if not addonFrame then
-        pendingUpdate = true
+        QueueCombatRetry()
         QueueRetry()
         return
     end
 
     local anchorFrame = self:GetAnchorFrame(cfg.anchorTo)
     if not anchorFrame then
-        pendingUpdate = true
+        QueueCombatRetry()
         QueueRetry()
         return
     end
@@ -128,7 +127,7 @@ function QUI_AbilityTimeline:ApplyPosition(frameKey)
     end)
 
     if not ok then
-        pendingUpdate = true
+        QueueCombatRetry()
         QueueRetry()
     end
 end
@@ -159,14 +158,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
         C_Timer.After(1.0, function()
             QUI_AbilityTimeline:Initialize()
         end)
-    elseif event == "PLAYER_REGEN_ENABLED" and pendingUpdate then
-        pendingUpdate = false
-        C_Timer.After(0.1, function()
-            QUI_AbilityTimeline:ApplyAllPositions()
-        end)
     end
 end)
 
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")

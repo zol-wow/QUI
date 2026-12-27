@@ -32,14 +32,17 @@ local pendingInspectTab  = nil
 local pendingInspectScale = nil
 local pendingInspectLayout = false
 local pendingInspectRosterRefresh = false
+local inspectRosterRetry = nil -- the last retry of a roster change that has not found the player
+local inspectRosterRetryGen = 0 -- a new one whenever the search for the player starts again
+local inspectUnitStays = false -- somebody else got the unit after the last roster change
+local inspectAnswerTaken = false -- the answer Blizzard handles right now is for its player
+local inspectFrameHooked = false
 local ApplyInspectPaneLayout
 local RefreshInspectUnitAfterRosterUpdate
+local RetryInspectRosterRefresh
 local InspectModeHandlers = {}
 
-local inspectCombatFrame = CreateFrame("Frame")
-inspectCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-inspectCombatFrame:SetScript("OnEvent", function()
-    if not pendingInspectMode and not pendingInspectScale and not pendingInspectLayout and not pendingInspectRosterRefresh then return end
+local function FlushInspectCombatWork()
     if not InspectFrame or not InspectFrame:IsShown() then
         pendingInspectMode = nil
         pendingInspectTab  = nil
@@ -73,16 +76,36 @@ inspectCombatFrame:SetScript("OnEvent", function()
 
     if pendingInspectRosterRefresh then
         pendingInspectRosterRefresh = false
-        if RefreshInspectUnitAfterRosterUpdate then
-            RefreshInspectUnitAfterRosterUpdate()
+        if not RefreshInspectUnitAfterRosterUpdate() then
+            RetryInspectRosterRefresh()
         end
     end
-end)
+end
+
+local function QueueInspectCombatWork()
+    ns.CombatQueue.Enqueue("Inspect.CombatWork", FlushInspectCombatWork, "deferred")
+end
+
+-- The flush runs a frame or more after combat. Whatever applies its part of the
+-- work before that clears the matching flag first, so the flush cannot undo it.
+local function SettleInspectCombatWork()
+    if pendingInspectMode or pendingInspectScale or pendingInspectLayout or pendingInspectRosterRefresh then return end
+    ns.CombatQueue.Cancel("Inspect.CombatWork")
+end
+
+local function SettleInspectMode()
+    pendingInspectMode = nil
+    pendingInspectTab  = nil
+    SettleInspectCombatWork()
+end
+
 local inspectSettingsPanel = nil
 local currentInspectGUID = nil
 local pendingInspectReadyGUID = nil
+local acceptedInspectGUID = nil -- an answer for whoever has the unit, also while they cannot be read
 local inspectSessionGUID = nil
 local inspectSessionUnit = nil
+local inspectSessionID = 0 -- a new one whenever Inspect opens or closes
 local RefreshCurrentInspectGUID
 
 local function SetInsetPixelPoints(region, relativeTo, pixels)
@@ -123,7 +146,10 @@ local function SetInspectScaleDeferred(scale)
     if not InspectFrame then return end
     if InCombatLockdown() then
         pendingInspectScale = scale
+        QueueInspectCombatWork()
     else
+        pendingInspectScale = nil
+        SettleInspectCombatWork()
         InspectFrame:SetScale(scale)
         if _G.QUI_InspectFrameSkinning and _G.QUI_InspectFrameSkinning.RefreshScale then
             _G.QUI_InspectFrameSkinning.RefreshScale()
@@ -225,10 +251,25 @@ end
 local function TrackInspectSessionUnit(unit)
     local guid = GetReadableUnitGUID(unit)
     if guid then
+        -- The roster did not move this one. A refresh that is still to come only does
+        -- Blizzard's title. Without a unit the one before was only a guess.
+        if inspectSessionUnit and inspectSessionGUID ~= guid then
+            inspectUnitStays = true
+        end
         inspectSessionGUID = guid
         inspectSessionUnit = unit
     end
     return guid
+end
+
+-- Whoever was inspected before does not matter to a new session, even if its own player
+-- cannot be read yet. RefreshCurrentInspectGUID finds out who that is.
+local function ResetInspectSession()
+    inspectSessionID = inspectSessionID + 1
+    inspectRosterRetry = nil
+    acceptedInspectGUID = nil
+    inspectSessionGUID = nil
+    inspectSessionUnit = nil
 end
 
 local function IsInspectGUIDMatch(unit, guid)
@@ -251,15 +292,8 @@ local function ResolveInspectUnitByGUID(guid)
     unit = match(inspectSessionUnit)
     if unit then return unit end
 
-    unit = match("target")
-    if unit then return unit end
-
-    unit = match("focus")
-    if unit then return unit end
-
-    unit = match("mouseover")
-    if unit then return unit end
-
+    -- Group units first: the others soon belong to someone else, and Blizzard closes
+    -- Inspect when the target changes.
     if IsInRaid and IsInRaid() then
         for i = 1, 40 do
             unit = "raid" .. i
@@ -272,14 +306,47 @@ local function ResolveInspectUnitByGUID(guid)
         end
     end
 
-    return nil
+    return match("target") or match("focus") or match("mouseover")
+end
+
+-- Whether the frame's own OnEvent tells which answers are for its player, see HookInspectFrame.
+local function KnowsTakenAnswers()
+    return inspectFrameHooked and InspectFrame.UpdateTabs
+        and InspectFrame.IsEventRegistered and InspectFrame:IsEventRegistered("INSPECT_READY")
+end
+
+-- InspectFrame.unit may belong to someone else by now. Until the refresh has found the
+-- player only the session knows who is inspected. If they could not be read since the
+-- frame opened, it is whoever the answer was for, but not one that Blizzard did not take.
+local function SeedInspectSession()
+    if not inspectSessionGUID and not KnowsTakenAnswers() then
+        inspectSessionGUID = pendingInspectReadyGUID
+    end
+end
+
+-- Names the session of a frame that was opened with an answer. If its player cannot be read,
+-- an answer for somebody who can be read on another unit was not theirs.
+local function SeedOpenedInspectSession()
+    if inspectSessionGUID then return end
+    if ResolveInspectUnitByGUID(pendingInspectReadyGUID) then
+        pendingInspectReadyGUID = nil
+    end
+    inspectSessionGUID = pendingInspectReadyGUID
+end
+
+local function QueueInspectRosterRefresh()
+    SeedInspectSession()
+    inspectRosterRetry = nil
+    inspectRosterRetryGen = inspectRosterRetryGen + 1 -- an older retry must not end the wait
+    pendingInspectRosterRefresh = true
+    QueueInspectCombatWork()
 end
 
 RefreshInspectUnitAfterRosterUpdate = function()
     if not IsCharacterModuleEnabled(GetSettings()) then return false end
     if not InspectFrame or not InspectFrame:IsShown() then return false end
 
-    local guid = inspectSessionGUID or currentInspectGUID or pendingInspectReadyGUID
+    local guid = inspectSessionGUID
     if not guid then
         guid = TrackInspectSessionUnit(InspectFrame.unit or inspectSessionUnit or "target")
     end
@@ -288,11 +355,10 @@ RefreshInspectUnitAfterRosterUpdate = function()
     local resolvedUnit = ResolveInspectUnitByGUID(guid)
     if not resolvedUnit then return false end
 
-    inspectSessionUnit = resolvedUnit
-
-    if InspectFrame.unit ~= resolvedUnit then
+    if InspectFrame.unit ~= resolvedUnit and not inspectUnitStays then
         if InCombatLockdown() then
-            pendingInspectRosterRefresh = true
+            -- Not the session's unit yet: after combat there may be one that lasts longer.
+            QueueInspectRosterRefresh()
             return false
         end
 
@@ -300,9 +366,15 @@ RefreshInspectUnitAfterRosterUpdate = function()
         _G.INSPECTED_UNIT = resolvedUnit
     end
 
-    RefreshCurrentInspectGUID(resolvedUnit)
+    inspectRosterRetry = nil
+    -- If the frame stays with somebody else's unit, an answer waits until the player is back there.
+    if InspectFrame.unit == resolvedUnit then
+        RefreshCurrentInspectGUID(resolvedUnit)
+    end
 
     if not InCombatLockdown() then
+        pendingInspectRosterRefresh = false
+        SettleInspectCombatWork()
         ns.SafeCallMethodIfPresent("best-effort-style", InspectFrame, "SetPortraitToUnit", resolvedUnit)
         if InspectFrame.SetTitle and GetUnitName then
             local ok, name = pcall(GetUnitName, resolvedUnit, true)
@@ -323,29 +395,102 @@ RefreshInspectUnitAfterRosterUpdate = function()
     return true
 end
 
+-- The player's GUID may be unreadable for some frames. After the last retry, unless the
+-- roster changed again, they are gone and the unit counts for itself. In combat the unit
+-- has to stay, so the queue goes on with the search.
+RetryInspectRosterRefresh = function()
+    if not IsCharacterModuleEnabled() or not InspectFrame:IsShown() then return end
+    if InCombatLockdown() then
+        QueueInspectRosterRefresh()
+        return
+    end
+
+    -- The retries must not move the frame of a later session to another unit. The same player,
+    -- opened again on the same unit, is still the one they look for. After the next roster
+    -- change that is up to its own retries.
+    inspectRosterRetryGen = inspectRosterRetryGen + 1
+    local gen = inspectRosterRetryGen
+    local session, guid, unit = inspectSessionID, inspectSessionGUID, InspectFrame.unit
+    local function IsOver()
+        return inspectRosterRetryGen ~= gen
+            or inspectSessionID ~= session and (inspectSessionGUID ~= guid or InspectFrame.unit ~= unit)
+    end
+    local function FirstRetry()
+        if IsOver() then return end
+        RefreshInspectUnitAfterRosterUpdate()
+    end
+    local function LastRetry()
+        if IsOver() then return end
+        local searching = inspectRosterRetry == LastRetry
+        if searching then inspectRosterRetry = nil end
+        if not RefreshInspectUnitAfterRosterUpdate() and searching and InCombatLockdown() then
+            RetryInspectRosterRefresh()
+        end
+    end
+    SeedInspectSession()
+    inspectRosterRetry = LastRetry
+    C_Timer.After(0, FirstRetry)
+    C_Timer.After(0.2, LastRetry)
+end
+
 RefreshCurrentInspectGUID = function(unit)
+    if (pendingInspectRosterRefresh or inspectRosterRetry)
+        and inspectSessionGUID and not IsInspectGUIDMatch(unit, inspectSessionGUID) then
+        return false
+    end
+
     local guid = TrackInspectSessionUnit(unit)
     if not guid then
         currentInspectGUID = nil
         return false
     end
 
-    if currentInspectGUID == guid then
-        return true
+    -- An answer counts once: for whoever has the unit now, or not at all. Those that waited
+    -- for the player together count as one.
+    local answered = pendingInspectReadyGUID == guid
+    if answered then pendingInspectReadyGUID = nil end
+    if currentInspectGUID ~= guid then
+        currentInspectGUID = (answered or acceptedInspectGUID == guid) and guid or nil
+        acceptedInspectGUID = nil
     end
-
-    if pendingInspectReadyGUID == guid then
-        currentInspectGUID = guid
-        pendingInspectReadyGUID = nil
-        return true
-    end
-
-    currentInspectGUID = nil
-    return false
+    return currentInspectGUID == guid
 end
 
 local function IsCurrentInspectUnit(unit)
     return RefreshCurrentInspectGUID(unit)
+end
+
+-- An answer while the frame is shown.
+local function OnInspectAnswer(guid)
+    local unit = InspectFrame.unit or "target"
+    -- Known already, see the frame's OnEvent. It must not count a second time.
+    if guid == acceptedInspectGUID and not GetReadableUnitGUID(unit) then
+        RefreshCurrentInspectGUID(unit) -- the unit may be empty now, then nobody is shown
+        return
+    end
+    pendingInspectReadyGUID = guid
+    if IsInspectGUIDMatch(unit, guid) then
+        -- Blizzard fills the frame with whoever has the unit now, so the session is
+        -- theirs, even if a refresh still waits to find someone else.
+        inspectRosterRetry = nil
+        TrackInspectSessionUnit(unit)
+        if guid == currentInspectGUID or guid == acceptedInspectGUID then
+            -- The one before shows them already, but an update may not be able to read them.
+            currentInspectGUID, acceptedInspectGUID = guid, guid
+        end
+        if pendingInspectRosterRefresh and inspectUnitStays then
+            RefreshInspectUnitAfterRosterUpdate()
+        end
+    end
+    if RefreshCurrentInspectGUID(unit) then
+        local shared = GetShared()
+        if shared.ScheduleUpdate then
+            shared.ScheduleUpdate()
+        end
+    end
+    -- The player could not be read yet. The first answer names them, later ones may be for
+    -- other players.
+    SeedInspectSession()
 end
 
 local GetReadableInventoryItemLink = GetShared().GetReadableInventoryItemLink
@@ -514,7 +659,15 @@ local INSPECT_SLOT_NAMES = {
 }
 
 local function GetCurrentInspectTab()
-    return currentInspectTab
+    return InspectFrame and InspectFrame.selectedTab or currentInspectTab
+end
+
+-- The item level at the top belongs to the wide layout of the first two tabs.
+local function SyncInspectCenterILvl()
+    local centerILvl = (frameState[InspectFrame] or EMPTY).centerILvl
+    if centerILvl then
+        centerILvl:SetShown(GetCurrentInspectTab() ~= 3)
+    end
 end
 
 local function RepositionInspectTabs()
@@ -523,7 +676,8 @@ local function RepositionInspectTabs()
 
     if firstTab then
         firstTab:ClearAllPoints()
-        firstTab:SetPoint("BOTTOMLEFT", InspectFrame, "BOTTOMLEFT", 15, -81)
+        -- The layout timers get here on the third tab as well.
+        firstTab:SetPoint("BOTTOMLEFT", InspectFrame, "BOTTOMLEFT", 15, GetCurrentInspectTab() == 3 and -30 or -81)
     end
 
     local skinning = _G.QUI_InspectFrameSkinning
@@ -1021,6 +1175,7 @@ local function HideDetailedOverlays()
     end
 end
 
+-- Returns whether it created the texts, which are empty until the next update.
 local function SetupInspectTitleArea()
     if not InspectFrame then return end
 
@@ -1036,6 +1191,7 @@ local function SetupInspectTitleArea()
     end
 
     local inspState = GetState(InspectFrame)
+    local created = not inspState.centerILvl
     if not inspState.ilvlDisplay then
         local displayFrame = CreateFrame("Frame", nil, InspectFrame)
         displayFrame:SetSize(400, 30)
@@ -1071,6 +1227,20 @@ local function SetupInspectTitleArea()
         centerFrame.text = centerText
         inspState.centerILvl = centerFrame
     end
+
+    return created
+end
+
+local function ClearInspectTitleArea()
+    local inspS = InspectFrame and frameState[InspectFrame] or EMPTY
+    local displayFrame, centerFrame = inspS.ilvlDisplay, inspS.centerILvl
+    if displayFrame then
+        displayFrame.text:SetText("")
+        displayFrame.specText:SetText("")
+    end
+    if centerFrame then
+        centerFrame.text:SetText("")
+    end
 end
 
 local function UpdateInspectILvlDisplay()
@@ -1087,14 +1257,7 @@ local function UpdateInspectILvlDisplay()
     local unit = InspectFrame.unit or "target"
 
     if not IsCurrentInspectUnit(unit) then
-        displayFrame.text:SetText("")
-        if displayFrame.specText then
-            displayFrame.specText:SetText("")
-        end
-        local centerFrame = inspS.centerILvl
-        if centerFrame and centerFrame.text then
-            centerFrame.text:SetText("")
-        end
+        ClearInspectTitleArea()
         return
     end
 
@@ -1184,7 +1347,9 @@ local function SetInspectExtendedMode(tabNum)
     if InCombatLockdown() then
         pendingInspectMode = "extended"
         pendingInspectTab  = tabNum
+        QueueInspectCombatWork()
     else
+        SettleInspectMode()
         InspectFrame:SetWidth(INSPECT_CONFIG.FRAME_TARGET_WIDTH)
         RepositionInspectTabs()
         RepositionInspectCloseButton(true)
@@ -1193,10 +1358,7 @@ local function SetInspectExtendedMode(tabNum)
     if _G.QUI_InspectFrameSkinning and _G.QUI_InspectFrameSkinning.SetExtended then
         _G.QUI_InspectFrameSkinning.SetExtended(true)
     end
-    local centerILvl = (frameState[InspectFrame] or EMPTY).centerILvl
-    if centerILvl then
-        centerILvl:Show()
-    end
+    SyncInspectCenterILvl()
 end
 
 local function SetInspectNormalMode()
@@ -1206,7 +1368,9 @@ local function SetInspectNormalMode()
     if InCombatLockdown() then
         pendingInspectMode = "normal"
         pendingInspectTab  = nil
+        QueueInspectCombatWork()
     else
+        SettleInspectMode()
         InspectFrame:SetWidth(INSPECT_CONFIG.FRAME_DEFAULT_WIDTH)
         ResetInspectTabsPosition()
         RepositionInspectCloseButton(false)
@@ -1215,10 +1379,7 @@ local function SetInspectNormalMode()
     if _G.QUI_InspectFrameSkinning and _G.QUI_InspectFrameSkinning.SetExtended then
         _G.QUI_InspectFrameSkinning.SetExtended(false)
     end
-    local centerILvl = (frameState[InspectFrame] or EMPTY).centerILvl
-    if centerILvl then
-        centerILvl:Hide()
-    end
+    SyncInspectCenterILvl()
 end
 
 InspectModeHandlers["extended"] = function() SetInspectExtendedMode(pendingInspectTab or 1) end
@@ -1452,21 +1613,29 @@ ApplyInspectPaneLayout = function(force)
     if not IsFullInspectEnabled(settings) then return end
     if not InspectFrame then return end
 
+    -- The frame may have been closed on the third tab.
+    SyncInspectCenterILvl()
+
     local scaleMultiplier = settings.inspectPanelScale or 1.0
     local targetScale = INSPECT_CONFIG.BASE_SCALE * scaleMultiplier
 
     if InCombatLockdown() then
+        local tab = GetCurrentInspectTab()
         pendingInspectLayout = true
-        pendingInspectMode = "extended"
-        pendingInspectTab = currentInspectTab or 1
+        pendingInspectMode = tab == 3 and "normal" or "extended"
+        pendingInspectTab = tab
         pendingInspectScale = targetScale
+        QueueInspectCombatWork()
         return
     end
 
     if inspectLayoutApplied and not force then return end
 
-    InspectFrame:SetWidth(INSPECT_CONFIG.FRAME_TARGET_WIDTH)
-    RepositionInspectCloseButton(true)
+    -- The third tab keeps the stock size, also when it was picked while this
+    -- layout waited for combat to end.
+    local extended = GetCurrentInspectTab() ~= 3
+    InspectFrame:SetWidth(extended and INSPECT_CONFIG.FRAME_TARGET_WIDTH or INSPECT_CONFIG.FRAME_DEFAULT_WIDTH)
+    RepositionInspectCloseButton(extended)
 
     SetInspectScaleDeferred(targetScale)
 
@@ -1474,21 +1643,31 @@ ApplyInspectPaneLayout = function(force)
     C_Timer.After(0.1, function()
         if InCombatLockdown() then
             pendingInspectLayout = true
+            QueueInspectCombatWork()
             return
         end
         RepositionInspectSlots()
         PositionInspectModelScene()
-        SetupInspectTitleArea()
+        if SetupInspectTitleArea() then
+            -- A layout that waited for combat to end comes after the updates of
+            -- OnShow and INSPECT_READY, which had no title to fill yet.
+            local shared = GetShared()
+            if shared.ScheduleUpdate then
+                shared.ScheduleUpdate()
+            end
+        end
+        SyncInspectCenterILvl()
         CreateInspectSettingsButton()
         SkinAllInspectSlots()
 
         if _G.QUI_InspectFrameSkinning and _G.QUI_InspectFrameSkinning.SetExtended then
-            _G.QUI_InspectFrameSkinning.SetExtended(true)
+            _G.QUI_InspectFrameSkinning.SetExtended(GetCurrentInspectTab() ~= 3)
         end
 
         C_Timer.After(0.05, function()
             if InCombatLockdown() then
                 pendingInspectLayout = true
+                QueueInspectCombatWork()
                 return
             end
             RepositionInspectSlots()
@@ -1562,8 +1741,6 @@ local function UpdateInspectFrame()
     end
 end
 
-local inspectFrameHooked = false
-
 local function HookInspectFrame()
     if inspectFrameHooked then return true end
     if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
@@ -1591,7 +1768,11 @@ local function HookInspectFrame()
         local currentSettings = GetSettings()
         local unit = InspectFrame.unit or "target"
         currentInspectTab = 1
+        ResetInspectSession() -- also for a refresh that waits
         RefreshCurrentInspectGUID(unit)
+        -- If the player cannot be read, the last answer may have been for somebody else. The
+        -- one Blizzard shows the frame with is still to come, see below.
+        pendingInspectReadyGUID = nil
 
         if IsFullInspectEnabled(currentSettings) then
             ApplyInspectPaneLayout()
@@ -1603,10 +1784,58 @@ local function HookInspectFrame()
         end
     end)
 
+    -- Blizzard only calls this for an answer that is for its player, right before the next hook
+    -- runs. That also tells who has the unit while addons cannot read it.
+    if InspectFrame.UpdateTabs then
+        hooksecurefunc(InspectFrame, "UpdateTabs", function() inspectAnswerTaken = true end)
+    end
+
+    -- Blizzard shows the frame while it handles the answer for its player. This comes right
+    -- after that, QUI's own event may have come before it, with the frame still hidden.
+    InspectFrame:HookScript("OnEvent", function(self, event, guid)
+        local taken = inspectAnswerTaken
+        inspectAnswerTaken = false
+        if event ~= "INSPECT_READY" or Helpers.IsSecretValue(guid) or not self:IsShown() then return end
+        if taken and not IsInspectGUIDMatch(self.unit, guid) then
+            -- Only Blizzard can read who has the unit. The answer waits until addons can,
+            -- whatever they hear before that.
+            acceptedInspectGUID = guid
+            pendingInspectReadyGUID = nil
+            currentInspectGUID = nil
+            if guid ~= inspectSessionGUID or not inspectSessionUnit then
+                -- The first one known, also if only guessed so far, or somebody new, so the
+                -- session is theirs, as in OnInspectAnswer. A search goes on until the player
+                -- can be read.
+                if inspectSessionUnit then inspectUnitStays = true end
+                inspectSessionGUID, inspectSessionUnit = guid, self.unit
+            end
+        elseif not taken then
+            if guid == acceptedInspectGUID then
+                -- Somebody else has the unit by now, so this answer waits like any other. A search
+                -- for the player needs the one Blizzard took as well: the next answer replaces this.
+                if not ((pendingInspectRosterRefresh or inspectRosterRetry) and not inspectUnitStays) then
+                    acceptedInspectGUID = nil
+                end
+                pendingInspectReadyGUID = guid
+            elseif guid == inspectSessionGUID and not inspectSessionUnit and KnowsTakenAnswers()
+                and not (pendingInspectRosterRefresh or inspectRosterRetry) then
+                -- The answer before QUI loaded was not for the frame's player. During a search it
+                -- may have been: the roster can have moved them.
+                inspectSessionGUID = nil
+            end
+        end
+    end)
+
+    -- A new inspection. What came before it, while the frame was hidden, is not its answer.
+    if type(_G.InspectFrame_Show) == "function" then
+        hooksecurefunc("InspectFrame_Show", function() pendingInspectReadyGUID = nil end)
+    end
+
     if InspectFrame:IsShown() then
         local unit = InspectFrame.unit or "target"
-        currentInspectTab = 1
+        currentInspectTab = GetCurrentInspectTab()
         RefreshCurrentInspectGUID(unit)
+        SeedOpenedInspectSession()
         local currentSettings = GetSettings()
         if IsFullInspectEnabled(currentSettings) then
             ApplyInspectPaneLayout()
@@ -1627,29 +1856,38 @@ local function HookInspectFrame()
         pendingInspectScale = nil
         pendingInspectLayout = false
         pendingInspectRosterRefresh = false
+        SettleInspectCombatWork()
         currentInspectGUID = nil
         pendingInspectReadyGUID = nil
-        inspectSessionGUID = nil
-        inspectSessionUnit = nil
+        ResetInspectSession()
+        -- The next player's first frames would show this one's name and item level.
+        ClearInspectTitleArea()
         GameTooltip:Hide()
     end)
 
-    if InspectFrameTab1 then
-        InspectFrameTab1:HookScript("OnClick", function()
-            SetInspectExtendedMode(1)
-        end)
-    end
-
-    if InspectFrameTab2 then
-        InspectFrameTab2:HookScript("OnClick", function()
-            SetInspectExtendedMode(2)
-        end)
-    end
-
-    if InspectFrameTab3 then
-        InspectFrameTab3:HookScript("OnClick", function()
+    -- Before the frame is shown there is nothing to do, OnShow handles that. The Lite
+    -- displays keep the stock size on every tab.
+    local function OnInspectTabChanged(tabNum)
+        if not InspectFrame:IsShown() or not IsFullInspectEnabled() then return end
+        if tabNum == 3 then
             SetInspectNormalMode()
-        end)
+        else
+            SetInspectExtendedMode(tabNum)
+        end
+    end
+
+    -- Every tab change ends up in InspectSwitchTabs: clicks on the tab buttons, Forever's
+    -- side tabs, and Blizzard going back to the first tab when the inspected player turns
+    -- out to have no guild. The buttons only count without it, or a click applies twice.
+    if type(_G.InspectSwitchTabs) == "function" then
+        hooksecurefunc("InspectSwitchTabs", OnInspectTabChanged)
+    else
+        for tabNum = 1, 3 do
+            local tab = _G["InspectFrameTab" .. tabNum]
+            if tab then
+                tab:HookScript("OnClick", function() OnInspectTabChanged(tabNum) end)
+            end
+        end
     end
 end
 
@@ -1753,7 +1991,8 @@ local function OnInspectAddOnLoaded()
     PatchInspectGuildNilGuard()
     EnableInspectEvents()
     local hadCachedReady = false
-    if not pendingInspectReadyGUID then
+    -- Before the frame is shown the answer is still to come.
+    if not pendingInspectReadyGUID and InspectFrame and InspectFrame:IsShown() then
         local cachedGUID = ns._lastInspectReadyGUID
         if cachedGUID and not Helpers.IsSecretValue(cachedGUID) and type(cachedGUID) == "string" and cachedGUID ~= "" then
             pendingInspectReadyGUID = cachedGUID
@@ -1764,7 +2003,7 @@ local function OnInspectAddOnLoaded()
     if not inspectFrameHooked then
         return false
     end
-    if hadCachedReady and InspectFrame and InspectFrame:IsShown() then
+    if hadCachedReady then
         local unit = InspectFrame.unit or "target"
         if RefreshCurrentInspectGUID(unit) then
             local shared = GetShared()
@@ -1782,28 +2021,34 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
     elseif event == "GROUP_ROSTER_UPDATE" then
         if not InspectFrame or not InspectFrame:IsShown() then return end
+        inspectUnitStays = false
         if InCombatLockdown() then
-            pendingInspectRosterRefresh = true
+            QueueInspectRosterRefresh()
             return
         end
 
+        -- Also if the first try finds the player: the units may change after the event.
+        RetryInspectRosterRefresh()
         RefreshInspectUnitAfterRosterUpdate()
-        C_Timer.After(0, RefreshInspectUnitAfterRosterUpdate)
-        C_Timer.After(0.2, RefreshInspectUnitAfterRosterUpdate)
     elseif event == "INSPECT_READY" then
         if Helpers.IsSecretValue(arg1) then
             arg1 = nil
         end
         if not arg1 then return end
 
-        pendingInspectReadyGUID = arg1
-        local unit = InspectFrame and InspectFrame.unit or "target"
-        if RefreshCurrentInspectGUID(unit) then
-            local shared = GetShared()
-            if shared.ScheduleUpdate then
-                shared.ScheduleUpdate()
-            end
+        local unit = InspectFrame and InspectFrame.unit
+        if not InspectFrame or not InspectFrame:IsShown() then
+            -- OnShow starts the session. Until then the answer only matters if Blizzard is
+            -- about to show the frame with it. Without a unit nobody is inspected, the
+            -- target neither. For a player addons cannot read the frame's own OnEvent takes
+            -- care of it, if it can.
+            if not unit then return end
+            local guid = GetReadableUnitGUID(unit)
+            if guid ~= arg1 and (guid or KnowsTakenAnswers()) then return end
+            pendingInspectReadyGUID = arg1
+            return
         end
+        OnInspectAnswer(arg1)
     end
 end)
 

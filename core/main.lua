@@ -33,23 +33,11 @@ QUI.QUICore = QUICore
 ns.Addon = QUICore
 
 QUICore.__pendingReload = false
-QUICore.__reloadEventFrame = nil
 
-local function EnsureReloadEventFrame(self)
-    if self.__reloadEventFrame then
-        return self.__reloadEventFrame
-    end
-
-    self.__reloadEventFrame = CreateFrame("Frame")
-    self.__reloadEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    self.__reloadEventFrame:SetScript("OnEvent", function(frame, event)
-        if event == "PLAYER_REGEN_ENABLED" and QUICore.__pendingReload then
-            QUICore.__pendingReload = false
-            QUICore:ShowReloadPopup()
-        end
-    end)
-
-    return self.__reloadEventFrame
+local function ShowQueuedReload()
+    if not QUICore.__pendingReload then return end
+    QUICore.__pendingReload = false
+    QUICore:ShowReloadPopup()
 end
 
 local function ReloadClientUI()
@@ -92,7 +80,7 @@ function QUICore:SafeReload()
         if not self.__pendingReload then
             self.__pendingReload = true
             print("|cFF30D1FFQUI:|r " .. ns.L["Reload queued - will execute when combat ends."])
-            EnsureReloadEventFrame(self)
+            ns.CombatQueue.Enqueue("QUICore.Reload", ShowQueuedReload, "deferred")
         end
     else
         ReloadClientUI()
@@ -414,23 +402,26 @@ function QUICore:OnProfileChanged(event, db, profileKey)
             ns.UIKit.RefreshScaleBoundWidgets()
         end
     end
+    local function ApplyPendingUIScale()
+        local scale = QUICore._pendingUIScale
+        if not scale or InCombatLockdown() then return end
+        if ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", scale) then
+            FinalizeProfileScale(scale)
+            QUICore._pendingUIScale = nil
+            QUICore._scaleRetryFrame:UnregisterEvent("PLAYER_ENTERING_WORLD")
+            ns.CombatQueue.Cancel("QUICore.ProfileScale")
+        else
+            ns.CombatQueue.Enqueue("QUICore.ProfileScale", ApplyPendingUIScale, "immediate", true)
+        end
+    end
     local function DeferUIScale(scale)
         QUICore._pendingUIScale = scale
-        if not QUICore._scaleRegenFrame then
-            QUICore._scaleRegenFrame = CreateFrame("Frame")
-            QUICore._scaleRegenFrame:SetScript("OnEvent", function(self)
-                if QUICore._pendingUIScale and not InCombatLockdown() then
-                    local ok = ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", QUICore._pendingUIScale)
-                    if ok then
-                        FinalizeProfileScale(QUICore._pendingUIScale)
-                        QUICore._pendingUIScale = nil
-                        self:UnregisterAllEvents()
-                    end
-                end
-            end)
+        if not QUICore._scaleRetryFrame then
+            QUICore._scaleRetryFrame = CreateFrame("Frame")
         end
-        QUICore._scaleRegenFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-        QUICore._scaleRegenFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        QUICore._scaleRetryFrame:SetScript("OnEvent", ApplyPendingUIScale)
+        QUICore._scaleRetryFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        ns.CombatQueue.Enqueue("QUICore.ProfileScale", ApplyPendingUIScale, "immediate", true)
     end
     local function ApplyUIScale(scale)
         if InCombatLockdown() then

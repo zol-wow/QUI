@@ -30,7 +30,6 @@ if _G.QUI then _G.QUI.MerchantGrid = MerchantGrid end
 
 local buttonsBuilt        = false
 local hookInstalled       = false
-local pendingPanelUpdate  = false
 
 local function ClampedConfig()
     local s = GetSettings()
@@ -58,7 +57,7 @@ local function SafePanelUpdate()
     local frame = _G.MerchantFrame
     if not frame then return end
     if InCombatLockdown() then
-        pendingPanelUpdate = true
+        ns.CombatQueue.Enqueue("MerchantGrid.PanelUpdate", SafePanelUpdate, "immediate")
         return
     end
     if _G.UpdateUIPanelPositions then
@@ -187,18 +186,10 @@ end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("MERCHANT_SHOW")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-eventFrame:SetScript("OnEvent", function(_, event)
-    if event == "MERCHANT_SHOW" then
-        if ClampedConfig() then
-            ApplyPageSize()
-            InstallHook()
-        end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingPanelUpdate then
-            pendingPanelUpdate = false
-            SafePanelUpdate()
-        end
+eventFrame:SetScript("OnEvent", function()
+    if ClampedConfig() then
+        ApplyPageSize()
+        InstallHook()
     end
 end)
 

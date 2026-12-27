@@ -198,19 +198,11 @@ local previewActive = false
 
 local buffBorderStats
 
-local pendingContainerWork = false
+local ApplyContainerConfig
 
-local function ApplyContainerConfig() end
-
-local function FlushPendingContainerWork()
-    if pendingContainerWork then
-        pendingContainerWork = false
-        ApplyContainerConfig()
-    end
-end
-
+-- An incomplete pass out of combat is retried at the next combat end.
 local function QueueContainerWork()
-    pendingContainerWork = true
+    ns.CombatQueue.Enqueue("BuffBorders.Containers", ApplyContainerConfig, "immediate", true)
 end
 
 local function SetDescendantMouse(frame, enable)
@@ -691,19 +683,14 @@ Init = function()
     return true
 end
 
-local paRegenFrame = CreateFrame("Frame")
-paRegenFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-paRegenFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-paRegenFrame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_ENTERING_WORLD" then
-        C_Timer.After(0, function()
-            if previewActive then return end
-            local container = buffContainer and buffContainer._quiLiveContainer
-            if container then container:UpdateAllAuras() end
-        end)
-    else
-        FlushPendingContainerWork()
-    end
+local worldFrame = CreateFrame("Frame")
+worldFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+worldFrame:SetScript("OnEvent", function()
+    C_Timer.After(0, function()
+        if previewActive then return end
+        local container = buffContainer and buffContainer._quiLiveContainer
+        if container then container:UpdateAllAuras() end
+    end)
 end)
 
 local function SetupDebugInstrumentation()
@@ -712,8 +699,6 @@ local function SetupDebugInstrumentation()
     }
     local mp = ns._memprobes or {}; ns._memprobes = mp
     mp[#mp + 1] = { name = "BB_containerConfigs", counter = true, fn = function() return buffBorderStats.containerConfigs end }
-    local reg = ns.QUI_PerfRegistry or {}; ns.QUI_PerfRegistry = reg
-    reg[#reg + 1] = { name = "BuffBorders_CombatEnd", frame = paRegenFrame }
 end
 if ns.DebugRegister then
     ns.DebugRegister(SetupDebugInstrumentation)

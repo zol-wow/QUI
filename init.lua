@@ -655,7 +655,6 @@ function QUI:OnEnable()
     self:BackwardsCompat()
 
     self:RegisterEvent("PLAYER_ENTERING_WORLD")
-    self:RegisterEvent("PLAYER_REGEN_ENABLED")
     self:RegisterEvent("ADDON_LOADED")
     self:RegisterOptionalPullAlias()
 
@@ -735,24 +734,6 @@ function QUI:ADDON_LOADED(_, addonName)
     self:UnregisterOptionalPullAlias()
 end
 
-local function RecoverQUIBackdrops()
-    local queue = ns._backdropColorRecovery
-    if not queue then return end
-    for f in pairs(queue) do
-        queue[f] = nil
-        if f._quiBgR then
-            ns.SafeCallMethod("defer-ooc", f, "SetBackdropColor", f._quiBgR, f._quiBgG, f._quiBgB, f._quiBgA or 1)
-        end
-        if f._quiBorderR then
-            ns.SafeCallMethod("defer-ooc", f, "SetBackdropBorderColor", f._quiBorderR, f._quiBorderG, f._quiBorderB, f._quiBorderA or 1)
-        end
-    end
-end
-
-function QUI:PLAYER_REGEN_ENABLED()
-    RecoverQUIBackdrops()
-end
-
 function QUI:PLAYER_ENTERING_WORLD(_, isInitialLogin, isReloadingUi)
     if not self.db.char.debug then
         self.db.char.debug = { reload = false }
@@ -775,7 +756,7 @@ function QUI:PLAYER_ENTERING_WORLD(_, isInitialLogin, isReloadingUi)
 
     ApplyToggleOptionsKeybind()
 
-    ns.RunAfterFirstFrame(RecoverQUIBackdrops, 0.5)
+    ns.RunAfterFirstFrame(ns.RecoverBackdropColors, 0.5)
 end
 
 function QUI:DebugPrint(...)

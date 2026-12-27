@@ -1079,11 +1079,9 @@ local function NeedsTestFrames(previewType)
     return not IsInGroup() or IsInRaid()
 end
 
-local refreshAfterCombat = CreateFrame("Frame")
-refreshAfterCombat:SetScript("OnEvent", function(self, event)
-    self:UnregisterEvent(event)
+local function RefreshAfterCombat()
     QUI_GFEM:RefreshTestMode()
-end)
+end
 
 local refreshTimer = nil
 function QUI_GFEM:RefreshTestMode()
@@ -1097,7 +1095,7 @@ function QUI_GFEM:RefreshTestMode()
     refreshTimer = C_Timer.NewTimer(0.15, function()
         refreshTimer = nil
         if InCombatLockdown() then
-            refreshAfterCombat:RegisterEvent("PLAYER_REGEN_ENABLED")
+            ns.CombatQueue.Enqueue("GroupFrames.TestMode", RefreshAfterCombat, "deferred")
             return
         end
 

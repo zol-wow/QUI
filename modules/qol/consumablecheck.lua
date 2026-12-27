@@ -849,7 +849,6 @@ ConsumablesFrame:SetSize(DEFAULT_BUTTON_SIZE * 6 + BUTTON_SPACING * 5, DEFAULT_B
 ConsumablesFrame:Hide()
 ConsumablesFrame.buttons = {}
 
-local consumableCombatDeferFrame
 local hideConsumablesAfterCombat = false
 local showConsumablesAfterCombat = false
 local refreshConsumablesAfterCombat = false
@@ -887,47 +886,45 @@ local function IsConsumablesGameplayHidden()
     return hidden and hidden.consumables == true
 end
 
-local function EnsureConsumableCombatDeferFrame()
-    if consumableCombatDeferFrame then return end
-    consumableCombatDeferFrame = CreateFrame("Frame")
-    consumableCombatDeferFrame:SetScript("OnEvent", function(f, event)
-        if event ~= "PLAYER_REGEN_ENABLED" then return end
-        f:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        local pendingHide = hideConsumablesAfterCombat
-        local pendingRefresh = refreshConsumablesAfterCombat
-        hideConsumablesAfterCombat = false
-        refreshConsumablesAfterCombat = false
-        local settings = GetSettings()
-        local shouldShow = settings and settings.consumableCheckEnabled ~= false
-            and (settings.consumablePersistent or displaySessionActive)
-            and not IsConsumablesGameplayHidden()
-        if pendingHide then
-            if shouldShow then
-                SetConsumablesMasked(false)
-                if pendingRefresh then
-                    RebuildShownConsumablesFrame()
-                else
-                    UpdateConsumables()
-                end
-                return
+local function ApplyConsumablesAfterCombat()
+    local pendingHide = hideConsumablesAfterCombat
+    local pendingRefresh = refreshConsumablesAfterCombat
+    hideConsumablesAfterCombat = false
+    refreshConsumablesAfterCombat = false
+    local settings = GetSettings()
+    local shouldShow = settings and settings.consumableCheckEnabled ~= false
+        and (settings.consumablePersistent or displaySessionActive)
+        and not IsConsumablesGameplayHidden()
+    if pendingHide then
+        if shouldShow then
+            SetConsumablesMasked(false)
+            if pendingRefresh then
+                RebuildShownConsumablesFrame()
+            else
+                UpdateConsumables()
             end
-            HideConsumablesFrameNow()
             return
         end
-        if pendingRefresh then
-            if ConsumablesFrame:IsShown() then
-                local inLM = ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive
-                if not shouldShow and not inLM then
-                    HideConsumablesFrameNow()
-                else
-                    SetConsumablesMasked(false)
-                    RebuildShownConsumablesFrame()
-                end
-            elseif shouldShow then
-                ShowConsumablesStandalone(false)
+        HideConsumablesFrameNow()
+        return
+    end
+    if pendingRefresh then
+        if ConsumablesFrame:IsShown() then
+            local inLM = ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive
+            if not shouldShow and not inLM then
+                HideConsumablesFrameNow()
+            else
+                SetConsumablesMasked(false)
+                RebuildShownConsumablesFrame()
             end
+        elseif shouldShow then
+            ShowConsumablesStandalone(false)
         end
-    end)
+    end
+end
+
+local function QueueConsumablesAfterCombat()
+    ns.CombatQueue.Enqueue("Consumables.Frame", ApplyConsumablesAfterCombat, "immediate")
 end
 
 local function HideConsumablesIfNotNeeded(clearSession)
@@ -948,8 +945,7 @@ local function HideConsumablesIfNotNeeded(clearSession)
         if ConsumablesFrame:IsShown() then
             SetConsumablesMasked(true)
         end
-        EnsureConsumableCombatDeferFrame()
-        consumableCombatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+        QueueConsumablesAfterCombat()
         return
     end
 
@@ -1067,7 +1063,6 @@ end
 
 local pickerFrame = nil
 local pickerOverlay = nil
-local pickerCombatHideFrame = nil
 
 local function CreatePickerRow(parent)
     local row = CreateFrame("Button", nil, parent, "SecureActionButtonTemplate")
@@ -1181,6 +1176,12 @@ local function ReleasePickerRowsNow()
     end
 end
 
+local function HidePickerNow()
+    ReleasePickerRowsNow()
+    pickerFrame:Hide()
+    pickerFrame:SetAlpha(1)
+end
+
 HideConsumablePicker = function()
     if not pickerFrame then return end
     -- The combat driver hides the frame without releasing its armed rows.
@@ -1191,26 +1192,11 @@ HideConsumablePicker = function()
         if pickerOverlay then
             pickerOverlay:Hide()
         end
-        if not pickerCombatHideFrame then
-            pickerCombatHideFrame = CreateFrame("Frame")
-            pickerCombatHideFrame:SetScript("OnEvent", function(self)
-                self:UnregisterAllEvents()
-                if pickerFrame then
-                    ReleasePickerRowsNow()
-                    pickerFrame:Hide()
-                    pickerFrame:SetAlpha(1)
-                end
-            end)
-        end
-        pickerCombatHideFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+        ns.CombatQueue.Enqueue("Consumables.Picker", HidePickerNow, "immediate")
         return
     end
-    if pickerCombatHideFrame then
-        pickerCombatHideFrame:UnregisterAllEvents()
-    end
-    ReleasePickerRowsNow()
-    pickerFrame:Hide()
-    pickerFrame:SetAlpha(1)
+    ns.CombatQueue.Cancel("Consumables.Picker")
+    HidePickerNow()
 end
 
 local function ConfigurePickerRow(row, buttonType, data)
@@ -1303,9 +1289,7 @@ end
 
 local function ShowConsumablePicker(button, ownedItems)
     if not button or not button.buttonType or not ownedItems or #ownedItems == 0 then return end
-    if pickerCombatHideFrame then
-        pickerCombatHideFrame:UnregisterAllEvents()
-    end
+    ns.CombatQueue.Cancel("Consumables.Picker")
     BuildPickerRows(button.buttonType, ownedItems)
     pickerFrame:SetAlpha(1)
     pickerFrame:SetScale(GetConsumableScale())
@@ -2045,8 +2029,7 @@ _G.QUI_RefreshConsumables = function()
         if InCombatLockdown() then
             hideConsumablesAfterCombat = true
             SetConsumablesMasked(true)
-            EnsureConsumableCombatDeferFrame()
-            consumableCombatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+            QueueConsumablesAfterCombat()
         else
             hideConsumablesAfterCombat = false
             HideConsumablesFrameNow()
@@ -2058,8 +2041,7 @@ _G.QUI_RefreshConsumables = function()
                 hideConsumablesAfterCombat = false
                 SetConsumablesMasked(false)
             end
-            EnsureConsumableCombatDeferFrame()
-            consumableCombatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+            QueueConsumablesAfterCombat()
             UpdateConsumables()
         else
             refreshConsumablesAfterCombat = false

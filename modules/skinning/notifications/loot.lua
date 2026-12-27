@@ -86,6 +86,11 @@ local ProcessRollQueue
 local StartRoll
 local HideEditModeBorder
 local pendingLootFrameHeight = nil
+local FlushCombatWork
+
+local function QueueCombatWork()
+    ns.CombatQueue.Enqueue("Loot.CombatWork", FlushCombatWork, "immediate")
+end
 
 local function GetGeneralFont()
     local db = QUICore.db and QUICore.db.profile and QUICore.db.profile.general
@@ -270,6 +275,7 @@ local function ApplyLootFrameHeight(height)
 
     if InCombatLockdown() then
         pendingLootFrameHeight = height
+        QueueCombatWork()
         return
     end
 
@@ -1020,44 +1026,31 @@ local pendingEnableBlizzard = false
 local pendingRefreshBlizzard = false
 local DisableBlizzardLoot, EnableBlizzardLoot
 
-local combatDeferFrame = CreateFrame("Frame")
-combatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-combatDeferFrame:SetScript("OnEvent", function(self, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingLootFrameHeight and lootFrame then
-            lootFrame:SetHeight(pendingLootFrameHeight)
-            pendingLootFrameHeight = nil
-        end
-        if pendingDisableBlizzard then
-            pendingDisableBlizzard = false
-            DisableBlizzardLoot()
-        end
-        if pendingEnableBlizzard then
-            pendingEnableBlizzard = false
-            EnableBlizzardLoot()
-        end
-        if pendingRefreshBlizzard then
-            pendingRefreshBlizzard = false
-            if Loot.Refresh then
-                Loot:Refresh()
-            end
+FlushCombatWork = function()
+    if pendingLootFrameHeight and lootFrame then
+        lootFrame:SetHeight(pendingLootFrameHeight)
+        pendingLootFrameHeight = nil
+    end
+    if pendingDisableBlizzard then
+        pendingDisableBlizzard = false
+        DisableBlizzardLoot()
+    end
+    if pendingEnableBlizzard then
+        pendingEnableBlizzard = false
+        EnableBlizzardLoot()
+    end
+    if pendingRefreshBlizzard then
+        pendingRefreshBlizzard = false
+        if Loot.Refresh then
+            Loot:Refresh()
         end
     end
-end)
-
-local function SetupDebugInstrumentation()
-    ns.QUI_PerfRegistry = ns.QUI_PerfRegistry or {}
-    ns.QUI_PerfRegistry[#ns.QUI_PerfRegistry + 1] = { name = "Loot_CombatDefer", frame = combatDeferFrame }
-end
-if ns.DebugRegister then
-    ns.DebugRegister(SetupDebugInstrumentation)
-else
-    SetupDebugInstrumentation()
 end
 
 DisableBlizzardLoot = function()
     if InCombatLockdown() then
         pendingDisableBlizzard = true
+        QueueCombatWork()
         return
     end
 
@@ -1102,6 +1095,7 @@ end
 EnableBlizzardLoot = function()
     if InCombatLockdown() then
         pendingEnableBlizzard = true
+        QueueCombatWork()
         return
     end
 
@@ -1228,6 +1222,7 @@ function Loot:Refresh()
 
     else
         pendingRefreshBlizzard = true
+        QueueCombatWork()
     end
 end
 
@@ -1590,12 +1585,9 @@ function Loot:HookBlizzardEditMode()
     if core and core.RegisterEditModeExit then
         core:RegisterEditModeExit(function()
             if InCombatLockdown() then
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PLAYER_REGEN_ENABLED")
-                f:SetScript("OnEvent", function(ef)
-                    ef:UnregisterAllEvents()
+                ns.CombatQueue.Enqueue("Loot.EditModeExit", function()
                     self:DisableEditMode()
-                end)
+                end, "immediate")
                 return
             end
             self:DisableEditMode()

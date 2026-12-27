@@ -12,7 +12,6 @@ local rows = {}
 local tracked = {}
 local healerUnits = {}
 local healerEventFrames = {}
-local pendingRebuild = false
 
 local function Cfg()
     local s = GetSettings()
@@ -149,15 +148,21 @@ local function SyncHealerPowerEvents(count)
     end
 end
 
-local function RebuildRoster()
+local RebuildRoster
+
+local function QueueRebuild()
+    ns.CombatQueue.Enqueue("HealerMana.Roster", RebuildRoster, "deferred")
+end
+
+RebuildRoster = function()
     if not Enabled() then
         wipe(tracked)
         wipe(healerUnits)
         SyncHealerPowerEvents(0)
         if InCombatLockdown() then
-            pendingRebuild = true
+            QueueRebuild()
         else
-            pendingRebuild = false
+            ns.CombatQueue.Cancel("HealerMana.Roster")
             if container then container:Hide() end
         end
         return
@@ -193,10 +198,10 @@ local function RebuildRoster()
             wipe(tracked)
         end
         SyncHealerPowerEvents(kept)
-        pendingRebuild = true
+        QueueRebuild()
         return
     end
-    pendingRebuild = false
+    ns.CombatQueue.Cancel("HealerMana.Roster")
     wipe(tracked)
     wipe(healerUnits)
 
@@ -243,16 +248,7 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("GROUP_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingRebuild then
-            RebuildRoster()
-        end
-    else
-        RebuildRoster()
-    end
-end)
+frame:SetScript("OnEvent", RebuildRoster)
 
 ns.RefreshHealerMana = RebuildRoster
 

@@ -339,6 +339,7 @@ local function CreateHarness(opts)
         },
     }
 
+    local combatQueue = dofile("tools/_combat_queue.lua")(ns)
     assert(loadfile("core/registry.lua"))("QUI", ns)
     assert(loadfile("core/modules.lua"))("QUI", ns)
     assert(loadfile("core/uikit.lua"))("QUI", ns)
@@ -370,6 +371,8 @@ local function CreateHarness(opts)
                 ns.SkinDispatcher:SyncState()
             end
         end,
+        -- The frames after the one PLAYER_REGEN_ENABLED fires on.
+        LaterFrames = combatQueue.FlushDeferred,
         FireEvent = function(event, ...)
             for i = 1, #createdFrames do
                 local f = createdFrames[i]
@@ -731,6 +734,9 @@ do
     -- Leave combat -> PLAYER_REGEN_ENABLED flushes both!
     env.SetCombat(false)
     env.FireEvent("PLAYER_REGEN_ENABLED")
+    assert(#env.loadAddOnCalls == 0 and ranInCombat == 0,
+        "addon loads and skinners stay out of the frame combat ends on")
+    env.LaterFrames()
 
     assert(#env.loadAddOnCalls == 1 and env.loadAddOnCalls[1] == "Blizzard_TestProtected",
         "SafeLoadAddOn must run C_AddOns.LoadAddOn on PLAYER_REGEN_ENABLED")
@@ -909,6 +915,7 @@ do
     assert(#env3.loadAddOnCalls == 0, "combat LoD panel trigger must defer LoadAddOn(QUI_SkinningPanels)")
     env3.SetCombat(false)
     env3.FireEvent("PLAYER_REGEN_ENABLED")
+    env3.LaterFrames()
     assert(#env3.loadAddOnCalls == 1 and env3.loadAddOnCalls[1] == "QUI_SkinningPanels",
         "leaving combat must load deferred QUI_SkinningPanels")
 
@@ -983,6 +990,7 @@ do
     -- Leave combat -> schedules inspect -> combat resumes BEFORE deferred tick runs -> MUST re-defer!
     env.SetCombat(false)
     env.FireEvent("PLAYER_REGEN_ENABLED")
+    env.LaterFrames()
     assert(deferredRun ~= nil, "PLAYER_REGEN_ENABLED queues deferred inspect callback")
     env.SetCombat(true)
     deferredRun()
@@ -991,6 +999,7 @@ do
 
     env.SetCombat(false)
     env.FireEvent("PLAYER_REGEN_ENABLED")
+    env.LaterFrames()
     assert(deferredRun ~= nil)
     deferredRun()
     assert(inspectRan == 1, "inspect skinner runs once combat truly ends")
@@ -1047,8 +1056,44 @@ do
     envL.ns.SkinDispatcher:SafeLoadAddOn("QUI_SkinningPanels", function(ok) cbB = ok end)
     envL.SetCombat(false)
     envL.FireEvent("PLAYER_REGEN_ENABLED")
+    envL.LaterFrames()
     assert(#envL.loadAddOnCalls == 1, "SafeLoadAddOn must deduplicate LoadAddOn calls")
     assert(cbA == true and cbB == true, "SafeLoadAddOn must invoke EVERY caller's completion callback")
+
+    -- 12b-2. Between combat end and the deferred tick a second request answers everyone, the
+    -- queued one included. That one must not load the addon again without their validators.
+    local calls = #envL.loadAddOnCalls
+    local wanted, answers = true, {}
+    local function StillWanted() return wanted end
+    envL.SetCombat(true)
+    envL.ns.SkinDispatcher:SafeLoadAddOn("Blizzard_TestProtected", function(ok) answers[#answers + 1] = ok end, StillWanted)
+    envL.SetCombat(false)
+    envL.FireEvent("PLAYER_REGEN_ENABLED")
+    assert(#envL.loadAddOnCalls == calls, "a deferred addon load stays out of the frame combat ends on")
+    wanted = false
+    envL.ns.SkinDispatcher:SafeLoadAddOn("Blizzard_TestProtected", function(ok) answers[#answers + 1] = ok end, StillWanted)
+    assert(#answers == 2 and answers[1] == false and answers[2] == false, "the later request answers both callers")
+    envL.LaterFrames()
+    assert(#envL.loadAddOnCalls == calls, "the queued request must not load an addon nobody wants any more")
+    assert(envL.ns.SkinDispatcher:GetStats().pendingCombatCount == 0, "the later request settles the queued one")
+    wanted = true
+    envL.SetCombat(true)
+    envL.ns.SkinDispatcher:SafeLoadAddOn("Blizzard_TestProtected", nil, StillWanted)
+    envL.SetCombat(false)
+    envL.FireEvent("PLAYER_REGEN_ENABLED")
+    envL.LaterFrames()
+    assert(#envL.loadAddOnCalls == calls + 1, "a request after that queues and loads as usual")
+
+    -- 12b-3. DeferOutOfCombat: a call after combat replaces the queued one with the same key.
+    local ran = {}
+    envL.SetCombat(true)
+    envL.ns.SkinBase.DeferOutOfCombat("test:key", function() ran[#ran + 1] = "stale" end)
+    envL.SetCombat(false)
+    envL.FireEvent("PLAYER_REGEN_ENABLED")
+    envL.ns.SkinBase.DeferOutOfCombat("test:key", function() ran[#ran + 1] = "newer" end)
+    assert(#ran == 1 and ran[1] == "newer", "DeferOutOfCombat runs at once out of combat")
+    envL.LaterFrames()
+    assert(#ran == 1, "the tick must not run the replaced callback")
 
     -- 12c. Per-panel UIPanels_Game profile switching (Character on / Bank off -> switch -> Bank initializes!)
     ResetBlizzGlobals()
@@ -1196,6 +1241,7 @@ do
     envC.profile.general.skinAuctionHouse = false
     envC.SetCombat(false)
     envC.FireEvent("PLAYER_REGEN_ENABLED")
+    envC.LaterFrames()
     assert(#envC.loadAddOnCalls == 0,
         "disabling triggering panel (AuctionHouse) before combat ends must cancel queued QUI_SkinningPanels load")
 
@@ -1403,6 +1449,7 @@ do
     envMC.profile.general.skinAuctionHouse = false
     envMC.SetCombat(false)
     envMC.FireEvent("PLAYER_REGEN_ENABLED")
+    envMC.LaterFrames()
     assert(#envMC.loadAddOnCalls == 1 and envMC.loadAddOnCalls[1] == "QUI_SkinningPanels",
         "disabling one pending panel during combat must not cancel load for another enabled panel")
 

@@ -91,15 +91,12 @@ end
 
 -- The main event frame stops listening on disable. Replay the latest request
 -- independently after combat, using the current profile.
-local deferred = CreateFrame("Frame")
 local function Apply(enabled)
     if InCombatLockdown() then
-        deferred:SetScript("OnEvent", function() Apply(enabled) end)
-        deferred:RegisterEvent("PLAYER_REGEN_ENABLED")
+        ns.CombatQueue.Enqueue("GroupFrames.FriendlyBosses", function() Apply(enabled) end, "immediate")
         return
     end
-    deferred:UnregisterEvent("PLAYER_REGEN_ENABLED")
-    deferred:SetScript("OnEvent", nil)
+    ns.CombatQueue.Cancel("GroupFrames.FriendlyBosses")
     local db = GetDB()
     local cfg = db and db.enabled and db.friendlyBosses
     if enabled and cfg and cfg.enabled then

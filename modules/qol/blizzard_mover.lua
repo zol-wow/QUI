@@ -503,8 +503,33 @@ local function installForegroundTracking()
 	end
 end
 
+-- One flush covers every waiting panel, so later additions must not hold it back.
+function M.functions.queueCombatWork()
+	if ns.CombatQueue.IsPending("BlizzardMover") then return end
+	ns.CombatQueue.Enqueue("BlizzardMover", M.functions.flushCombatWork, "deferred", true)
+end
+
+-- A position that still waits must land before the drag, not in the middle of it.
+-- Native placement lays out every open panel, so there no other panel may wait either.
+function M.functions.landBeforeDrag(root, panel)
+	if not ns.CombatQueue.IsPending("BlizzardMover") then return end
+	if ns.Client and ns.Client.restrictedExecutionUnavailable and not InCombatLockdown() then
+		M.functions.flushCombatWork()
+	elseif M.variables.pendingApply[root] then
+		M.variables.pendingApply[root] = nil
+		M.functions.applyFrameSettings(root, panel)
+	end
+	if next(M.variables.pendingApply) or next(M.variables.combatQueue) then return end
+	for _, c in pairs(rootContext) do
+		if c.pendingNativeRestore then return end
+	end
+	ns.CombatQueue.Cancel("BlizzardMover")
+end
+
 function M.functions.deferApply(frame, entry)
-	if frame then M.variables.pendingApply[frame] = entry or true end
+	if not frame then return end
+	M.variables.pendingApply[frame] = entry or true
+	M.functions.queueCombatWork()
 end
 
 local function readSavedOffset(panel, row)
@@ -646,6 +671,7 @@ local function restoreNativePanelLayout(frame)
 	if not c.nativePanelLayout then return false end
 	if InCombatLockdown() then
 		c.pendingNativeRestore = true
+		M.functions.queueCombatWork()
 		return false
 	end
 	for _, name in ipairs(nativePanelOffsets) do
@@ -1027,6 +1053,7 @@ function M.functions.createHooks(root, entry)
 	end
 	if (InCombatLockdown() and panel.secureFrame) or combatMutationRestricted(root, panel) then
 		M.variables.combatQueue[root] = panel
+		M.functions.queueCombatWork()
 		return
 	end
 
@@ -1049,6 +1076,7 @@ function M.functions.createHooks(root, entry)
 	local function restrictedSurface(surface)
 		if not combatMutationRestricted(surface) then return false end
 		M.variables.combatQueue[root] = panel
+		M.functions.queueCombatWork()
 		return true
 	end
 
@@ -1084,6 +1112,7 @@ function M.functions.createHooks(root, entry)
 		if not moveModifierHeld() then return end
 		if combatMutationRestricted(root, panel) then return end
 		if hasInteractiveFocusInFront(trigger) then return end
+		M.functions.landBeforeDrag(root, panel)
 		c.dragging = true
 		root:StartMoving()
 	end
@@ -2110,7 +2139,8 @@ local function onAddonLoaded(name)
 	end
 end
 
-local function onRegenEnabled()
+function M.functions.flushCombatWork()
+	syncDbFromProfile()
 	for frame, c in pairs(rootContext) do
 		if c.pendingNativeRestore then restoreNativePanelLayout(frame) end
 	end
@@ -2130,11 +2160,9 @@ local function attachEventFrame()
 	if eventFrame then return end
 	eventFrame = CreateFrame("Frame")
 	eventFrame:RegisterEvent("ADDON_LOADED")
-	eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-	eventFrame:SetScript("OnEvent", function(_, ev, a1)
+	eventFrame:SetScript("OnEvent", function(_, _, a1)
 		syncDbFromProfile()
-		if ev == "ADDON_LOADED" then onAddonLoaded(a1)
-		elseif ev == "PLAYER_REGEN_ENABLED" then onRegenEnabled() end
+		onAddonLoaded(a1)
 	end)
 	if C_AddOns.IsAddOnLoaded("Blizzard_Collections") then tweakWardrobeSecondaryLabel() end
 	if C_AddOns.IsAddOnLoaded("Blizzard_PlayerChoice") and PlayerChoiceFrame then installPlayerChoiceLayoutGuard(PlayerChoiceFrame) end

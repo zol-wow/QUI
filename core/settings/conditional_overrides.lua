@@ -342,14 +342,22 @@ local function RefreshChanges(before, after, profileChanged)
     end
 end
 
+local function RequestRefresh()
+    Overrides:Request()
+end
+
 function Overrides:Refresh(force)
     local core = ns.Helpers.GetCore()
     local profile = core.db and core.db.profile
     if not profile then return end
     -- Copy and reset reuse the profile table. Layout Mode must clear the old
     -- overrides before it snapshots positions, even while replay is parked.
-    if (core._parkedProfileChange and not self.paused) or (InCombatLockdown and InCombatLockdown()) then
+    local inCombat = InCombatLockdown and InCombatLockdown()
+    if inCombat or (core._parkedProfileChange and not self.paused) then
         self.pending = true
+        if inCombat then
+            ns.CombatQueue.Enqueue("ConditionalOverrides", RequestRefresh, "deferred")
+        end
         return
     end
     local store = rawget(profile, "conditionalOverrides")
@@ -428,7 +436,6 @@ if ns.Addon and ns.Addon.RegisterPostInitialize then
         frame:RegisterEvent("PLAYER_ENTERING_WORLD")
         frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
         frame:RegisterEvent("GROUP_ROSTER_UPDATE")
-        frame:RegisterEvent("PLAYER_REGEN_ENABLED")
         if ns.Client and ns.Client.isForever then
             frame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
         else

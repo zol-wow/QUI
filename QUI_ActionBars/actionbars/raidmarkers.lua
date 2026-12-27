@@ -23,14 +23,17 @@ local C_Timer = C_Timer
 local math_floor = math.floor
 local L = ns.L
 
-local pendingReconcile = false
+local ReconcileAfterCombat
+local function QueueReconcile()
+    ns.CombatQueue.Enqueue("RaidMarkersBar", ReconcileAfterCombat, "immediate")
+end
 local HideAllButtons
 
 local function SafeShowButton(btn)
     btn:SetAlpha(1)
     btn.active = true
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     btn:EnableMouse(true)
@@ -40,7 +43,7 @@ local function SafeHideButton(btn)
     btn:SetAlpha(0)
     btn.active = false
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     btn:EnableMouse(false)
@@ -104,7 +107,7 @@ local function SetMarkerAction(btn, marker)
     if not btn or not marker then return end
     if InCombatLockdown() then
         if btn._secureMarker ~= marker then
-            pendingReconcile = true
+            QueueReconcile()
         end
         return
     end
@@ -123,7 +126,7 @@ local function SetWorldMarkerAction(btn, displayIndex)
     local marker = WORLD_MARKER_ORDER[displayIndex]
     if InCombatLockdown() then
         if btn._secureWorldMarker ~= marker then
-            pendingReconcile = true
+            QueueReconcile()
         end
         return
     end
@@ -142,7 +145,7 @@ local function SetWorldClearAction(btn)
     if not btn then return end
     if InCombatLockdown() then
         if not btn._secureWorldClear then
-            pendingReconcile = true
+            QueueReconcile()
         end
         return
     end
@@ -168,7 +171,7 @@ local function ShowContainer()
     container:SetAlpha(1)
     container.visible = true
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     container:EnableMouse(true)
@@ -178,7 +181,7 @@ local function HideContainer()
     container:SetAlpha(0)
     container.visible = false
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     container:EnableMouse(false)
@@ -415,7 +418,7 @@ end
 
 local function LayoutButtons()
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     local db = GetDB()
@@ -685,32 +688,27 @@ leaderWatch:SetScript("OnEvent", function()
     leaderCoalesce:Show()
 end)
 
+ReconcileAfterCombat = function()
+    if RaidMarkersBar.previewing then
+        PositionContainer()
+        ShowContainer()
+        ShowMockMarkers()
+    elseif RaidMarkersBar.enabled then
+        PositionContainer()
+        ShowMarkers()
+    else
+        HideAllButtons()
+        HideContainer()
+    end
+end
+
 local initFrame = CreateFrame("Frame")
 initFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-initFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-initFrame:SetScript("OnEvent", function(self, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingReconcile then
-            pendingReconcile = false
-            if RaidMarkersBar.previewing then
-                PositionContainer()
-                ShowContainer()
-                ShowMockMarkers()
-            elseif RaidMarkersBar.enabled then
-                PositionContainer()
-                ShowMarkers()
-            else
-                HideAllButtons()
-                HideContainer()
-            end
-        end
-        return
-    elseif event == "PLAYER_ENTERING_WORLD" then
-        if QUICore then
-            QUICore.RaidMarkersBar = RaidMarkersBar
-        end
-        C_Timer.After(0.6, function()
-            RaidMarkersBar:Refresh()
-        end)
+initFrame:SetScript("OnEvent", function()
+    if QUICore then
+        QUICore.RaidMarkersBar = RaidMarkersBar
     end
+    C_Timer.After(0.6, function()
+        RaidMarkersBar:Refresh()
+    end)
 end)

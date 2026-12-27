@@ -304,16 +304,15 @@ Datatexts:Register("travel", {
                 if self._flyout and self._flyout:IsShown() then
                     UpdateFlyoutCooldowns(self)
                 end
-            elseif event == "PLAYER_REGEN_ENABLED" then
-                self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                if not self._hearth then
-                    BuildSecureWidgets(self, slotFrame, size)
-                end
             end
         end)
 
         if InCombatLockdown() and not ns._inInitSafeWindow then
-            frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+            ns.CombatQueue.Enqueue(frame, function()
+                if not frame._hearth then
+                    BuildSecureWidgets(frame, slotFrame, size)
+                end
+            end, "immediate")
         else
             BuildSecureWidgets(frame, slotFrame, size)
         end
@@ -325,24 +324,20 @@ Datatexts:Register("travel", {
         if not frame then return end
         frame:UnregisterAllEvents()
         frame:SetScript("OnEvent", nil)
+        ns.CombatQueue.Cancel(frame)
         if frame._slot then
             frame._slot._quiFixedWidth = nil
             if frame._slot._quiOnWidthDirty then frame._slot._quiOnWidthDirty() end
         end
         if frame._flyout then
-            if InCombatLockdown() then
-                frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-                frame:SetScript("OnEvent", function(self)
-                    self:UnregisterAllEvents()
-                    self:SetScript("OnEvent", nil)
-                    if self._flyout then
-                        UnregisterStateDriver(self._flyout, "visibility")
-                        self._flyout:Hide()
-                    end
-                end)
-            else
+            local function HideFlyout()
                 UnregisterStateDriver(frame._flyout, "visibility")
                 frame._flyout:Hide()
+            end
+            if InCombatLockdown() then
+                ns.CombatQueue.Enqueue(frame, HideFlyout, "immediate")
+            else
+                HideFlyout()
             end
         end
     end,

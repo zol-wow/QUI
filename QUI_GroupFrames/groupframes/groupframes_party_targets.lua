@@ -24,7 +24,6 @@ local FALLBACK_COLOR = { 0.6, 0.6, 0.6 }
 
 local PT = {
     frames = {},
-    pendingAnchor = false,
     ticker = nil,
     eventFrame = nil,
     lastGF = nil,
@@ -181,6 +180,14 @@ local function ApplyAnchor(frame, memberFrame, cfg)
     end
 end
 
+local function ConfigureAfterCombat()
+    PT:Configure(PT.lastGF)
+end
+
+local function QueueConfigure()
+    ns.CombatQueue.Enqueue("GroupFrames.PartyTargets", ConfigureAfterCombat, "immediate")
+end
+
 function PT:Reanchor(QUI_GF)
     if QUI_GF then self.lastGF = QUI_GF end
     QUI_GF = QUI_GF or self.lastGF
@@ -188,10 +195,10 @@ function PT:Reanchor(QUI_GF)
     if not cfg or not cfg.enabled or not QUI_GF then return end
 
     if InCombatLockdown() then
-        self.pendingAnchor = true
+        QueueConfigure()
         return
     end
-    self.pendingAnchor = false
+    ns.CombatQueue.Cancel("GroupFrames.PartyTargets")
 
     if IsInRaid() or not IsInGroup() then
         self:Teardown()
@@ -230,7 +237,7 @@ function PT:Configure(QUI_GF)
     end
 
     if InCombatLockdown() then
-        self.pendingAnchor = true
+        QueueConfigure()
         return
     end
 
@@ -252,7 +259,7 @@ function PT:Teardown()
     StopTicker()
     SetTargetWatch(false)
     if InCombatLockdown() then
-        self.pendingAnchor = true
+        QueueConfigure()
         return
     end
     for i = 1, MAX_PARTY do
@@ -262,12 +269,7 @@ function PT:Teardown()
 end
 
 local function OnEvent(_, event, arg1)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if PT.pendingAnchor then
-            PT.pendingAnchor = false
-            PT:Configure(PT.lastGF)
-        end
-    elseif event == "UNIT_TARGET" then
+    if event == "UNIT_TARGET" then
         if type(arg1) == "string" then
             local index = arg1:match("^party(%d)$")
             index = index and tonumber(index)
@@ -283,7 +285,6 @@ local function EnsureEventFrame()
     if PT.eventFrame then return end
     local ef = CreateFrame("Frame")
     ef:SetScript("OnEvent", OnEvent)
-    ef:RegisterEvent("PLAYER_REGEN_ENABLED")
     PT.eventFrame = ef
 end
 
@@ -297,5 +298,3 @@ function SetTargetWatch(active)
         PT.targetWatch = false
     end
 end
-
-EnsureEventFrame()

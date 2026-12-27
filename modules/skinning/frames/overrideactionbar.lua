@@ -10,7 +10,11 @@ local BUTTON_SPACING = 3
 local LEAVE_BUTTON_SIZE = 28
 local RESOURCE_BAR_WIDTH = 32
 local RESOURCE_BAR_HEIGHT = 40
-local pendingOverrideSkin = false
+local HandleBarStateChange
+
+local function QueueOverrideSkin()
+    ns.CombatQueue.Enqueue("OverrideActionBarSkin", HandleBarStateChange, "deferred")
+end
 local pendingOverridePostUpdate = false
 local overrideActionBarLifecycleHooked = false
 
@@ -163,7 +167,7 @@ local function SkinOverrideActionBar()
     local bar = _G.OverrideActionBar
     if not bar then return end
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingOverrideSkin = true
+        QueueOverrideSkin()
         return
     end
 
@@ -355,7 +359,7 @@ if ns.Registry then
     })
 end
 
-local function HandleBarStateChange()
+HandleBarStateChange = function()
     local bar = _G.OverrideActionBar
     if not bar then return end
 
@@ -363,7 +367,7 @@ local function HandleBarStateChange()
     if not settings or not settings.skinOverrideActionBar then return end
 
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingOverrideSkin = true
+        QueueOverrideSkin()
         return
     end
 
@@ -376,7 +380,6 @@ end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
 frame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
 frame:SetScript("OnEvent", function(self, event, addon)
@@ -388,11 +391,6 @@ frame:SetScript("OnEvent", function(self, event, addon)
         or event == "UPDATE_VEHICLE_ACTIONBAR"
         or event == "UPDATE_OVERRIDE_ACTIONBAR" then
         HandleBarStateChange()
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingOverrideSkin then
-            pendingOverrideSkin = false
-            HandleBarStateChange()
-        end
     end
 end)
 
@@ -414,14 +412,14 @@ local function SyncOverrideActionBarLifecycle(masterEnabled)
         if frame.UnregisterAllEvents then
             frame:UnregisterAllEvents()
         end
+        ns.CombatQueue.Cancel("OverrideActionBarSkin")
         return
     end
     frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-    frame:RegisterEvent("PLAYER_REGEN_ENABLED")
     frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
     frame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingOverrideSkin = true
+        QueueOverrideSkin()
         return
     end
     HandleBarStateChange()

@@ -201,17 +201,16 @@ local function ConfigureScope(gf, scope, selfFirst, raidFilter)
     RegisterStateDriver(header, "visibility", visibility)
 end
 
--- Disable unregisters the main event frame, so keep our own one-shot
--- listener for a pending setup or teardown. The latest request wins.
-local deferred = CreateFrame("Frame")
+-- Disable unregisters the main event frame, so a pending setup or teardown
+-- waits in the shared combat queue. The latest request wins.
 function Pets:Configure(gf, selfFirst, raidFilter)
     if InCombatLockdown() then
-        deferred:SetScript("OnEvent", function() self:Configure(gf, selfFirst, raidFilter) end)
-        deferred:RegisterEvent("PLAYER_REGEN_ENABLED")
+        ns.CombatQueue.Enqueue("GroupFrames.Pets", function()
+            self:Configure(gf, selfFirst, raidFilter)
+        end, "immediate")
         return
     end
-    deferred:UnregisterEvent("PLAYER_REGEN_ENABLED")
-    deferred:SetScript("OnEvent", nil)
+    ns.CombatQueue.Cancel("GroupFrames.Pets")
     if gf then
         ConfigureScope(gf, "party", selfFirst)
         ConfigureScope(gf, "raid", false, raidFilter)

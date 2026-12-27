@@ -4,7 +4,7 @@ local QUICore = ns.Addon
 local QUI_DandersFrames = {}
 ns.QUI_DandersFrames = QUI_DandersFrames
 
-local pendingUpdate = false
+local QueueCombatRetry = ns.QUI_IntegrationShared.MakeCombatRetry("QUI_DandersFrames")
 
 local rosterTimer = nil
 
@@ -149,7 +149,7 @@ local anchorUpdateQueued = false
 
 local function QueueAnchorUpdate()
     if InCombatLockdown() then
-        pendingUpdate = true
+        QueueCombatRetry()
         return
     end
     if anchorUpdateQueued then return end
@@ -202,7 +202,7 @@ function QUI_DandersFrames:ApplyPosition(containerKey)
     if inCombat then
         for _, container in ipairs(liveContainers) do
             if ns.Helpers.FrameMutationRestricted(container) then
-                pendingUpdate = true
+                QueueCombatRetry()
                 return
             end
         end
@@ -245,7 +245,7 @@ function QUI_DandersFrames:ApplyPosition(containerKey)
     end
 
     if shouldRetryAfterCombat then
-        pendingUpdate = true
+        QueueCombatRetry()
     end
 end
 
@@ -269,14 +269,6 @@ local function OnEvent(self, event, arg1)
             QUI_DandersFrames:Initialize()
         end)
 
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingUpdate then
-            pendingUpdate = false
-            C_Timer.After(0.1, function()
-                QUI_DandersFrames:ApplyAllPositions()
-            end)
-        end
-
     elseif event == "GROUP_ROSTER_UPDATE" then
         if rosterTimer then
             rosterTimer:Cancel()
@@ -291,7 +283,6 @@ end
 eventFrame:SetScript("OnEvent", OnEvent)
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 
 local initialized = false

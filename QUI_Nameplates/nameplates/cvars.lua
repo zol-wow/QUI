@@ -7,7 +7,6 @@ local type = type
 local tostring = tostring
 local InCombatLockdown = InCombatLockdown
 local SetCVar = SetCVar
-local CreateFrame = CreateFrame
 
 local NPCVars = {}
 ns.QUI_NameplatesCVars = NPCVars
@@ -15,36 +14,12 @@ NP.CVars = NPCVars
 
 local pendingCVars = {}
 local pendingActions = {}
-local hasPending = false
-
-local replayFrame = CreateFrame("Frame")
-replayFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 local function WriteCVar(name, value)
     pcall(SetCVar, name, value)
 end
 
-function NPCVars.Set(name, value)
-    if InCombatLockdown() then
-        pendingCVars[name] = value
-        hasPending = true
-        return
-    end
-    WriteCVar(name, value)
-end
-
-local function RunOrDefer(key, fn)
-    if InCombatLockdown() then
-        pendingActions[key] = fn
-        hasPending = true
-        return
-    end
-    pcall(fn)
-end
-
-replayFrame:SetScript("OnEvent", function()
-    if not hasPending then return end
-    hasPending = false
+local function ApplyPending()
     for name, value in pairs(pendingCVars) do
         WriteCVar(name, value)
     end
@@ -53,7 +28,29 @@ replayFrame:SetScript("OnEvent", function()
         pcall(fn)
     end
     wipe(pendingActions)
-end)
+end
+
+local function QueueApply()
+    ns.CombatQueue.Enqueue("Nameplates.CVars", ApplyPending, "immediate")
+end
+
+function NPCVars.Set(name, value)
+    if InCombatLockdown() then
+        pendingCVars[name] = value
+        QueueApply()
+        return
+    end
+    WriteCVar(name, value)
+end
+
+local function RunOrDefer(key, fn)
+    if InCombatLockdown() then
+        pendingActions[key] = fn
+        QueueApply()
+        return
+    end
+    pcall(fn)
+end
 
 function NPCVars.ApplyScaleEnvironment()
     if not NP.IsEnabled() then return end
