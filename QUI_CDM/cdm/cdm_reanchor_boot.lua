@@ -381,6 +381,9 @@ function CDMReanchorBoot.BuildRuntime(env)
         GetEntryForFrame = function(_, frame)
             return runtime:GetEntryForFrame(frame)
         end,
+        GetRowForFrame = function(_, frame)
+            return runtime:GetRowForFrame(frame)
+        end,
         GetPlacementsForFrame = function(_, frame)
             return runtime:GetPlacementsForFrame(frame)
         end,

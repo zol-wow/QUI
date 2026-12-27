@@ -1209,6 +1209,9 @@ local function RenderLayoutSection(sectionHost, ctx)
         return RenderUnavailableLabel(sectionHost, ns.L["Layout unavailable."])
     end
 
+    local isBar = ns.CDMShared and ns.CDMShared.GetContainerShape
+        and ns.CDMShared.GetContainerShape(containerKey, tracker) == "bar"
+    if isBar then containerType = "auraBar" end
     if containerType == "aura" or containerType == "auraBar" then
         local builder = CreateSectionBuilder(sectionHost, ctx, "layout")
         local refresh = function()

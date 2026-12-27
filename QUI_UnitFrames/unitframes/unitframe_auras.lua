@@ -191,6 +191,7 @@ local function PreviewResolve(element)
     return ElementProfileFor(element), framePoint or "TOPLEFT",
         (borderOffsetX or 0) + (element.offsetX or 0), (element.offsetY or 0)
 end
+UnitFrameAuras.PreviewResolve = PreviewResolve
 
 local function RefreshAuraPreviewForFrame(frame, unitKey)
     if not frame then return end
