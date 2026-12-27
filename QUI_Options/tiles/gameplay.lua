@@ -53,6 +53,7 @@ function V2.Register(frame)
                 featureIds = {
                     "combatTimer", "lustTimer", "brezCounter", "atonementCounter",
                     "rotationAssistIcon", "focusCastAlert", "petWarning", "noTargetWarning",
+                    "partyInterrupts",
                     "readyCheck", "mplusTimer", "mplusProgress", "actionTracker",
                 },
                 navRoutes = { { tabIndex = 2, subTabIndex = 13 } },
