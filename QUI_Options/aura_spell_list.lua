@@ -175,6 +175,13 @@ local function BrowseDisplaySpellID(spellId, opts)
     return spellId
 end
 
+-- Changes whenever the cooldown catalog was read and lists something else, which any look at it can cause. What was found
+-- out about spells before that does not fit what is found out after it. Nil until there is a catalog.
+local function CatalogGen()
+    local spellData = ns.CDMSpellData
+    return spellData and spellData.mapGen
+end
+
 local RebuildBrowseRows
 
 local function EnsureBrowsePopup()
@@ -378,11 +385,15 @@ local function AcquireBrowseSpellRow(index)
                 return
             end
             local opts = browse.opts
-            if self.spellId and opts and type(opts.onToggle) == "function" then
-                browse.dirty = true
-                opts.onToggle(self.spellId)
-                RebuildBrowseRows(browse.popup._search:GetText())
-            end
+            if not (self.spellId and opts) then return end
+            -- What is selected can change since the row was shown, so that toggling could remove a spell instead of adding one
+            local act
+            if self._wasSelected then act = opts.onRemove else act = opts.onAdd end
+            if type(act) ~= "function" then act = opts.onToggle end
+            if type(act) ~= "function" then return end
+            browse.dirty = true
+            act(self.spellId)
+            RebuildBrowseRows(browse.popup._search:GetText())
         end)
         -- The real spell tooltip is often the only way to tell same-name
         -- variants apart without leaving the game.
@@ -403,6 +414,7 @@ local function AcquireBrowseSpellRow(index)
         popup._spellRows[index] = row
     end
     row.customClick = nil
+    row._wasSelected = nil
     row:ClearAllPoints()
     row:Show()
     return row
@@ -457,9 +469,7 @@ local function BrowseBadge(entry)
     return "  " .. table.concat(parts, " ")
 end
 
-RebuildBrowseRows = function(filter)
-    local popup = browse.popup
-    if not popup then return end
+local function RenderBrowseRows(popup, filter)
     for _, row in ipairs(popup._headerRows) do row:Hide() end
     for _, row in ipairs(popup._spellRows) do row:Hide() end
 
@@ -620,6 +630,7 @@ RebuildBrowseRows = function(filter)
             row.text:SetText(entry.name .. "  |cFF888888(" .. idLabel .. ")|r"
                 .. BrowseBadge(entry))
             local selected = opts and type(opts.isSelected) == "function" and opts.isSelected(entry.id)
+            row._wasSelected = selected and true or false
             if selected then
                 row.bg:SetColorTexture(accent[1], accent[2], accent[3], 0.12)
                 row.text:SetTextColor(accent[1], accent[2], accent[3], 1)
@@ -646,14 +657,24 @@ RebuildBrowseRows = function(filter)
             row.text:SetTextColor(accent[1], accent[2], accent[3], 0.9)
             row.customClick = function()
                 local o = browse.opts
-                if not (o and type(o.onToggle) == "function") then return end
+                local canAdd = o and type(o.onAdd) == "function"
+                if not (canAdd or (o and type(o.onToggle) == "function")) then return end
                 browse.dirty = true
+                local gen = CatalogGen()
                 for _, m in ipairs(group) do
-                    if not (type(o.isSelected) == "function" and o.isSelected(m.id)) then
+                    -- What is selected can change between asking and toggling, which would remove the spell instead
+                    if canAdd then
+                        o.onAdd(m.id)
+                    elseif not (type(o.isSelected) == "function" and o.isSelected(m.id)) then
                         o.onToggle(m.id)
                     end
                 end
                 RebuildBrowseRows(browse.popup._search:GetText())
+                -- What was tracked already by the old catalog may not be by the new one. Adding the others again does nothing.
+                if canAdd and CatalogGen() ~= gen then
+                    for _, m in ipairs(group) do o.onAdd(m.id) end
+                    RebuildBrowseRows(browse.popup._search:GetText())
+                end
             end
             y = y - BROWSE_ROW_H
         end
@@ -672,6 +693,15 @@ RebuildBrowseRows = function(filter)
 
     popup._empty:SetShown(spellIndex == 0)
     popup._scrollChild:SetHeight(math.max(1, math.abs(y)))
+end
+
+RebuildBrowseRows = function(filter)
+    local popup = browse.popup
+    if not popup then return end
+    local gen = CatalogGen()
+    RenderBrowseRows(popup, filter)
+    -- Some rows show the old catalog then and some the new one. Not more than once, in case that it never settles.
+    if CatalogGen() ~= gen then RenderBrowseRows(popup, filter) end
 
     -- Shorter result set: pull the offset (or in-flight target) back in range.
     if popup._scrollCtl then popup._scrollCtl:Refresh() end

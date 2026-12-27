@@ -25,6 +25,16 @@ local NPHealth = {}
 NP.Health = NPHealth
 
 local WHITE8X8 = "Interface\\Buttons\\WHITE8x8"
+local EMPTY_TABLE = {}
+local DEFAULT_BG = { 0.12, 0.12, 0.12 }
+local DEFAULT_BORDER = { 0, 0, 0 }
+local DEFAULT_WHITE = { 1, 1, 1 }
+local DEFAULT_HEAL = { 0.25, 0.80, 0.25 }
+local DEFAULT_TITLE = { 0.7, 0.7, 0.7 }
+local SEPS = { bar = "%s | ", paren = "%s (", dash = "%s - ", space = "%s " }
+
+-- Lazily probed once per session on the first StatusBar SetValue(hp, interp) call.
+local smoothSetValueSupported = nil
 
 local GetBarTexture = NP.GetBarTexture
 
@@ -113,10 +123,11 @@ function NPHealth.Build(plate)
 end
 
 function NPHealth.ApplyAppearance(plate, settings)
-    local health = settings.health or {}
-    local nameS = settings.name or {}
-    local textS = settings.healthText or {}
-    local absorbS = settings.absorbs or {}
+    settings = settings or EMPTY_TABLE
+    local health = settings.health or EMPTY_TABLE
+    local nameS = settings.name or EMPTY_TABLE
+    local textS = settings.healthText or EMPTY_TABLE
+    local absorbS = settings.absorbs or EMPTY_TABLE
 
     local healthBar = plate.healthBar
     QUICore:SetPixelPerfectSize(healthBar, health.width or 210, health.height or 24)
@@ -127,10 +138,10 @@ function NPHealth.ApplyAppearance(plate, settings)
         fillTex:SetVertTile(false)
     end
 
-    local bg = health.bgColor or { 0.12, 0.12, 0.12 }
+    local bg = health.bgColor or DEFAULT_BG
     plate.healthBg:SetVertexColor(bg[1], bg[2], bg[3], health.bgAlpha or 1)
 
-    local bc = health.borderColor or { 0, 0, 0 }
+    local bc = health.borderColor or DEFAULT_BORDER
     UIKit.UpdateBorderLines(healthBar, health.borderSize or 1, bc[1] or 0, bc[2] or 0, bc[3] or 0, 1,
         (health.borderSize or 1) <= 0)
 
@@ -145,11 +156,15 @@ function NPHealth.ApplyAppearance(plate, settings)
     end
     absorbBar:SetWidth(QUICore:Pixels(health.width or 210, plate))
     Helpers.ApplyBarStyle(absorbBar, GetBarTexture(health.texture))
-    local ac = absorbS.color or { 1, 1, 1 }
+    local ac = absorbS.color or DEFAULT_WHITE
     absorbBar:SetStatusBarColor(ac[1], ac[2], ac[3], absorbS.opacity or 0.3)
     plate.npAbsorbsEnabled = absorbS.enabled ~= false
+    if not plate.npAbsorbsEnabled then
+        absorbBar:Hide()
+        plate.npAbsorbHidden = true
+    end
 
-    local healS = settings.healPrediction or {}
+    local healS = settings.healPrediction or EMPTY_TABLE
     local healBar = plate.healPredictBar
     healBar:ClearAllPoints()
     if fillTex then
@@ -161,7 +176,7 @@ function NPHealth.ApplyAppearance(plate, settings)
     end
     healBar:SetWidth(QUICore:Pixels(health.width or 210, plate))
     Helpers.ApplyBarStyle(healBar, GetBarTexture(health.texture))
-    local hc = healS.color or { 0.25, 0.80, 0.25 }
+    local hc = healS.color or DEFAULT_HEAL
     healBar:SetStatusBarColor(hc[1], hc[2], hc[3], healS.opacity or 0.4)
     plate.npHealPredictEnabled = healS.enabled == true
     if not plate.npHealPredictEnabled then healBar:Hide() end
@@ -169,7 +184,7 @@ function NPHealth.ApplyAppearance(plate, settings)
     plate.npSmoothInterp = (health.smooth == true and Enum and Enum.StatusBarInterpolation
         and Enum.StatusBarInterpolation.ExponentialEaseOut) or nil
 
-    local pb = settings.powerBar or {}
+    local pb = settings.powerBar or EMPTY_TABLE
     plate.npPowerBarEnabled = pb.enabled == true
     local powerBar = plate.powerBar
     QUICore:SetPixelPerfectSize(powerBar, health.width or 210, pb.height or 6)
@@ -178,6 +193,7 @@ function NPHealth.ApplyAppearance(plate, settings)
     Helpers.ApplyBarStyle(powerBar, GetBarTexture(health.texture))
     UIKit.UpdateBorderLines(powerBar, health.borderSize or 1, bc[1] or 0, bc[2] or 0, bc[3] or 0, 1,
         (health.borderSize or 1) <= 0)
+    plate.npLastPowerToken = nil
     if not plate.npPowerBarEnabled then powerBar:Hide() end
 
     local fontPath, fontOutline = NP.ResolveFont(plate)
@@ -203,13 +219,13 @@ function NPHealth.ApplyAppearance(plate, settings)
         QUICore:Pixels(textS.offsetX or -2, plate),
         QUICore:Pixels(textS.offsetY or 0, plate))
     plate.healthText:SetJustifyH(textS.justify or "RIGHT")
-    local htc = textS.color or { 1, 1, 1 }
+    local htc = textS.color or DEFAULT_WHITE
     plate.healthText:SetTextColor(htc[1] or 1, htc[2] or 1, htc[3] or 1)
 
-    local titleS = settings.npcTitle or {}
+    local titleS = settings.npcTitle or EMPTY_TABLE
     plate.npTitleEnabled = titleS.enabled == true
     QUICore:ApplyFont(plate.npTitleText, nil, titleS.size or 9, fontPath, fontOutline)
-    local tc = titleS.color or { 0.7, 0.7, 0.7 }
+    local tc = titleS.color or DEFAULT_TITLE
     plate.npTitleText:SetTextColor(tc[1] or 0.7, tc[2] or 0.7, tc[3] or 0.7)
     if not plate.npTitleEnabled then plate.npTitleText:Hide() end
 
@@ -217,9 +233,11 @@ function NPHealth.ApplyAppearance(plate, settings)
     QUICore:ApplyFont(plate.npAbsorbText, nil, absorbS.textSize or 9, fontPath, fontOutline)
     plate.npAbsorbText:ClearAllPoints()
     plate.npAbsorbText:SetPoint("LEFT", healthBar, "LEFT", QUICore:Pixels(2, plate), 0)
-    if not plate.npAbsorbTextEnabled then plate.npAbsorbText:Hide() end
+    if not plate.npAbsorbTextEnabled or not plate.npAbsorbsEnabled then
+        plate.npAbsorbText:Hide()
+    end
 
-    local lvl = settings.level or {}
+    local lvl = settings.level or EMPTY_TABLE
     plate.npLevelEnabled = lvl.enabled == true
     plate.npClassIconEnabled = lvl.showClassification ~= false
     QUICore:ApplyFont(plate.npLevelText, nil, lvl.size or 9, fontPath, fontOutline)
@@ -261,8 +279,7 @@ function NPHealth.ApplyAppearance(plate, settings)
     end
     local pctBase = (textS.precision == 1) and "%.1f" or "%.0f"
     plate.npPctFmt = (textS.hidePercentSymbol == true) and pctBase or (pctBase .. "%%")
-    local seps = { bar = "%s | ", paren = "%s (", dash = "%s - ", space = "%s " }
-    local sep = seps[textS.bothFormat or "bar"] or seps.bar
+    local sep = SEPS[textS.bothFormat or "bar"] or SEPS.bar
     plate.npBothFmt = sep .. plate.npPctFmt .. ((textS.bothFormat == "paren") and ")" or "")
 end
 
@@ -274,14 +291,23 @@ function NPHealth.UpdateHealth(plate)
     local maxHP = UnitHealthMax(unit)
     local hp = UnitHealth(unit)
     if type(maxHP) == "nil" then maxHP = 1 end
-    if IsSecretValue(maxHP) or maxHP ~= plate.npLastMaxHP then
-        if not IsSecretValue(maxHP) then plate.npLastMaxHP = maxHP end
+    if IsSecretValue(maxHP) then
+        plate.npLastMaxHP = nil -- @secret-policy: passthrough-invalidate-cache
+        healthBar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= plate.npLastMaxHP then
+        plate.npLastMaxHP = maxHP
         healthBar:SetMinMaxValues(0, maxHP)
     end
     if type(hp) ~= "nil" then
-        if plate.npSmoothInterp then
-            local okV = pcall(healthBar.SetValue, healthBar, hp, plate.npSmoothInterp)
-            if not okV then healthBar:SetValue(hp) end
+        local interp = plate.npSmoothInterp
+        if interp and smoothSetValueSupported ~= false then
+            if smoothSetValueSupported == nil then
+                local okV = pcall(healthBar.SetValue, healthBar, hp, interp)
+                smoothSetValueSupported = okV
+                if not okV then healthBar:SetValue(hp) end
+            else
+                healthBar:SetValue(hp, interp)
+            end
         else
             healthBar:SetValue(hp)
         end
@@ -293,10 +319,12 @@ function NPHealth.UpdateHealth(plate)
     end
     local healthText = plate.healthText
 
-    local okDead, dead = pcall(UnitIsDeadOrGhost, unit)
-    if okDead and NP.Plain(dead, "boolean") == true then
-        healthText:SetText("0%")
-        return
+    if IsSecretValue(hp) or type(hp) ~= "number" or hp <= 0 then -- @secret-safe: probe leads this compound; short-circuit keeps the compare off secrets
+        local okDead, dead = pcall(UnitIsDeadOrGhost, unit)
+        if okDead and NP.Plain(dead, "boolean") == true then
+            healthText:SetText("0%")
+            return
+        end
     end
 
     local ok
@@ -326,8 +354,13 @@ end
 
 function NPHealth.UpdateAbsorbs(plate)
     local unit = plate.unit
-    if not unit or not plate.npAbsorbsEnabled then return end
     local absorbBar = plate.absorbBar
+    if not unit or not plate.npAbsorbsEnabled then
+        if absorbBar then absorbBar:Hide() end
+        if plate.npAbsorbText then plate.npAbsorbText:Hide() end
+        plate.npAbsorbHidden = true
+        return
+    end
 
     local amount = UnitGetTotalAbsorbs(unit)
     if type(amount) == "nil" then
@@ -360,8 +393,11 @@ function NPHealth.UpdateAbsorbs(plate)
 
     local maxHP = UnitHealthMax(unit)
     if type(maxHP) == "nil" then maxHP = 1 end
-    if IsSecretValue(maxHP) or maxHP ~= plate.npLastAbsorbMax then
-        if not IsSecretValue(maxHP) then plate.npLastAbsorbMax = maxHP end
+    if IsSecretValue(maxHP) then
+        plate.npLastAbsorbMax = nil -- @secret-policy: passthrough-invalidate-cache
+        absorbBar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= plate.npLastAbsorbMax then
+        plate.npLastAbsorbMax = maxHP
         absorbBar:SetMinMaxValues(0, maxHP)
     end
     absorbBar:SetValue(amount)
@@ -403,7 +439,13 @@ function NPHealth.UpdateHealPrediction(plate)
     end
     local maxHP = UnitHealthMax(unit)
     if type(maxHP) == "nil" then maxHP = 1 end
-    bar:SetMinMaxValues(0, maxHP)
+    if IsSecretValue(maxHP) then
+        plate.npLastHealMax = nil -- @secret-policy: passthrough-invalidate-cache
+        bar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= plate.npLastHealMax then
+        plate.npLastHealMax = maxHP
+        bar:SetMinMaxValues(0, maxHP)
+    end
     bar:SetValue(amount)
     bar:Show()
 end
@@ -416,7 +458,8 @@ function NPHealth.UpdatePower(plate)
         bar:Hide()
         return
     end
-    local s = (NP.GetTypeSettings(plate) or {}).powerBar or {}
+    local typeSettings = NP.GetTypeSettings(plate)
+    local s = (typeSettings and typeSettings.powerBar) or EMPTY_TABLE
     local okT, token = pcall(UnitPowerType, unit)
     token = okT and NP.Plain(token, "number") or nil
     if token == nil or (s.manaOnly ~= false and token ~= 0) then
@@ -437,13 +480,22 @@ function NPHealth.UpdatePower(plate)
         bar:Hide()
         return
     end
-    bar:SetMinMaxValues(0, maxP)
+    if IsSecretValue(maxP) then
+        plate.npLastPowerMax = nil -- @secret-policy: passthrough-invalidate-cache
+        bar:SetMinMaxValues(0, maxP)
+    elseif maxP ~= plate.npLastPowerMax then
+        plate.npLastPowerMax = maxP
+        bar:SetMinMaxValues(0, maxP)
+    end
     bar:SetValue(cur)
-    local pc = _G.PowerBarColor and _G.PowerBarColor[token]
-    if type(pc) == "table" and NP.Plain(pc.r, "number") then
-        bar:SetStatusBarColor(pc.r, pc.g or 0.5, pc.b or 0.9)
-    else
-        bar:SetStatusBarColor(0.3, 0.5, 0.9)
+    if token ~= plate.npLastPowerToken then
+        plate.npLastPowerToken = token
+        local pc = _G.PowerBarColor and _G.PowerBarColor[token]
+        if type(pc) == "table" and NP.Plain(pc.r, "number") then
+            bar:SetStatusBarColor(pc.r, pc.g or 0.5, pc.b or 0.9)
+        else
+            bar:SetStatusBarColor(0.3, 0.5, 0.9)
+        end
     end
     bar:Show()
 end
@@ -455,12 +507,16 @@ function NPHealth.UpdateName(plate)
 
     if not UnitExists(unit) then return end
 
-    local settings = NP.GetTypeSettings(plate) or {}
-    local nameS = settings.name or {}
+    local settings = NP.GetTypeSettings(plate) or EMPTY_TABLE
+    local nameS = settings.name or EMPTY_TABLE
     local name = Helpers.GetUnitDisplayName(unit, nameS.showLastName)
-    local ok = pcall(function()
-        nameText:SetText(Helpers.TruncateUTF8(name, plate.npNameTruncate or 28))
-    end)
+    local text
+    if IsSecretValue(name) then
+        text = name
+    else
+        text = Helpers.TruncateUTF8(name, plate.npNameTruncate or 28)
+    end
+    local ok = pcall(nameText.SetText, nameText, text)
     if not ok then
         nameText:SetText("")
     end
@@ -472,7 +528,7 @@ function NPHealth.UpdateName(plate)
             return
         end
     end
-    local nc = nameS.color or { 1, 1, 1 }
+    local nc = nameS.color or DEFAULT_WHITE
     nameText:SetTextColor(nc[1] or 1, nc[2] or 1, nc[3] or 1)
 end
 
