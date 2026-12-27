@@ -5,6 +5,10 @@ _G.QUI = _G.QUI or {}
 _G.QUI.AuraElements = E
 
 local idCounter = 0
+E._elementRevisions = E._elementRevisions or setmetatable({}, { __mode = "k" })
+function E.ElementRevision(element)
+    return (element and E._elementRevisions[element]) or 0
+end
 local function nextId()
     idCounter = idCounter + 1
     return "e" .. tostring(idCounter)
@@ -28,7 +32,8 @@ local function IsUsableTrackedSpellID(spellID)
 end
 
 function E.ResolveTrackedSpellID(spellID)
-    if not IsUsableTrackedSpellID(spellID) then return spellID end
+    if not IsUsableTrackedSpellID(spellID) then return spellID, false end
+    local failed = false
 
     local runtime = ns.CDMAuraRuntime
     if runtime and runtime.ResolveAbilityAuraSpellID then
@@ -37,8 +42,10 @@ function E.ResolveTrackedSpellID(spellID)
             ok, mapped, remapped = ns.SafeCall(
                 "best-effort-style", runtime.ResolveAbilityAuraSpellID, spellID)
         end
-        if ok and remapped == true and IsUsableTrackedSpellID(mapped) then
-            return mapped
+        if not ok then
+            failed = true
+        elseif remapped == true and IsUsableTrackedSpellID(mapped) then
+            return mapped, false
         end
     end
 
@@ -49,24 +56,26 @@ function E.ResolveTrackedSpellID(spellID)
             ok, auraIDs = ns.SafeCall(
                 "best-effort-style", spellData.GetAuraIDsForSpell, spellData, spellID)
         end
-        if ok and type(auraIDs) == "table" then
+        if not ok then
+            failed = true
+        elseif type(auraIDs) == "table" then
             for _, auraID in ipairs(auraIDs) do
                 if IsUsableTrackedSpellID(auraID) and auraID ~= spellID then
-                    return auraID
+                    return auraID, failed
                 end
             end
         end
     end
 
-    return spellID
+    return spellID, failed
 end
 
 function E.TrackedSpellCandidates(spellID)
     local candidates = {}
-    if not IsUsableTrackedSpellID(spellID) then return candidates end
+    if not IsUsableTrackedSpellID(spellID) then return candidates, false end
     candidates[spellID] = true
 
-    local resolved = E.ResolveTrackedSpellID(spellID)
+    local resolved, failed = E.ResolveTrackedSpellID(spellID)
     if IsUsableTrackedSpellID(resolved) then candidates[resolved] = true end
 
     local spellData = ns.CDMSpellData
@@ -76,14 +85,16 @@ function E.TrackedSpellCandidates(spellID)
             ok, auraIDs = ns.SafeCall(
                 "best-effort-style", spellData.GetAuraIDsForSpell, spellData, spellID)
         end
-        if ok and type(auraIDs) == "table" then
+        if not ok then
+            failed = true
+        elseif type(auraIDs) == "table" then
             for _, auraID in ipairs(auraIDs) do
                 if IsUsableTrackedSpellID(auraID) then candidates[auraID] = true end
             end
         end
     end
 
-    return candidates
+    return candidates, failed
 end
 
 local BUFF_CLASSIFICATION_MAP = {
@@ -301,26 +312,47 @@ function E.NormalizeElement(e)
         if type(e.maxDurationSec) ~= "number" then e.maxDurationSec = 0 end
         if e.filterMode == "classification" then e.filterMode = "classify" end
     elseif e.mode == "tracked" then
-        if e.auraType == nil then e.auraType = "HELPFUL" end
+        local mutated = false
+        if e.auraType == nil then e.auraType = "HELPFUL"; mutated = true end
         if e.dynamicLayout ~= true then e.dynamicLayout = false end
-        e.showWhenMissing = e.showWhenMissing == true and E.SupportsMissingIndicator(e)
+        local nextMissing = e.showWhenMissing == true and E.SupportsMissingIndicator(e)
+        if e.showWhenMissing ~= nextMissing then
+            e.showWhenMissing = nextMissing
+            mutated = true
+        end
         if type(e.border) ~= "table" then e.border = { thickness = 2 } end
         if type(e.spells) == "table" then
             local missing = type(e.healthTint) == "table" and e.healthTint.missing
             for i, spellID in ipairs(e.spells) do
                 local resolved = E.ResolveTrackedSpellID(spellID)
-                if resolved ~= spellID and type(missing) == "table" and missing[spellID] == true then
-                    missing[resolved], missing[spellID] = true, nil
+                if resolved ~= spellID then
+                    mutated = true
+                    if type(missing) == "table" and missing[spellID] == true then
+                        missing[resolved], missing[spellID] = true, nil
+                    end
+                    e.spells[i] = resolved
                 end
-                e.spells[i] = resolved
             end
         end
         if type(e.onlyMineSpells) == "table" then
-            local normalizedOnlyMine = {}
-            for spellID, value in pairs(e.onlyMineSpells) do
-                normalizedOnlyMine[E.ResolveTrackedSpellID(spellID)] = value
+            local onlyMineChanged = false
+            for spellID in pairs(e.onlyMineSpells) do
+                if E.ResolveTrackedSpellID(spellID) ~= spellID then
+                    onlyMineChanged = true
+                    break
+                end
             end
-            e.onlyMineSpells = normalizedOnlyMine
+            if onlyMineChanged then
+                local normalizedOnlyMine = {}
+                for spellID, value in pairs(e.onlyMineSpells) do
+                    normalizedOnlyMine[E.ResolveTrackedSpellID(spellID)] = value
+                end
+                e.onlyMineSpells = normalizedOnlyMine
+                mutated = true
+            end
+        end
+        if mutated then
+            E._elementRevisions[e] = (E._elementRevisions[e] or 0) + 1
         end
     end
     if e.dispelBorderMode ~= "stealable" and e.dispelBorderMode ~= "all" then
