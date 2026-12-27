@@ -18,6 +18,7 @@ end
 function GUI:InitializeOptions()
     local frame = self:CreateMainFrame()
 
+    if self.SettingsHistory then self.SettingsHistory.Attach(frame) end
     self:AddSidebarSearchBar(frame)
 
     frame:EnableKeyboard(true)
@@ -37,6 +38,13 @@ function GUI:InitializeOptions()
             return
         end
         local ctrl = IsControlKeyDown and IsControlKeyDown()
+        if ctrl and not focused and GetCurrentKeyBoardFocus and (key == "Z" or key == "Y")
+            and not (IsAltKeyDown and IsAltKeyDown()) and GUI.SettingsHistory and not IsLockedDown()
+            and not (ColorPickerFrame and ColorPickerFrame:IsShown()) then
+            SetKeyboardPropagation(self, false)
+            GUI.SettingsHistory.Replay(key == "Y" or (IsShiftKeyDown and IsShiftKeyDown()))
+            return
+        end
         if ctrl and key == "F" then
             SetKeyboardPropagation(self, false)
             C_Timer.After(0, function()

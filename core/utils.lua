@@ -450,18 +450,27 @@ function Helpers.GetCharConsumableMacrosDB()
     return core and core.db and core.db.char and core.db.char.consumableMacros
 end
 
-function Helpers.CreateConsumableMacrosSettings(profileDB)
-    local charDB = Helpers.GetCharConsumableMacrosDB()
-    local seedKeys = {
+local macroBinding = {
+    scopeKey = "characterSpecific",
+    fields = {
         "enabled", "selectedFlask", "selectedPotion", "selectedHealth",
         "selectedHealthstone", "selectedAugment", "selectedVantus",
         "selectedWeapon", "chatNotifications",
-    }
+    },
+    resolve = function(profileDB, key)
+        local charDB = Helpers.GetCharConsumableMacrosDB()
+        if key == "characterSpecific" or (charDB and charDB.characterSpecific) then return charDB, key end
+        return profileDB, key
+    end,
+}
+
+function Helpers.CreateConsumableMacrosSettings(profileDB)
+    local charDB = Helpers.GetCharConsumableMacrosDB()
     local function ActiveDB()
         if charDB and charDB.characterSpecific then return charDB end
         return profileDB
     end
-    return setmetatable({}, {
+    local proxy = setmetatable({}, {
         __index = function(_, key)
             if key == "characterSpecific" then
                 return charDB and charDB.characterSpecific or false
@@ -475,7 +484,7 @@ function Helpers.CreateConsumableMacrosSettings(profileDB)
                 local was = charDB.characterSpecific and true or false
                 charDB.characterSpecific = value and true or false
                 if charDB.characterSpecific and not was and profileDB then
-                    for _, seedKey in ipairs(seedKeys) do
+                    for _, seedKey in ipairs(macroBinding.fields) do
                         charDB[seedKey] = profileDB[seedKey]
                     end
                 end
@@ -485,6 +494,9 @@ function Helpers.CreateConsumableMacrosSettings(profileDB)
             if active then active[key] = value end
         end,
     })
+    local history = _G.QUI and _G.QUI.GUI and _G.QUI.GUI.SettingsHistory
+    if history then history.RegisterProxy(proxy, profileDB or charDB, macroBinding) end
+    return proxy
 end
 
 function Helpers.DeepCopy(value, seen)
