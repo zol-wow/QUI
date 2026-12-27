@@ -6,6 +6,15 @@ env.SetChunkEnv(1, env)
 
 ---@diagnostic disable: lowercase-global -- SetChunkEnv installs a setfenv
 
+local pairs = pairs
+local ipairs = ipairs
+local next = next
+local type = type
+local tonumber = tonumber
+local pcall = pcall
+local math = math
+local table = table
+
 do
 
 local _abUsabilityStats
@@ -136,32 +145,87 @@ function UpdateAllButtonUsability()
     if not globalSettings.rangeIndicator and not globalSettings.usabilityIndicator then return end
     usabilityState.lastScanTime = GetTime()
 
+    local fadeStates = ActionBarsOwned.fadeState
+    local isVisibleFn = IsButtonInsideVisibleLayout
+    local visibleMap = ActionBarsOwned._visibleInLayout
     local activeStandardButtons = ActionBarsOwned._activeStandardButtons
-    if activeStandardButtons and next(activeStandardButtons) ~= nil then
+    local getActiveStdList = ActionBarsOwned._GetActiveStandardButtonList
+    if getActiveStdList then
+        local list, count = getActiveStdList()
+        if count > 0 then
+            if _abUsabilityStats then _abUsabilityStats.activeScans = _abUsabilityStats.activeScans + 1 end
+            local removeStdAt = ActionBarsOwned._RemoveActiveStandardButtonAt
+            local getStdCount = ActionBarsOwned._GetActiveStandardButtonCount
+            local i = 1
+            while i <= count do
+                local button = list[i]
+                if not button or not activeStandardButtons[button] then
+                    count = removeStdAt(button, i, false)
+                else
+                    local barKey = button._quiBarKey or GetBarKeyFromButton(button)
+                    local visibleInLayout = visibleMap and visibleMap[button]
+                    if visibleInLayout == nil then
+                        visibleInLayout = not isVisibleFn or isVisibleFn(button, barKey)
+                    end
+                    if not visibleInLayout then
+                        count = removeStdAt(button, i, true)
+                    else
+                        local fadeState = fadeStates and fadeStates[barKey]
+                        if (not fadeState or fadeState.currentAlpha > 0)
+                            and (not button.IsVisible or button:IsVisible()) then
+                            if _abUsabilityStats then _abUsabilityStats.buttons = _abUsabilityStats.buttons + 1 end
+                            UpdateButtonUsability(button, globalSettings)
+                        end
+                        if getStdCount then
+                            count = getStdCount()
+                        end
+                        if list[i] == button then
+                            i = i + 1
+                        end
+                    end
+                end
+            end
+            return
+        end
+    elseif activeStandardButtons and next(activeStandardButtons) ~= nil then
         if _abUsabilityStats then _abUsabilityStats.activeScans = _abUsabilityStats.activeScans + 1 end
         for button in pairs(activeStandardButtons) do
             local barKey = button._quiBarKey or GetBarKeyFromButton(button)
-            local fadeState = ActionBarsOwned.fadeState and ActionBarsOwned.fadeState[barKey]
-            if (not fadeState or fadeState.currentAlpha > 0)
-                and (not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(button, barKey))
-                and (not button.IsVisible or button:IsVisible()) then
-                if _abUsabilityStats then _abUsabilityStats.buttons = _abUsabilityStats.buttons + 1 end
-                UpdateButtonUsability(button, globalSettings)
-            elseif IsButtonInsideVisibleLayout and not IsButtonInsideVisibleLayout(button, barKey) then
-                ActionBarsOwned._activeButtons[button] = nil
+            local visibleInLayout = visibleMap and visibleMap[button]
+            if visibleInLayout == nil then
+                visibleInLayout = not isVisibleFn or isVisibleFn(button, barKey)
+            end
+            if not visibleInLayout then
+                if ActionBarsOwned._activeButtons then
+                    ActionBarsOwned._activeButtons[button] = nil
+                end
                 activeStandardButtons[button] = nil
+            else
+                local fadeState = fadeStates and fadeStates[barKey]
+                if (not fadeState or fadeState.currentAlpha > 0)
+                    and (not button.IsVisible or button:IsVisible()) then
+                    if _abUsabilityStats then _abUsabilityStats.buttons = _abUsabilityStats.buttons + 1 end
+                    UpdateButtonUsability(button, globalSettings)
+                end
             end
         end
         return
     end
 
     if _abUsabilityStats then _abUsabilityStats.fallbackScans = _abUsabilityStats.fallbackScans + 1 end
-    for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-        local fadeState = ActionBarsOwned.fadeState and ActionBarsOwned.fadeState[barKey]
+    local barKeys = STANDARD_BAR_KEYS
+    for b = 1, #barKeys do
+        local barKey = barKeys[b]
+        local fadeState = fadeStates and fadeStates[barKey]
         if not fadeState or fadeState.currentAlpha > 0 then
-            for _, button in ipairs(GetBarButtons(barKey)) do
-                if (not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(button, barKey))
-                    and (not button.IsVisible or button:IsVisible()) then
+            local barButtons = GetBarButtons(barKey)
+            for j = 1, #barButtons do
+                local button = barButtons[j]
+                local visibleInLayout = visibleMap and visibleMap[button]
+                if visibleInLayout == nil then
+                    visibleInLayout = not isVisibleFn or isVisibleFn(button, barKey)
+                end
+                if visibleInLayout and (not button.IsVisible or button:IsVisible()) then
                     if _abUsabilityStats then _abUsabilityStats.buttons = _abUsabilityStats.buttons + 1 end
                     UpdateButtonUsability(button, globalSettings)
                 end
@@ -171,6 +235,8 @@ function UpdateAllButtonUsability()
 end
 
 ActionBarsOwned.UpdateAllButtonUsability = UpdateAllButtonUsability
+
+local slotByButton = setmetatable({}, { __mode = "k" })
 
 function RefreshUsabilityButtons()
     local settings = GetGlobalSettings()
@@ -182,14 +248,25 @@ function RefreshUsabilityButtons()
         buttonsBySlotPool[#buttonsBySlotPool + 1] = buttons
     end
     wipe(buttonsBySlot)
+    wipe(slotByButton)
 
     if enabled then
-        for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-            local barButtons = ActionBarsOwned.nativeButtons[barKey]
+        local isVisibleFn = IsButtonInsideVisibleLayout
+        local visibleMap = ActionBarsOwned._visibleInLayout
+        local barKeys = STANDARD_BAR_KEYS
+        local nativeButtons = ActionBarsOwned.nativeButtons
+        for b = 1, #barKeys do
+            local barKey = barKeys[b]
+            local barButtons = nativeButtons[barKey]
             if barButtons then
-                for _, button in ipairs(barButtons) do
+                for j = 1, #barButtons do
+                    local button = barButtons[j]
                     UpdateButtonUsability(button, settings)
-                    if not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(button, barKey) then
+                    local visibleInLayout = visibleMap and visibleMap[button]
+                    if visibleInLayout == nil then
+                        visibleInLayout = not isVisibleFn or isVisibleFn(button, barKey)
+                    end
+                    if visibleInLayout then
                         local action = GetSafeActionSlot(button)
                         if action and SafeHasAction(action) then
                             local buttons = buttonsBySlot[action]
@@ -200,6 +277,7 @@ function RefreshUsabilityButtons()
                                 buttonsBySlot[action] = buttons
                             end
                             buttons[button] = true
+                            slotByButton[button] = action
                         end
                     end
                 end
@@ -228,7 +306,80 @@ function RefreshUsabilityButtons()
     end
 end
 
+local function RefreshUsabilityForButtons(dirtyButtons, dirtyCount)
+    if not dirtyButtons or not dirtyCount or dirtyCount <= 0 then return end
+    local settings = GetGlobalSettings()
+    local enabled = settings and (settings.rangeIndicator or settings.usabilityIndicator)
+    local buttonsBySlot = usabilityState.buttonsBySlot
+    local buttonsBySlotPool = usabilityState.buttonsBySlotPool
+    local rangeSlots = usabilityState.rangeSlots
+    if not enabled then
+        if next(buttonsBySlot) ~= nil or next(rangeSlots) ~= nil then
+            RefreshUsabilityButtons()
+        end
+        return
+    end
+
+    local isVisibleFn = IsButtonInsideVisibleLayout
+    local visibleMap = ActionBarsOwned._visibleInLayout
+    local enableRangeCheck = C_ActionBar and C_ActionBar.EnableActionRangeCheck
+    local canRangeCheck = type(enableRangeCheck) == "function"
+
+    for i = 1, dirtyCount do
+        local button = dirtyButtons[i]
+        if button then
+            UpdateButtonUsability(button, settings)
+            local prevSlot = slotByButton[button]
+            local barKey = button._quiBarKey or GetBarKeyFromButton(button)
+            local visibleInLayout = visibleMap and visibleMap[button]
+            if visibleInLayout == nil then
+                visibleInLayout = not isVisibleFn or isVisibleFn(button, barKey)
+            end
+            local newSlot = nil
+            if visibleInLayout then
+                local action = GetSafeActionSlot(button)
+                if action and SafeHasAction(action) then
+                    newSlot = action
+                end
+            end
+
+            if prevSlot and prevSlot ~= newSlot then
+                local prevBucket = buttonsBySlot[prevSlot]
+                if prevBucket then
+                    prevBucket[button] = nil
+                    if next(prevBucket) == nil then
+                        buttonsBySlot[prevSlot] = nil
+                        buttonsBySlotPool[#buttonsBySlotPool + 1] = prevBucket
+                        if canRangeCheck and rangeSlots[prevSlot] then
+                            local ok = ns.SafeCall("best-effort-style", enableRangeCheck, prevSlot, false)
+                            if ok then rangeSlots[prevSlot] = nil end
+                        end
+                    end
+                end
+                slotByButton[button] = nil
+            end
+
+            if newSlot then
+                local bucket = buttonsBySlot[newSlot]
+                if not bucket then
+                    local poolIndex = #buttonsBySlotPool
+                    bucket = buttonsBySlotPool[poolIndex] or {}
+                    buttonsBySlotPool[poolIndex] = nil
+                    buttonsBySlot[newSlot] = bucket
+                end
+                bucket[button] = true
+                slotByButton[button] = newSlot
+                if canRangeCheck and settings.rangeIndicator and not rangeSlots[newSlot] then
+                    local ok = ns.SafeCall("best-effort-style", enableRangeCheck, newSlot, true)
+                    if ok then rangeSlots[newSlot] = true end
+                end
+            end
+        end
+    end
+end
+
 ActionBarsOwned.RefreshUsabilityButtons = RefreshUsabilityButtons
+ActionBarsOwned.RefreshUsabilityForButtons = RefreshUsabilityForButtons
 
 env.__declared.usabilityUpdateFrame = true
 function GetUsabilityScheduleDelay()
@@ -290,12 +441,15 @@ function UsabilityCheckFrameOnEvent(self, event, ...)
         local changes = ...
         local settings = GetGlobalSettings()
         if settings and settings.usabilityIndicator and type(changes) == "table" then
-            for _, change in ipairs(changes) do
-                local buttons = change.slot and usabilityState.buttonsBySlot
-                    and usabilityState.buttonsBySlot[change.slot]
-                if buttons then
-                    for button in pairs(buttons) do
-                        UpdateButtonUsability(button, settings)
+            local bySlot = usabilityState.buttonsBySlot
+            if bySlot then
+                for i = 1, #changes do
+                    local change = changes[i]
+                    local buttons = change and change.slot and bySlot[change.slot]
+                    if buttons then
+                        for button in pairs(buttons) do
+                            UpdateButtonUsability(button, settings)
+                        end
                     end
                 end
             end

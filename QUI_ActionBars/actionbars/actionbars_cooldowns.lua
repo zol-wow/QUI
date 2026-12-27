@@ -6,6 +6,13 @@ env.SetChunkEnv(1, env)
 
 ---@diagnostic disable: lowercase-global -- SetChunkEnv installs a setfenv
 
+local pairs = pairs
+local ipairs = ipairs
+local next = next
+local type = type
+local tonumber = tonumber
+local setmetatable = setmetatable
+
 -- cooldown display via SetCooldownFromDurationObject — the only remaining
 
 local _abCooldownStats
@@ -58,8 +65,21 @@ else
 end
 
 do
-    local USE_DURATION_OBJECTS = C_ActionBar ~= nil
-        and type(C_ActionBar.GetActionCooldownDuration) == "function"
+    local ActionBarsOwned = ActionBarsOwned
+    local Helpers = Helpers
+
+    local _batchActionBar = nil
+
+    local function GetActionBarAPI()
+        if _batchActionBar ~= nil then
+            return _batchActionBar or nil
+        end
+        return _G.C_ActionBar
+    end
+
+    local function UseDurationObjects(ab)
+        return ab ~= nil and type(ab.GetActionCooldownDuration) == "function"
+    end
 
     local DEFAULT_CD_INFO  = { startTime = 0, duration = 0, isEnabled = false, isActive = false, modRate = 0 }
     local DEFAULT_LOC_INFO = { startTime = 0, duration = 0, modRate = 0, isActive = false, shouldReplaceNormalCooldown = false }
@@ -94,31 +114,51 @@ do
         return cd
     end
 
+    local _cooldownBatchToken = 0
+    local _cooldownBatchActive = false
     local _locGateAt, _locGateResult
-    local function PlayerMayHaveLossOfControl()
-        if not (C_LossOfControl and C_LossOfControl.GetActiveLossOfControlDataCount) then
+    local _batchLoCGateToken = 0
+    local _batchLoCGateResult = false
+    local function PlayerMayHaveLossOfControl(nowOverride)
+        if _cooldownBatchActive and _batchLoCGateToken == _cooldownBatchToken then
+            return _batchLoCGateResult
+        end
+        local loc = _G.C_LossOfControl
+        local getCount = loc and loc.GetActiveLossOfControlDataCount
+        if not getCount then
+            if _cooldownBatchActive then
+                _batchLoCGateToken = _cooldownBatchToken
+                _batchLoCGateResult = false
+            end
             return false
         end
-        local now = GetTime()
-        if _locGateAt == now then return _locGateResult end
-        _locGateAt = now
-        local count = C_LossOfControl.GetActiveLossOfControlDataCount()
-        _locGateResult = (tonumber(count) or 0) > 0
-        return _locGateResult
-    end
-
-    local function CanMutateCooldown(cooldown)
-        return not Helpers.CanMutateCooldown or Helpers.CanMutateCooldown(cooldown)
+        local now = nowOverride or GetTime()
+        local result
+        if _locGateAt == now then
+            result = _locGateResult
+        else
+            local count = getCount()
+            result = (tonumber(count) or 0) > 0
+            _locGateAt = now
+            _locGateResult = result
+        end
+        if _cooldownBatchActive then
+            _batchLoCGateToken = _cooldownBatchToken
+            _batchLoCGateResult = result
+        end
+        return result
     end
 
     local function ClearCooldown(cooldown)
         if not cooldown then return end
-        if not CanMutateCooldown(cooldown) then
+        local canMutate = Helpers.CanMutateCooldown
+        if canMutate and not canMutate(cooldown) then
             ActionBarsOwned.pendingCooldownRefresh = true
             return
         end
-        if Helpers.ClearCooldown then
-            Helpers.ClearCooldown(cooldown)
+        local clearFn = Helpers.ClearCooldown
+        if clearFn then
+            clearFn(cooldown)
         else
             cooldown:Clear()
         end
@@ -126,12 +166,18 @@ do
 
     local function SetOrClearCooldown(cooldown, shouldShow, durationObject)
         if not cooldown then return end
-        if not CanMutateCooldown(cooldown) then
+        local canMutate = Helpers.CanMutateCooldown
+        if canMutate and not canMutate(cooldown) then
             ActionBarsOwned.pendingCooldownRefresh = true
             return
         end
         if not shouldShow or not durationObject then
-            ClearCooldown(cooldown)
+            local clearFn = Helpers.ClearCooldown
+            if clearFn then
+                clearFn(cooldown)
+            else
+                cooldown:Clear()
+            end
             return
         end
         cooldown:SetCooldownFromDurationObject(durationObject)
@@ -140,8 +186,6 @@ do
     local _buttonWasActive = setmetatable({}, { __mode = "k" })
     local _buttonChargeAction = setmetatable({}, { __mode = "k" })
     local _buttonMayHaveCharges = setmetatable({}, { __mode = "k" })
-    local _cooldownBatchToken = 0
-    local _cooldownBatchActive = false
     local _batchCooldownInfoSeen = {}
     local _batchCooldownInfo = {}
     local _batchCooldownDurationSeen = {}
@@ -180,6 +224,7 @@ do
     end
 
     ResetAllChargeCapabilityCaches = function()
+        _batchLoCGateToken = 0
         wipe(_buttonChargeAction)
         wipe(_buttonMayHaveCharges)
         wipe(_batchCooldownInfoSeen)
@@ -195,10 +240,12 @@ do
         wipe(_batchLoCInfo)
     end
 
-    local function BeginCooldownBatch()
+    local _batchNow = nil
+    local function BeginCooldownBatch(now)
         _cooldownBatchToken = _cooldownBatchToken + 1
         if _cooldownBatchToken > 1000000000 then
             _cooldownBatchToken = 1
+            _batchLoCGateToken = 0
             wipe(_batchCooldownInfoSeen)
             wipe(_batchCooldownInfo)
             wipe(_batchCooldownDurationSeen)
@@ -211,23 +258,28 @@ do
             wipe(_batchLoCInfoSeen)
             wipe(_batchLoCInfo)
         end
+        _batchNow = now
+        _batchActionBar = _G.C_ActionBar or false
         _cooldownBatchActive = true
     end
 
     local function EndCooldownBatch()
         _cooldownBatchActive = false
+        _batchNow = nil
+        _batchActionBar = nil
     end
 
-    local function GetActionCooldownInfo(action)
-        if not C_ActionBar.GetActionCooldown then return DEFAULT_CD_INFO end
+    local function GetActionCooldownInfo(ab, action)
         if _cooldownBatchActive
             and _batchCooldownInfoSeen[action] == _cooldownBatchToken then
             if _abCooldownStats then _abCooldownStats.actionCooldownHits = _abCooldownStats.actionCooldownHits + 1 end
             return _batchCooldownInfo[action]
         end
 
+        local getCooldown = ab.GetActionCooldown
+        if not getCooldown then return DEFAULT_CD_INFO end
         if _abCooldownStats then _abCooldownStats.actionCooldownQueries = _abCooldownStats.actionCooldownQueries + 1 end
-        local cdInfo = C_ActionBar.GetActionCooldown(action)
+        local cdInfo = getCooldown(action)
         if type(cdInfo) ~= "table" then cdInfo = DEFAULT_CD_INFO end
         if _cooldownBatchActive then
             _batchCooldownInfoSeen[action] = _cooldownBatchToken
@@ -236,16 +288,17 @@ do
         return cdInfo
     end
 
-    local function GetActionCooldownDurationObject(action)
-        if not C_ActionBar.GetActionCooldownDuration then return nil end
+    local function GetActionCooldownDurationObject(ab, action)
         if _cooldownBatchActive
             and _batchCooldownDurationSeen[action] == _cooldownBatchToken then
             if _abCooldownStats then _abCooldownStats.actionDurationHits = _abCooldownStats.actionDurationHits + 1 end
             return _batchCooldownDurationObject[action]
         end
 
+        local getDuration = ab.GetActionCooldownDuration
+        if not getDuration then return nil end
         if _abCooldownStats then _abCooldownStats.actionDurationQueries = _abCooldownStats.actionDurationQueries + 1 end
-        local durationObject = C_ActionBar.GetActionCooldownDuration(action)
+        local durationObject = getDuration(action)
         if _cooldownBatchActive then
             _batchCooldownDurationSeen[action] = _cooldownBatchToken
             _batchCooldownDurationObject[action] = durationObject
@@ -253,15 +306,7 @@ do
         return durationObject
     end
 
-    local function GetActionCooldownState(button, action)
-        local cdInfo = GetActionCooldownInfo(action)
-        local cdActive = cdInfo.isActive
-        local durationObject = cdActive ~= false and GetActionCooldownDurationObject(action) or nil
-        return cdInfo, durationObject, cdActive
-    end
-
-    local function GetActionChargeActive(button, action)
-        if not C_ActionBar.GetActionCharges then return nil end
+    local function GetActionChargeActive(ab, button, action)
         if _cooldownBatchActive
             and _batchChargeInfoSeen[action] == _cooldownBatchToken then
             if _batchChargeMayHaveCharges[action] == false then
@@ -276,8 +321,10 @@ do
             return nil
         end
 
+        local getCharges = ab.GetActionCharges
+        if not getCharges then return nil end
         if _abCooldownStats then _abCooldownStats.chargeInfoQueries = _abCooldownStats.chargeInfoQueries + 1 end
-        local chargeInfo = C_ActionBar.GetActionCharges(action)
+        local chargeInfo = getCharges(action)
         if type(chargeInfo) ~= "table" then chargeInfo = DEFAULT_CHARGE_INFO end
         local mayHaveCharges = chargeInfo.maxCharges > 1
         _buttonChargeAction[button] = action
@@ -300,15 +347,16 @@ do
         return nil
     end
 
-    local function GetActionChargeDurationObject(action)
-        if not C_ActionBar.GetActionChargeDuration then return nil end
+    local function GetActionChargeDurationObject(ab, action)
         if _cooldownBatchActive
             and _batchChargeDurationSeen[action] == _cooldownBatchToken then
             return _batchChargeDurationObject[action]
         end
 
+        local getChargeDuration = ab.GetActionChargeDuration
+        if not getChargeDuration then return nil end
         if _abCooldownStats then _abCooldownStats.chargeDurationQueries = _abCooldownStats.chargeDurationQueries + 1 end
-        local durationObject = C_ActionBar.GetActionChargeDuration(action)
+        local durationObject = getChargeDuration(action)
         if _cooldownBatchActive then
             _batchChargeDurationSeen[action] = _cooldownBatchToken
             _batchChargeDurationObject[action] = durationObject
@@ -319,16 +367,17 @@ do
         return durationObject
     end
 
-    local function GetActionLoCInfo(action)
-        if not C_ActionBar.GetActionLossOfControlCooldownInfo then return DEFAULT_LOC_INFO end
+    local function GetActionLoCInfo(ab, action)
         if _cooldownBatchActive
             and _batchLoCInfoSeen[action] == _cooldownBatchToken then
             if _abCooldownStats then _abCooldownStats.lossOfControlInfoHits = _abCooldownStats.lossOfControlInfoHits + 1 end
             return _batchLoCInfo[action]
         end
 
+        local getLoCInfo = ab.GetActionLossOfControlCooldownInfo
+        if not getLoCInfo then return DEFAULT_LOC_INFO end
         if _abCooldownStats then _abCooldownStats.lossOfControlInfoQueries = _abCooldownStats.lossOfControlInfoQueries + 1 end
-        local locInfo = C_ActionBar.GetActionLossOfControlCooldownInfo(action)
+        local locInfo = getLoCInfo(action)
         if type(locInfo) ~= "table" then locInfo = DEFAULT_LOC_INFO end
         if _cooldownBatchActive then
             _batchLoCInfoSeen[action] = _cooldownBatchToken
@@ -345,23 +394,34 @@ do
         local cooldown = button.cooldown or button.Cooldown
         if not cooldown then return end
 
-        if USE_DURATION_OBJECTS then
-            local _, cdDurationObject, cdActive = GetActionCooldownState(button, action)
-            local chActive = GetActionChargeActive(button, action)
-            local chargeDurObj = chActive == true and GetActionChargeDurationObject(action) or nil
-            if cdActive == false and chActive ~= true and not PlayerMayHaveLossOfControl() then
-                if _buttonWasActive[button] then
-                    _buttonWasActive[button] = nil
-                    ClearCooldown(cooldown)
-                    ClearCooldown(button.chargeCooldown)
-                    local loc = GetLoCCooldown(button)
-                    ClearCooldown(loc)
+        local ab = GetActionBarAPI()
+        if UseDurationObjects(ab) then
+            local cdInfo = GetActionCooldownInfo(ab, action)
+            local cdActive = cdInfo.isActive
+            local cdDurationObject = cdActive ~= false and GetActionCooldownDurationObject(ab, action) or nil
+            local chActive = GetActionChargeActive(ab, button, action)
+            local chargeDurObj = chActive == true and GetActionChargeDurationObject(ab, action) or nil
+            if cdActive == false and chActive ~= true then
+                local mayHaveLoC
+                if _cooldownBatchActive and _batchLoCGateToken == _cooldownBatchToken then
+                    mayHaveLoC = _batchLoCGateResult
+                else
+                    mayHaveLoC = PlayerMayHaveLossOfControl(_batchNow)
                 end
-                return
+                if not mayHaveLoC then
+                    if _buttonWasActive[button] then
+                        _buttonWasActive[button] = nil
+                        ClearCooldown(cooldown)
+                        ClearCooldown(button.chargeCooldown)
+                        local loc = GetLoCCooldown(button)
+                        ClearCooldown(loc)
+                    end
+                    return
+                end
             end
             _buttonWasActive[button] = true
 
-            local locInfo = GetActionLoCInfo(action)
+            local locInfo = GetActionLoCInfo(ab, action)
 
             local locActive = locInfo.isActive
             local locReplacesNormal = locInfo.shouldReplaceNormalCooldown
@@ -383,7 +443,7 @@ do
 
             if showLoC then
                 if _abCooldownStats then _abCooldownStats.lossOfControlDurationQueries = _abCooldownStats.lossOfControlDurationQueries + 1 end
-                SetOrClearCooldown(GetOrCreateLoCCooldown(button), true, C_ActionBar.GetActionLossOfControlCooldownDuration(action))
+                SetOrClearCooldown(GetOrCreateLoCCooldown(button), true, ab.GetActionLossOfControlCooldownDuration(action))
             else
                 local loc = GetLoCCooldown(button)
                 ClearCooldown(loc)
@@ -395,6 +455,142 @@ do
         end
     end
 
+    local _cdBatch = {
+        list = nil,
+        barKeyList = nil,
+        activeSet = nil,
+        updateFn = nil,
+        visibleFn = nil,
+        visibleMap = nil,
+        removeFn = nil,
+        getCountFn = nil,
+        mode = 0, -- 1 = active dense list, 2 = active scratch, 3 = fallback standard bars
+    }
+    local _cdBatchIndex = 1
+    local _cdBatchCount = 0
+    local _cdBatchCurIdx = 0
+    local _cdBatchCurBtn = nil
+    local _cdFallbackScratch = {}
+    local _cdFallbackBarKeys = {}
+
+    local function RunCooldownBatchFromCursor()
+        local list = _cdBatch.list
+        local barKeyList = _cdBatch.barKeyList
+        local activeSet = _cdBatch.activeSet
+        local updateFn = _cdBatch.updateFn
+        local visibleFn = _cdBatch.visibleFn
+        local visibleMap = _cdBatch.visibleMap
+        local removeFn = _cdBatch.removeFn
+        local getCountFn = _cdBatch.getCountFn
+        local mode = _cdBatch.mode
+        local i = _cdBatchIndex
+        local count = _cdBatchCount
+        while i <= count do
+            local btn = list[i]
+            _cdBatchCurIdx = i
+            _cdBatchCurBtn = btn
+            if mode == 1 then
+                if not btn or not activeSet[btn] then
+                    if removeFn then
+                        count = removeFn(btn, i)
+                        _cdBatchCount = count
+                    else
+                        i = i + 1
+                        _cdBatchIndex = i
+                    end
+                else
+                    local visible = visibleMap and visibleMap[btn]
+                    if visible == nil then
+                        visible = not visibleFn or visibleFn(btn, btn._quiBarKey)
+                    end
+                    if visible then
+                        updateFn(btn)
+                        if getCountFn then
+                            count = getCountFn()
+                            _cdBatchCount = count
+                        end
+                        if list[i] == btn then
+                            i = i + 1
+                        end
+                        _cdBatchIndex = i
+                    else
+                        if removeFn then
+                            count = removeFn(btn, i)
+                            _cdBatchCount = count
+                            _cdBatchIndex = i
+                        else
+                            activeSet[btn] = nil
+                            ActionBarsOwned._activeStandardButtons[btn] = nil
+                            i = i + 1
+                            _cdBatchIndex = i
+                        end
+                    end
+                end
+            elseif mode == 2 then
+                _cdBatchIndex = i + 1
+                local visible = visibleMap and visibleMap[btn]
+                if visible == nil then
+                    visible = not visibleFn or visibleFn(btn, btn._quiBarKey)
+                end
+                if visible then
+                    updateFn(btn)
+                else
+                    activeSet[btn] = nil
+                    ActionBarsOwned._activeStandardButtons[btn] = nil
+                end
+                i = i + 1
+            else
+                _cdBatchIndex = i + 1
+                local action = GetSafeActionSlot(btn)
+                if action then
+                    local visible = visibleMap and visibleMap[btn]
+                    if visible == nil then
+                        visible = not visibleFn or visibleFn(btn, barKeyList and barKeyList[i] or btn._quiBarKey)
+                    end
+                    if visible and HasAction(action) then
+                        updateFn(btn)
+                    end
+                end
+                i = i + 1
+            end
+        end
+        _cdBatchIndex = count + 1
+    end
+
+    local function ExecuteCooldownBatch(safeCall)
+        local mode = _cdBatch.mode
+        local list = _cdBatch.list
+        local getCountFn = _cdBatch.getCountFn
+        while _cdBatchIndex <= _cdBatchCount do
+            local ok = safeCall("best-effort-style", RunCooldownBatchFromCursor)
+            if not ok then
+                if mode == 1 then
+                    if getCountFn then
+                        _cdBatchCount = getCountFn()
+                    end
+                    if list[_cdBatchCurIdx] == _cdBatchCurBtn then
+                        _cdBatchIndex = _cdBatchCurIdx + 1
+                    else
+                        _cdBatchIndex = _cdBatchCurIdx
+                    end
+                elseif _cdBatchIndex <= _cdBatchCurIdx then
+                    _cdBatchIndex = _cdBatchCurIdx + 1
+                end
+            end
+        end
+        _cdBatchCurBtn = nil
+        _cdBatchCurIdx = 0
+        _cdBatch.list = nil
+        _cdBatch.barKeyList = nil
+        _cdBatch.activeSet = nil
+        _cdBatch.updateFn = nil
+        _cdBatch.visibleFn = nil
+        _cdBatch.visibleMap = nil
+        _cdBatch.removeFn = nil
+        _cdBatch.getCountFn = nil
+        _cdBatch.mode = 0
+    end
+
     local _lastCdUpdateTime = 0
     function ActionBarsOwned.UpdateAllCooldowns()
         local now = GetTime()
@@ -403,32 +599,84 @@ do
         if _abCooldownStats then _abCooldownStats.batches = _abCooldownStats.batches + 1 end
 
         local activeButtons = ActionBarsOwned._activeButtons
-        BeginCooldownBatch()
-        if next(activeButtons) ~= nil then
+        local safeCall = ns.SafeCall
+        local visibleFn = IsButtonInsideVisibleLayout
+        local visibleMap = ActionBarsOwned._visibleInLayout
+        local updateFn = ActionBarsOwned.UpdateCooldown
+        BeginCooldownBatch(now)
+
+        local getActiveList = ActionBarsOwned._GetActiveButtonList
+        if getActiveList then
+            local list, count = getActiveList()
+            if count > 0 then
+                _cdBatch.list = list
+                _cdBatch.activeSet = activeButtons
+                _cdBatch.updateFn = updateFn
+                _cdBatch.visibleFn = visibleFn
+                _cdBatch.visibleMap = visibleMap
+                _cdBatch.removeFn = ActionBarsOwned._RemoveActiveButtonAt
+                _cdBatch.getCountFn = ActionBarsOwned._GetActiveButtonCount
+                _cdBatch.mode = 1
+                _cdBatchCount = count
+                _cdBatchIndex = 1
+                ExecuteCooldownBatch(safeCall)
+                EndCooldownBatch()
+                return
+            end
+        elseif activeButtons and next(activeButtons) ~= nil then
+            local scratch = _cdFallbackScratch
+            local scratchCount = 0
             for btn in pairs(activeButtons) do
-                local barKey = btn._quiBarKey
-                if not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(btn, barKey) then
-                    ns.SafeCall("best-effort-style", ActionBarsOwned.UpdateCooldown, btn)
-                else
-                    activeButtons[btn] = nil
-                    ActionBarsOwned._activeStandardButtons[btn] = nil
+                scratchCount = scratchCount + 1
+                scratch[scratchCount] = btn
+            end
+            if scratchCount > 0 then
+                _cdBatch.list = scratch
+                _cdBatch.activeSet = activeButtons
+                _cdBatch.updateFn = updateFn
+                _cdBatch.visibleFn = visibleFn
+                _cdBatch.visibleMap = visibleMap
+                _cdBatch.mode = 2
+                _cdBatchCount = scratchCount
+                _cdBatchIndex = 1
+                ExecuteCooldownBatch(safeCall)
+                for k = 1, scratchCount do
+                    scratch[k] = nil
                 end
             end
             EndCooldownBatch()
             return
         end
 
-        for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-            local buttons = ActionBarsOwned.nativeButtons[barKey]
+        local scratch = _cdFallbackScratch
+        local barKeyScratch = _cdFallbackBarKeys
+        local scratchCount = 0
+        local barKeys = STANDARD_BAR_KEYS
+        local nativeButtons = ActionBarsOwned.nativeButtons
+        for b = 1, #barKeys do
+            local barKey = barKeys[b]
+            local buttons = nativeButtons[barKey]
             if buttons then
-                for _, btn in ipairs(buttons) do
-                    local action = GetSafeActionSlot(btn)
-                    if action
-                        and (not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(btn, barKey))
-                        and HasAction(action) then
-                        ns.SafeCall("best-effort-style", ActionBarsOwned.UpdateCooldown, btn)
-                    end
+                for j = 1, #buttons do
+                    scratchCount = scratchCount + 1
+                    scratch[scratchCount] = buttons[j]
+                    barKeyScratch[scratchCount] = barKey
                 end
+            end
+        end
+        if scratchCount > 0 then
+            _cdBatch.list = scratch
+            _cdBatch.barKeyList = barKeyScratch
+            _cdBatch.updateFn = updateFn
+            _cdBatch.visibleFn = visibleFn
+            _cdBatch.visibleMap = visibleMap
+            _cdBatch.mode = 3
+            _cdBatchCount = scratchCount
+            _cdBatchIndex = 1
+            ExecuteCooldownBatch(safeCall)
+            for k = 1, scratchCount do
+                scratch[k] = nil
+                barKeyScratch[k] = nil
             end
         end
         EndCooldownBatch()

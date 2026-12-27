@@ -6,26 +6,34 @@ env.SetChunkEnv(1, env)
 
 ---@diagnostic disable: lowercase-global -- SetChunkEnv installs a setfenv
 
+local ipairs = ipairs
+local type = type
+
 local _abCooldownStats
 
 local function RefreshAllEmptySlotVisibility()
-    for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-        local buttons = ActionBarsOwned.nativeButtons[barKey]
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    for b = 1, #barKeys do
+        local barKey = barKeys[b]
+        local buttons = nativeButtons[barKey]
         local settings = GetEffectiveSettings(barKey)
         if buttons and settings then
-            for _, btn in ipairs(buttons) do
-                UpdateEmptySlotVisibility(btn, settings)
+            for j = 1, #buttons do
+                UpdateEmptySlotVisibility(buttons[j], settings)
             end
         end
     end
 end
 
 local function RefreshAllFlyouts()
-    for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-        local btns = ActionBarsOwned.nativeButtons[barKey]
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    for b = 1, #barKeys do
+        local btns = nativeButtons[barKeys[b]]
         if btns then
-            for _, btn in ipairs(btns) do
-                ns.SafeCallMethodIfPresent("best-effort-style", btn, "UpdateFlyout")
+            for j = 1, #btns do
+                ns.SafeCallMethodIfPresent("best-effort-style", btns[j], "UpdateFlyout")
             end
         end
     end
@@ -177,38 +185,75 @@ abSlotFrame = CreateFrame("Frame")
 abSlotFrame:Hide()
 _lastPagingTime = 0
 
+local dirtySlotButtonsScratch = {}
+local dirtySlotButtonsSeen = {}
+
 abSlotFrame:SetScript("OnUpdate", function(self)
     self:Hide()
+    if next(dirtySlotButtonsSeen) ~= nil then
+        wipe(dirtySlotButtonsSeen)
+    end
     local inCombat = InCombatLockdown()
     local refreshAll = abDirtySlots[0]
-    for _, barKey in ipairs(STANDARD_BAR_KEYS) do
-        local buttons = ActionBarsOwned.nativeButtons[barKey]
+    local barKeys = STANDARD_BAR_KEYS
+    local nativeButtons = ActionBarsOwned.nativeButtons
+    local containers = ActionBarsOwned.containers
+    local dirtyBtnCount = 0
+    for b = 1, #barKeys do
+        local barKey = barKeys[b]
+        local buttons = nativeButtons[barKey]
         if buttons then
-            for _, btn in ipairs(buttons) do
+            local cont = (not inCombat and containers) and containers[barKey] or nil
+            local barSettings
+            local barSettingsLoaded = false
+            for j = 1, #buttons do
+                local btn = buttons[j]
                 local slot = GetSafeActionSlot(btn)
                 if refreshAll or (slot and abDirtySlots[slot]) then
                     if ResetButtonChargeCapabilityCache then
                         ResetButtonChargeCapabilityCache(btn)
                     end
-                    ns.SafeCall("best-effort-style", ActionBarsOwned.SafeUpdate, btn)
-                    ActionBarsOwned.UpdateCooldown(btn)
-                    ActionBarsOwned.UpdateOverlayGlow(btn)
+                    ns.SafeCall("best-effort-style", ActionBarsOwned.SafeUpdate, btn, true)
+                    ns.SafeCall("best-effort-style", ActionBarsOwned.UpdateCooldown, btn)
+                    ns.SafeCall("best-effort-style", ActionBarsOwned.UpdateOverlayGlow, btn)
+                    if not refreshAll and not dirtySlotButtonsSeen[btn] then
+                        dirtySlotButtonsSeen[btn] = true
+                        dirtyBtnCount = dirtyBtnCount + 1
+                        dirtySlotButtonsScratch[dirtyBtnCount] = btn
+                    end
                     if not inCombat then
-                        local cont = ActionBarsOwned.containers and ActionBarsOwned.containers[barKey]
                         local refreshRef = btn.GetAttribute and btn:GetAttribute("qui-refresh-ref")
                         if cont and refreshRef then
                             cont:SetAttribute("qui-refresh-target", refreshRef)
                             cont:SetAttribute("qui-refresh-target", nil)
                         end
-                    end
-                    if not inCombat then
-                        local settings = GetEffectiveSettings(barKey)
-                        if settings then
+                        if not barSettingsLoaded then
+                            barSettings = GetEffectiveSettings(barKey)
+                            barSettingsLoaded = true
+                        end
+                        if barSettings then
                             local st = GetFrameState(btn)
                             st.sk_sz = nil
-                            SkinButton(btn, settings)
-                            UpdateButtonText(btn, settings)
-                            UpdateEmptySlotVisibility(btn, settings)
+                            SkinButton(btn, barSettings)
+                            UpdateButtonText(btn, barSettings)
+                            UpdateEmptySlotVisibility(btn, barSettings)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not refreshAll then
+        local bySlot = usabilityState and usabilityState.buttonsBySlot
+        if bySlot then
+            for dirtySlot in pairs(abDirtySlots) do
+                local prevBucket = bySlot[dirtySlot]
+                if prevBucket then
+                    for prevBtn in pairs(prevBucket) do
+                        if not dirtySlotButtonsSeen[prevBtn] then
+                            dirtySlotButtonsSeen[prevBtn] = true
+                            dirtyBtnCount = dirtyBtnCount + 1
+                            dirtySlotButtonsScratch[dirtyBtnCount] = prevBtn
                         end
                     end
                 end
@@ -216,8 +261,17 @@ abSlotFrame:SetScript("OnUpdate", function(self)
         end
     end
     wipe(abDirtySlots)
-    if ActionBarsOwned.RefreshUsabilityButtons then
-        ActionBarsOwned.RefreshUsabilityButtons()
+    if refreshAll or not ActionBarsOwned.RefreshUsabilityForButtons then
+        if ActionBarsOwned.RefreshUsabilityButtons then
+            ActionBarsOwned.RefreshUsabilityButtons()
+        end
+    elseif dirtyBtnCount > 0 then
+        ActionBarsOwned.RefreshUsabilityForButtons(dirtySlotButtonsScratch, dirtyBtnCount)
+        for k = 1, dirtyBtnCount do
+            local b = dirtySlotButtonsScratch[k]
+            dirtySlotButtonsScratch[k] = nil
+            dirtySlotButtonsSeen[b] = nil
+        end
     end
     if SyncOwnedFlyoutInfoToHandler then
         SyncOwnedFlyoutInfoToHandler()
