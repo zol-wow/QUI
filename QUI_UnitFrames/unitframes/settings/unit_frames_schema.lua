@@ -958,6 +958,9 @@ local function RenderFrameEnableSection(sectionHost, ctx)
             "enabled",
             unit.unitDB,
             function()
+                if unitKey == "targettarget" and ns.QUI_UnitFrames and ns.QUI_UnitFrames.SyncToTTicker then
+                    ns.QUI_UnitFrames:SyncToTTicker(true)
+                end
                 ShowReloadConfirmation()
             end,
             {

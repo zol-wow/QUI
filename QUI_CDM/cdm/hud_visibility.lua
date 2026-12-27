@@ -749,6 +749,9 @@ local function ApplyUnitframeVisibilityAlpha(frame, alpha)
     end
 
     frame:SetAlpha(alpha)
+    if frame.unitKey == "targettarget" and ns.QUI_UnitFrames and ns.QUI_UnitFrames.SyncToTTicker then
+        ns.QUI_UnitFrames:SyncToTTicker(true)
+    end
 end
 
 local function ApplyUnitframeListAlpha(frames, alpha)
