@@ -1701,7 +1701,9 @@ local function PositionConsumablesFrame()
     end
     ConsumablesFrame:ClearAllPoints()
     ConsumablesFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
-    if _G.QUI_ApplyAllFrameAnchors then
+    if anchoring and anchoring.ApplyFrameAnchorSubtree then
+        anchoring:ApplyFrameAnchorSubtree("consumables")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 end

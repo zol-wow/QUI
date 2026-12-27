@@ -128,7 +128,9 @@ local function CreateBar()
         anchoring:RegisterAnchorTarget("infoBar", bar, {
             displayName = ns.L["Info Bar"], category = "Display", order = 11,
         })
-        if anchoring.ApplyAllFrameAnchors then
+        if anchoring.ApplyFrameAnchorSubtree then
+            anchoring:ApplyFrameAnchorSubtree("infoBar")
+        elseif anchoring.ApplyAllFrameAnchors then
             anchoring:ApplyAllFrameAnchors()
         end
     end

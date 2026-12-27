@@ -390,7 +390,7 @@ function AddonLoader.QueueDeferredLoad(selfOrFolder, maybeFolder, onLoaded, poli
     end
 end
 
-local function LoadEligibleLODModulesSyncOrDefer(includeLate)
+local function LoadEligibleLODModulesSyncOrDefer(includeLate, skipAnchoringCatchUp)
     if not AddonLoader.GetProfile() then return end
     local eligible = CollectEligibleLODFolders(includeLate, true)
     if #eligible == 0 then return end
@@ -404,19 +404,19 @@ local function LoadEligibleLODModulesSyncOrDefer(includeLate)
         local folder = eligible[i]
         if not AddonLoader.IsModuleLoaded(folder) then
             local revBefore = GetAnchorRevision()
-            if LoadNow(folder) and DidRegisterNewAnchorTargets(revBefore) then
+            if LoadNow(folder) and not skipAnchoringCatchUp and DidRegisterNewAnchorTargets(revBefore) then
                 pendingAnchorsDirty = true
             end
         end
     end
-    if pendingAnchorsDirty then
+    if pendingAnchorsDirty and not skipAnchoringCatchUp then
         pendingAnchorsDirty = false
         ApplyAnchoringCatchUp()
     end
 end
 
-function AddonLoader:LoadEnabledLODModulesEager()
-    LoadEligibleLODModulesSyncOrDefer(false)
+function AddonLoader:LoadEnabledLODModulesEager(skipAnchoringCatchUp)
+    LoadEligibleLODModulesSyncOrDefer(false, skipAnchoringCatchUp)
 end
 
 function AddonLoader:EnsureEligibleLODLoaded()

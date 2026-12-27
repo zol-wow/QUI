@@ -370,6 +370,9 @@ function Overrides:Refresh(force)
     for path, value in pairs(self.values) do
         Insert(self.tree, fields[path].parts, value)
     end
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.InvalidateAnchorGraph then
+        ns.QUI_Anchoring:InvalidateAnchorGraph()
+    end
     -- While a combat switch was deferred, consumers could only see the new
     -- profile's base settings. Repaint even when both sets of rules agree.
     RefreshChanges(before, self.values, profileChanged)
