@@ -2049,12 +2049,15 @@ local function ApplyFullProfilePayload(core, importedProfile)
 
     local bundledGlobals = importedProfile[PROFILE_EXPORT_GLOBALS_KEY]
 
-    SettingsPins:SyncProfileFeatureSources(core.db)
+    if not (ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending) then
+        SettingsPins:SyncProfileFeatureSources(core.db)
+    end
     for key in pairs(profile) do
         profile[key] = nil
     end
     for key, value in pairs(importedProfile) do
         if key ~= "_migrationBackup" and key ~= "_needsStarterReseed"
+            and key ~= "_shippedDefaultsHash"
             and key ~= "_quiClient" and key ~= PROFILE_EXPORT_GLOBALS_KEY then
             profile[key] = CloneValue(value)
         end
@@ -2379,7 +2382,8 @@ function QUICore:ExportProfileToString()
 
     local payload = {}
     for k, v in pairs(self.db.profile) do
-        if k ~= "_migrationBackup" and k ~= "_needsStarterReseed" then
+        if k ~= "_migrationBackup" and k ~= "_needsStarterReseed"
+            and k ~= "_shippedDefaultsHash" then
             payload[k] = v
         end
     end

@@ -174,14 +174,35 @@ function QUICore:OnInitialize()
     self.db.RegisterCallback(self, "OnNewProfile", "SeedNewProfile")
 
     if ns.Compatibility and ns.Compatibility.RunShippedDefaultsMaintenance then
-        ns.Compatibility.RunShippedDefaultsMaintenance(self.db)
+        ns.Compatibility.RunShippedDefaultsMaintenance(self.db, { compact = true })
     end
 
+    local migrationsSucceeded = true
+    ns._deferPinApply = true
     if ns.Migrations and ns.Migrations.Run then
-        ns.Migrations.Run(self.db)
+        if ns.SafeCall then
+            migrationsSucceeded = ns.SafeCall("report", function()
+                ns.Migrations.Run(self.db)
+            end) and true or false
+        else
+            ns.Migrations.Run(self.db)
+        end
+    end
+    ns._deferPinApply = nil
+
+    if ns.Compatibility and ns.Compatibility.ReseedStarterFlaggedProfiles then
+        ns.Compatibility.ReseedStarterFlaggedProfiles(self.db)
     end
 
-    ns._startupTierPassDone = true
+    ns._startupEnablePending = true
+    if migrationsSucceeded then
+        ns._startupTierPassDone = true
+        ns._deferredStartupPinsNeeded = nil
+        ns._activeProfilePinsPending = nil
+    else
+        ns._deferredStartupPinsNeeded = true
+        ns._activeProfilePinsPending = true
+    end
 
     if ns.Migrations and ns.Migrations.RunLate then
         self:RegisterEvent("PLAYER_LOGIN", function(event)
@@ -189,8 +210,6 @@ function QUICore:OnInitialize()
             self:UnregisterEvent("PLAYER_LOGIN")
         end)
     end
-
-    local profile = self.db.profile
 
     self._preservedUIScale = nil
 
@@ -200,16 +219,34 @@ function QUICore:OnInitialize()
     self.db.RegisterCallback(self, "OnProfileCopied",  "OnProfileChanged")
     self.db.RegisterCallback(self, "OnProfileReset",   "OnProfileChanged")
 
+    self._appliedPinsInProfileChange = false
     if LibDualSpec then
         LibDualSpec:EnhanceDatabase(self.db, ADDON_NAME)
     end
+    local appliedByDualSpec = self._appliedPinsInProfileChange
+    self._appliedPinsInProfileChange = nil
 
     local pins = ns.Settings and ns.Settings.Pins
-    if pins and type(pins.ApplyProfileFeaturePins) == "function" then
-        pins:ApplyProfileFeaturePins(self.db)
+    if pins and migrationsSucceeded and not appliedByDualSpec then
+        if type(pins.PrepareActiveProfileForApply) == "function" then
+            pins:PrepareActiveProfileForApply(self.db)
+        end
+        if type(pins.ApplyProfileFeaturePins) == "function" then
+            pins:ApplyProfileFeaturePins(self.db)
+        end
         if type(pins.ApplyAllForDB) == "function" then
             pins:ApplyAllForDB(self.db)
         end
+        ns._deferredStartupPinsNeeded = nil
+        ns._activeProfilePinsPending = nil
+    end
+
+    local profile
+    if not ns._deferredStartupPinsNeeded then
+        profile = self.db.profile
+    else
+        local activeKey = self.db.keys and self.db.keys.profile
+        profile = activeKey and self.db.sv and self.db.sv.profiles and self.db.sv.profiles[activeKey]
     end
 
     RunAfterFirstFrame(function()
@@ -308,20 +345,50 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         pins:HandleProfileEvent(event, self.db, effectiveProfileKey)
     end
 
+    local compatSucceeded = true
     local addon = _G.QUI
     if addon and addon.BackwardsCompat then
-        addon:BackwardsCompat()
+        ns._deferPinApply = true
+        if not isCopyOrReset and ns._startupEnablePending then
+            ns._preserveStartupTierPass = true
+        end
+        if ns.SafeCall then
+            compatSucceeded = ns.SafeCall("report", addon.BackwardsCompat, addon) and true or false
+        else
+            addon:BackwardsCompat()
+        end
+        ns._preserveStartupTierPass = nil
+        ns._deferPinApply = nil
     end
+
+    if not compatSucceeded then
+        ns._activeProfilePinsPending = true
+        return
+    end
+
+    -- Keep _activeProfilePinsPending armed across RunLate and pin application so
+    -- any error thrown before ApplyAllForDB completes still blocks pin-source syncs.
+    ns._activeProfilePinsPending = true
 
     if ns.Migrations and ns.Migrations.RunLate then
         ns.Migrations.RunLate(self.db)
     end
 
-    if pins and type(pins.ApplyProfileFeaturePins) == "function" then
-        pins:ApplyProfileFeaturePins(self.db)
+    if pins then
+        if type(pins.PrepareActiveProfileForApply) == "function" then
+            pins:PrepareActiveProfileForApply(self.db)
+        end
+        if type(pins.ApplyProfileFeaturePins) == "function" then
+            pins:ApplyProfileFeaturePins(self.db)
+        end
         if type(pins.ApplyAllForDB) == "function" then
             pins:ApplyAllForDB(self.db)
         end
+    end
+    ns._deferredStartupPinsNeeded = nil
+    ns._activeProfilePinsPending = nil
+    if self._appliedPinsInProfileChange == false then
+        self._appliedPinsInProfileChange = true
     end
 
     if ns.Settings and ns.Settings.Overrides then

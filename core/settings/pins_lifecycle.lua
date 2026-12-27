@@ -23,6 +23,7 @@ function Lifecycle:OnProfileDeleted(event, db, profileName)
 end
 
 function Lifecycle:SyncProfileFeatures(event, db)
+    if ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending then return end
     if Pins and type(Pins.SyncProfileFeatureSources) == "function" then
         Pins:SyncProfileFeatureSources(db)
     end

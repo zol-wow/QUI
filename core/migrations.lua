@@ -255,22 +255,21 @@ local function MigLog(fmt, ...)
     _G.QUI_MIGRATION_LOG[#_G.QUI_MIGRATION_LOG + 1] = line
 end
 
+local CASTBAR_PREVIEW_UNITS = {
+    "player", "target", "focus", "pet", "targettarget",
+    "boss1", "boss2", "boss3", "boss4", "boss5", "boss6", "boss7", "boss8",
+}
+
 function Migrations.ResetCastbarPreviewModes(profile)
-    if not profile or not profile.quiUnitFrames then
+    local quf = profile and profile.quiUnitFrames
+    if type(quf) ~= "table" then
         return
     end
 
-    for _, unitKey in ipairs({ "player", "target", "focus", "pet", "targettarget" }) do
-        local unitDB = profile.quiUnitFrames[unitKey]
+    for i = 1, #CASTBAR_PREVIEW_UNITS do
+        local unitDB = quf[CASTBAR_PREVIEW_UNITS[i]]
         if unitDB and unitDB.castbar then
             unitDB.castbar.previewMode = false
-        end
-    end
-
-    for i = 1, 8 do
-        local bossDB = profile.quiUnitFrames["boss" .. i]
-        if bossDB and bossDB.castbar then
-            bossDB.castbar.previewMode = false
         end
     end
 end
@@ -1465,13 +1464,71 @@ local function GetBackupContainer(profile)
     return nil
 end
 
+local activeRunDB = nil
+
+local function StripAceDBDefaults(tbl, defaults, blocker)
+    if type(tbl) ~= "table" or type(defaults) ~= "table" then return end
+    setmetatable(tbl, nil)
+    for k, v in pairs(defaults) do
+        if k == "*" or k == "**" then
+            if type(v) == "table" then
+                for key, value in pairs(tbl) do
+                    if type(value) == "table" then
+                        if defaults[key] == nil and (not blocker or blocker[key] == nil) then
+                            StripAceDBDefaults(value, v)
+                            if next(value) == nil then
+                                tbl[key] = nil
+                            end
+                        elseif k == "**" then
+                            StripAceDBDefaults(value, v, defaults[key])
+                        end
+                    end
+                end
+            elseif k == "*" then
+                for key, value in pairs(tbl) do
+                    if defaults[key] == nil and v == value then
+                        tbl[key] = nil
+                    end
+                end
+            end
+        elseif type(v) == "table" and type(tbl[k]) == "table" then
+            StripAceDBDefaults(tbl[k], v, blocker and blocker[k])
+            if next(tbl[k]) == nil then
+                tbl[k] = nil
+            end
+        else
+            if tbl[k] == defaults[k] and (not blocker or blocker[k] == nil) then
+                tbl[k] = nil
+            end
+        end
+    end
+end
+
 local function CreateBackup(profile, fromVersion)
     local container = GetBackupContainer(profile) or { slots = {} }
+    local targetFrom = fromVersion or 0
+    local existing = container.slots[1]
+    if type(existing) == "table"
+        and existing.fromVersion == targetFrom
+        and existing.toVersion == CURRENT_SCHEMA_VERSION
+        and type(existing.snapshot) == "table" then
+        -- Preserve the original pre-migration rollback snapshot across retries
+        -- of an unfinished migration (do not overwrite with partial state).
+        profile[BACKUP_KEY] = container
+        return
+    end
+    local snapshot = DeepCloneExcluding(profile, BACKUP_EXCLUDED_KEYS)
+    if activeRunDB
+        and rawget(activeRunDB, "profile") == profile
+        and type(activeRunDB.defaults) == "table"
+        and type(activeRunDB.defaults.profile) == "table" then
+        StripAceDBDefaults(snapshot, activeRunDB.defaults.profile)
+    end
     local newEntry = {
-        fromVersion = fromVersion or 0,
+        fromVersion = targetFrom,
         toVersion   = CURRENT_SCHEMA_VERSION,
         savedAt     = (time and time()) or 0,
-        snapshot    = DeepCloneExcluding(profile, BACKUP_EXCLUDED_KEYS),
+        snapshot    = snapshot,
     }
     table.insert(container.slots, 1, newEntry)
     while #container.slots > MAX_BACKUP_SLOTS do
@@ -1589,7 +1646,7 @@ function Migrations.RunOnProfile(profile)
         profile._needsLateAbImport = true
     end
 
-    do
+    if _G.QUI_MIGRATION_DEBUG then
         local faCount = 0
         if type(profile.frameAnchoring) == "table" then
             for _ in pairs(profile.frameAnchoring) do faCount = faCount + 1 end
@@ -1603,18 +1660,23 @@ function Migrations.RunOnProfile(profile)
         else
             MigLog("  pre-mig debuffFrame: NIL (no raw entry)")
         end
+    elseif stored < CURRENT_SCHEMA_VERSION then
+        MigLog("=== RunOnProfile: stored=%d current=%d ===", stored, CURRENT_SCHEMA_VERSION)
     end
 
     Migrations.ResetCastbarPreviewModes(profile)
 
     if stored >= CURRENT_SCHEMA_VERSION then
-        MigLog("RunOnProfile: stored >= current, NOTHING TO DO")
+        if _G.QUI_MIGRATION_DEBUG then
+            MigLog("RunOnProfile: stored >= current, NOTHING TO DO")
+        end
         return cleanupChanged
     end
 
     local hasUserData = false
     for k in pairs(profile) do
-        if k ~= "_schemaVersion" and k ~= "_defaultsVersion" and k ~= BACKUP_KEY then
+        if k ~= "_schemaVersion" and k ~= "_defaultsVersion"
+            and k ~= "_shippedDefaultsHash" and k ~= BACKUP_KEY then
             hasUserData = true
             break
         end
@@ -1646,9 +1708,70 @@ function Migrations.RunOnProfile(profile)
     return true
 end
 
-function Migrations.Run(db)
-    if not db then return false end
+local function ApplyMigrationPins(db)
+    local deferPinApply = ns._deferPinApply
+    ns._deferPinApply = nil
+    if deferPinApply then
+        return
+    end
 
+    -- Direct Migrations.Run callers (outside QUI:BackwardsCompat) must still
+    -- reseed below-floor profiles before applying pins so starter seeds never
+    -- overwrite pinned values.
+    if ns.Compatibility and type(ns.Compatibility.ReseedStarterFlaggedProfiles) == "function" then
+        ns.Compatibility.ReseedStarterFlaggedProfiles(db)
+    end
+
+    local needFeaturePins = ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending
+
+    local pins = ns.Settings and ns.Settings.Pins
+    if pins then
+        if type(pins.PrepareActiveProfileForApply) == "function" then
+            pins:PrepareActiveProfileForApply(db)
+        end
+        if needFeaturePins and type(pins.ApplyProfileFeaturePins) == "function" then
+            pins:ApplyProfileFeaturePins(db)
+        end
+        if type(pins.ApplyAllForDB) == "function" then
+            pins:ApplyAllForDB(db)
+        end
+    end
+
+    -- Clear pending pin flags ONLY after the entire pin-apply sequence succeeds
+    -- so a failed recovery still protects pin sources from subsequent syncs.
+    ns._deferredStartupPinsNeeded = nil
+    ns._activeProfilePinsPending = nil
+end
+
+local activeRunResult = false
+local activeRunError = nil
+
+local function RunOnProfileSparseIfMaterialized(db, profile)
+    local isMaterialized = db
+        and rawget(db, "profile") == profile
+        and type(db.defaults) == "table"
+        and type(db.defaults.profile) == "table"
+        and getmetatable(db) ~= nil
+    local stored = type(profile) == "table" and (tonumber(profile._schemaVersion) or 0) or CURRENT_SCHEMA_VERSION
+    if isMaterialized and stored > 0 and stored < CURRENT_SCHEMA_VERSION then
+        -- Strip AceDB defaults in place before migrating an existing schema so
+        -- retries after a failed startup or profile-change callback see the exact
+        -- same sparse table shape as a clean unmaterialized startup (while fresh
+        -- ResetProfile tables with stored == 0 keep base's materialized seeding).
+        StripAceDBDefaults(profile, db.defaults.profile)
+        rawset(db, "profile", nil)
+        local changed = Migrations.RunOnProfile(profile)
+        if not rawget(profile, "_needsStarterReseed") then
+            -- Re-materialize AceDB defaults in place on the same table (0 OnNewProfile).
+            local _ = db.profile
+        end
+        return changed
+    end
+    return Migrations.RunOnProfile(profile)
+end
+
+local function RunMigrationsBody()
+    local db = activeRunDB
     _currentGlobalDB = db.global
 
     local sv = db.sv
@@ -1658,42 +1781,58 @@ function Migrations.Run(db)
         local any = false
         for profileKey, profile in pairs(profiles) do
             _currentProfileKey = profileKey
-            if Migrations.RunOnProfile(profile) then
+            if RunOnProfileSparseIfMaterialized(db, profile) then
                 any = true
             end
         end
         _currentProfileKey = nil
 
         Migrations.MigrateNameplateRolePresets(db.global)
+        ApplyMigrationPins(db)
 
-        local pins = ns.Settings and ns.Settings.Pins
-        if pins then
-            if type(pins.PrepareActiveProfileForApply) == "function" then
-                pins:PrepareActiveProfileForApply(db)
-            end
-            if type(pins.ApplyAllForDB) == "function" then
-                pins:ApplyAllForDB(db)
-            end
-        end
-
-        _currentGlobalDB     = nil
-        return any
+        activeRunResult = any
+        return
     end
 
-    local result = Migrations.RunOnProfile(db.profile)
+    local result = RunOnProfileSparseIfMaterialized(db, db.profile)
 
     Migrations.MigrateNameplateRolePresets(db.global)
+    ApplyMigrationPins(db)
 
-    local pins = ns.Settings and ns.Settings.Pins
-    if pins then
-        if type(pins.PrepareActiveProfileForApply) == "function" then
-            pins:PrepareActiveProfileForApply(db)
-        end
-        if type(pins.ApplyAllForDB) == "function" then
-            pins:ApplyAllForDB(db)
-        end
+    activeRunResult = result
+end
+
+local function CaptureMigrationError(err)
+    activeRunError = err
+    return err
+end
+
+function Migrations.Run(db)
+    if not db then
+        ns._deferPinApply = nil
+        return false
     end
 
-    _currentGlobalDB     = nil
+    local prevDB = activeRunDB
+    local prevGlobal = _currentGlobalDB
+    local prevProfileKey = _currentProfileKey
+    activeRunDB = db
+    activeRunResult = false
+    activeRunError = nil
+
+    local ok = xpcall(RunMigrationsBody, CaptureMigrationError)
+
+    local result = activeRunResult
+    local err = activeRunError
+    activeRunDB = prevDB
+    activeRunError = nil
+    _currentGlobalDB = prevGlobal
+    _currentProfileKey = prevProfileKey
+
+    if not ok then
+        ns._deferPinApply = nil
+        error(err, 0)
+    end
+
     return result
 end
