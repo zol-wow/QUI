@@ -91,6 +91,14 @@ local function PixelRound(frame, value)
     return value
 end
 
+local function RuntimeAnchor(key, settings)
+    local overrides = ns.Settings and ns.Settings.Overrides
+    if overrides and overrides.tree then
+        return overrides:Anchor(key, settings)
+    end
+    return settings
+end
+
 local function GetSavedFrameAnchorSettings(anchoringDB, key)
     if type(anchoringDB) ~= "table" or not key then
         return nil
@@ -100,7 +108,7 @@ local function GetSavedFrameAnchorSettings(anchoringDB, key)
     end
     local settings = anchoringDB[key]
     if type(settings) == "table" then
-        return settings
+        return RuntimeAnchor(key, settings)
     end
     return nil
 end
@@ -1840,12 +1848,13 @@ local CASTBAR_UNIT_KEY_MAP = {
     totCastbar    = "targettarget",
 }
 
+local GetUnitFramesDB = nsHelpers.CreateDBGetter("quiUnitFrames", true)
+
 local function GetCastbarConfiguredWidth(key)
     local unitKey = CASTBAR_UNIT_KEY_MAP[key]
     if not unitKey then return nil end
-    local db = QUICore and QUICore.db
-    if not db then return nil end
-    local unitSettings = db.profile and db.profile.quiUnitFrames and db.profile.quiUnitFrames[unitKey]
+    local db = GetUnitFramesDB()
+    local unitSettings = db and db[unitKey]
     local castSettings = unitSettings and unitSettings.castbar
     local w = castSettings and castSettings.width
     return (type(w) == "number" and w > 0) and w or nil
@@ -2042,6 +2051,13 @@ function QUI_Anchoring:ApplyFrameAnchor(key, settings)
     if type(settings) ~= "table" then return end
 
     if self.claimedAnchorKeys[key] then return end
+
+    -- Direct callers can pass a saved anchor or a computed position that
+    -- already includes offsets such as the current raid size adjustment.
+    local profile = QUICore and QUICore.db and QUICore.db.profile
+    if profile and profile.frameAnchoring and rawget(profile.frameAnchoring, key) == settings then
+        settings = RuntimeAnchor(key, settings)
+    end
 
     if not HasFrameResolverForKey(key) then
         return
@@ -2603,7 +2619,7 @@ _G.QUI_ReanchorFramePositionOnly = function(key)
     if not QUI_Anchoring or not QUICore or not QUICore.db or not QUICore.db.profile then return end
     local anchoringDB = QUICore.db.profile.frameAnchoring
     if not anchoringDB then return end
-    local settings = anchoringDB[key]
+    local settings = RuntimeAnchor(key, anchoringDB[key])
     if type(settings) ~= "table" then return end
 
     if not HasFrameResolverForKey(key) then return end
@@ -2646,7 +2662,7 @@ _G.QUI_AnchorOverlayToParent = function(overlayFrame, key, overlayW, overlayH)
     if not QUI_Anchoring or not QUICore or not QUICore.db or not QUICore.db.profile then return end
     local anchoringDB = QUICore.db.profile.frameAnchoring
     if not anchoringDB then return end
-    local settings = anchoringDB[key]
+    local settings = RuntimeAnchor(key, anchoringDB[key])
     if type(settings) ~= "table" then return end
 
     local parentFrame, _, parentUnreadable = ResolveParentFrame(

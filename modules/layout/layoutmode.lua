@@ -375,6 +375,7 @@ function QUI_LayoutMode:Open()
         ns.QUI_LayoutMode_Settings:RefreshAccentColor()
     end
 
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:SetLayoutMode(true) end
     self.isActive = true
 
     self._hasChanges = false
@@ -731,6 +732,7 @@ function QUI_LayoutMode:Close(skipSaveCheck)
     self._pendingPositions = {}
     self._snapshotPositions = {}
     self._snapshotHiddenHandles = nil
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:SetLayoutMode(false) end
 end
 
 function QUI_LayoutMode:SaveAndClose()
