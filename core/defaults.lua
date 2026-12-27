@@ -4641,6 +4641,12 @@ local defaults = {
         },
     },
     char = {
+        loadouts = {
+            autoGear = false,
+            autoTalents = false,
+            rules = {},
+            preferredGroups = {},
+        },
         keybindOverrides = {},
         -- Personal names and sharing consent stay out of profile exports and imports.
         groupFrameNicknames = {
