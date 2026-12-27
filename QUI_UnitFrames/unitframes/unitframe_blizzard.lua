@@ -100,20 +100,43 @@ end
 
 local function SuppressPlayerCastingBarFrame()
     local frame = PlayerCastingBarFrame
-    if not frame then return end
+    if not frame then return false end
 
-    ns.SafeCall("best-effort-style", function()
+    local okFrame = ns.SafeCall("best-effort-style", function()
         frame:SetAlpha(0)
         frame:SetUnit(nil)
         frame:UnregisterAllEvents()
         frame:Hide()
     end)
 
+    local okIcon = true
     if frame.Icon then
-        ns.SafeCall("best-effort-style", function()
+        okIcon = ns.SafeCall("best-effort-style", function()
             frame.Icon:SetAlpha(0)
             frame.Icon:Hide()
         end)
+    end
+
+    return okFrame == true and okIcon == true
+end
+
+local castbarHideWatcher
+local castbarWatcherCanIdle = false
+local castbarSuppressionDirty = false
+local castbarPollElapsed = 0
+local CASTBAR_FALLBACK_POLL_INTERVAL = 0.1
+
+local function HideCastbarWatcher()
+    if castbarHideWatcher then
+        castbarPollElapsed = 0
+        castbarHideWatcher:Hide()
+    end
+end
+
+local function ShowCastbarWatcher()
+    if castbarHideWatcher and castbarHideWatcher.Show then
+        castbarPollElapsed = 0
+        castbarHideWatcher:Show()
     end
 end
 
@@ -123,45 +146,101 @@ local function QueuePlayerCastingBarSuppression()
 
     C_Timer.After(0, function()
         _blizzFrameGuards.castbarSuppressPending = false
-        if InCombatLockdown() or Helpers.IsEditModeActive() then return end
-        SuppressPlayerCastingBarFrame()
+        if InCombatLockdown() then
+            _blizzFrameGuards.castbarPendingAfterCombat = true
+            if castbarWatcherCanIdle then
+                HideCastbarWatcher()
+            end
+            return
+        end
+        if Helpers.IsEditModeActive() then
+            ShowCastbarWatcher()
+            return
+        end
+        local suppressed = SuppressPlayerCastingBarFrame()
+        castbarSuppressionDirty = not suppressed
+        if suppressed and castbarWatcherCanIdle then
+            HideCastbarWatcher()
+        else
+            ShowCastbarWatcher()
+        end
     end)
 end
 
-local castbarHideWatcher
-local castbarWatcherCanIdle = false
+local function ResumeCastbarHideWatcher()
+    if Helpers.IsEditModeActive() then
+        ShowCastbarWatcher()
+        return
+    end
+    if InCombatLockdown() then
+        _blizzFrameGuards.castbarPendingAfterCombat = true
+        if castbarWatcherCanIdle then
+            HideCastbarWatcher()
+        end
+        return
+    end
+    QueuePlayerCastingBarSuppression()
+end
 
-local function CastbarWatcherOnUpdate()
+local function TryHookPlayerCastbarShow(frame)
+    if castbarWatcherCanIdle or not frame then return castbarWatcherCanIdle end
+    local ok, hookResult = ns.SafeCallMethodIfPresent("best-effort-style", frame,
+        "HookScript", "OnShow", ResumeCastbarHideWatcher)
+    if ok == true and hookResult ~= false then
+        castbarWatcherCanIdle = true
+    end
+    return castbarWatcherCanIdle
+end
+
+local function CastbarWatcherOnUpdate(_, elapsed)
+    if type(elapsed) == "number" then
+        castbarPollElapsed = castbarPollElapsed + elapsed
+        if castbarPollElapsed < CASTBAR_FALLBACK_POLL_INTERVAL then return end
+        castbarPollElapsed = 0
+    end
+
     if Helpers.IsEditModeActive() then return end
 
     local frame = PlayerCastingBarFrame
     if not frame then return end
 
+    TryHookPlayerCastbarShow(frame)
+
+    if InCombatLockdown() then
+        _blizzFrameGuards.castbarPendingAfterCombat = true
+        if castbarWatcherCanIdle then
+            HideCastbarWatcher()
+        end
+        return
+    end
+
     local ok, isShown = ns.SafeCallMethod("best-effort-style", frame, "IsShown")
     if not ok or issecretvalue(isShown) then return end
-    if isShown then
+    if isShown or castbarSuppressionDirty then
         QueuePlayerCastingBarSuppression()
     elseif castbarWatcherCanIdle then
-        castbarHideWatcher:Hide()
-    end
-end
-
-local function ResumeCastbarHideWatcher()
-    if castbarHideWatcher then
-        castbarHideWatcher:Show()
+        HideCastbarWatcher()
     end
 end
 
 local function EnsurePlayerCastbarHideWatcher()
-    if _blizzFrameGuards.castbarShowHooked then return end
+    if _blizzFrameGuards.castbarShowHooked then
+        TryHookPlayerCastbarShow(PlayerCastingBarFrame)
+        return
+    end
     _blizzFrameGuards.castbarShowHooked = true
 
     castbarHideWatcher = CreateFrame("Frame", nil, UIParent)
     castbarHideWatcher:SetScript("OnUpdate", CastbarWatcherOnUpdate)
+    castbarHideWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+    castbarHideWatcher:SetScript("OnEvent", function()
+        if _blizzFrameGuards.castbarPendingAfterCombat then
+            _blizzFrameGuards.castbarPendingAfterCombat = false
+            QueuePlayerCastingBarSuppression()
+        end
+    end)
 
-    local hooked = ns.SafeCallMethodIfPresent("best-effort-style", PlayerCastingBarFrame,
-        "HookScript", "OnShow", ResumeCastbarHideWatcher)
-    castbarWatcherCanIdle = hooked == true
+    TryHookPlayerCastbarShow(PlayerCastingBarFrame)
 end
 
 local function HideBlizzardSecondaryUnitVisuals(frame, globalPrefix)
@@ -220,7 +299,13 @@ function QUI_UF:HideBlizzardCastbars()
     if not shouldHidePlayerCastbar then return end
 
     EnsurePlayerCastbarHideWatcher()
-    SuppressPlayerCastingBarFrame()
+    local suppressed = SuppressPlayerCastingBarFrame()
+    castbarSuppressionDirty = not suppressed
+    if suppressed and castbarWatcherCanIdle then
+        HideCastbarWatcher()
+    else
+        ShowCastbarWatcher()
+    end
 
     if db.pet and db.pet.enabled and PetCastingBarFrame then
         ns.SafeCall("best-effort-style", function()

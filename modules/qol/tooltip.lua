@@ -725,20 +725,32 @@ local tooltipHideFadeState = {
     startAlpha = 1,
 }
 
-local function ResetTooltipHideFade()
+local function IsGameTooltipShownSafe()
+    if not GameTooltip or not GameTooltip.IsShown then return false end
+    local ok, shown = ns.SafeCallMethod("secret-probe", GameTooltip, "IsShown")
+    if not ok or Helpers.IsSecretValue(shown) then return nil end
+    return shown == true
+end
+
+local function ClearTooltipHideFadeState()
     tooltipHideFadeState.active = false
     tooltipHideFadeState.duration = 0
     tooltipHideFadeState.elapsed = 0
     tooltipHideFadeState.startAlpha = 1
-    if GameTooltip and GameTooltip.IsShown and GameTooltip:IsShown() then
+end
+
+local function ResetTooltipHideFade(force)
+    local wasFading = tooltipHideFadeState.active
+    ClearTooltipHideFadeState()
+    if (force and wasFading) or IsGameTooltipShownSafe() == true then
         ns.SafeCallMethod("sink-forward", GameTooltip, "SetAlpha", 1)
     end
 end
 
 local function StartTooltipHideFade(duration)
     duration = tonumber(duration) or 0
-    if not GameTooltip or not (GameTooltip.IsShown and GameTooltip:IsShown()) then
-        ResetTooltipHideFade()
+    if IsGameTooltipShownSafe() ~= true then
+        ClearTooltipHideFadeState()
         return
     end
 
@@ -1695,6 +1707,9 @@ ScheduleDeferredUnitInfo = function(tooltip, unit)
     deferredUnitFrame:SetScript("OnUpdate", DeferredUnitInfoOnUpdate)
 end
 
+local gtSpellIDWatcher
+local SyncSpellIDWatcherState
+
 local function SetupTooltipHook()
     ns.QUI_AnchorTooltipToCursor = AnchorTooltipToCursor
 
@@ -2085,16 +2100,91 @@ local function SetupTooltipHook()
     local tooltipSpellIDAdded = setmetatable({}, {__mode = "k"})
     local tooltipMaxStackAdded = setmetatable({}, {__mode = "k"})
 
-    local gtSpellIDWatcher = CreateFrame("Frame")
+    -- TAINT SAFETY: Observe GameTooltip show/hide via an anonymous child
+    -- bridge frame instead of GameTooltip:HookScript("OnShow"/"OnHide"), which
+    -- permanently taints GameTooltip dispatch tables for secure world map pins.
+    gtSpellIDWatcher = CreateFrame("Frame")
+    gtSpellIDWatcher:Hide()
     local gtSpellIDWasShown = false
+    local gtVisibilityUnreadable = false
     local gtVisibilityElapsed = 0
     local TOOLTIP_VISIBILITY_CHECK_INTERVAL = 0.05
+
+    local function CleanupHiddenGameTooltip()
+        gtTooltipHadUnit = false
+        ResetTooltipHideFade(true)
+        InvalidatePendingSetUnit()
+        tooltipSpellIDAdded[GameTooltip] = nil
+        tooltipMaxStackAdded[GameTooltip] = nil
+        tooltipPlayerItemLevelGUID[GameTooltip] = nil
+        tooltipUnitInfoState[GameTooltip] = nil
+        gtSpellIDWasShown = false
+        gtVisibilityUnreadable = false
+        gtVisibilityElapsed = 0
+    end
+
+    SyncSpellIDWatcherState = function()
+        if not gtSpellIDWatcher then return end
+        local settings = Provider and Provider:GetSettings()
+        local enabled = settings and settings.enabled == true
+        local shown = IsGameTooltipShownSafe()
+        if enabled and (shown == true or shown == nil) then
+            gtVisibilityUnreadable = (shown == nil)
+            gtSpellIDWatcher:Show()
+        else
+            gtVisibilityUnreadable = false
+            if shown == false and gtSpellIDWasShown then
+                CleanupHiddenGameTooltip()
+            else
+                ResetTooltipHideFade(true)
+            end
+            gtSpellIDWatcher:Hide()
+        end
+    end
+
+    if GameTooltip then
+        local gtVisibilityBridge = CreateFrame("Frame", nil, GameTooltip)
+        gtVisibilityBridge.ignoreInLayout = true
+        if gtVisibilityBridge.EnableMouse then
+            gtVisibilityBridge:EnableMouse(false)
+        end
+        gtVisibilityBridge:SetScript("OnShow", function()
+            gtTooltipHadUnit = false
+            local shownSafe = IsGameTooltipShownSafe()
+            ResetTooltipHideFade(true)
+            gtSpellIDWasShown = (shownSafe == true)
+            gtVisibilityUnreadable = (shownSafe == nil)
+            gtVisibilityElapsed = 0
+            local settings = Provider and Provider:GetSettings()
+            if settings and settings.enabled then
+                gtSpellIDWatcher:Show()
+            else
+                gtSpellIDWatcher:Hide()
+            end
+        end)
+        gtVisibilityBridge:SetScript("OnHide", function()
+            CleanupHiddenGameTooltip()
+            gtSpellIDWatcher:Hide()
+        end)
+    end
+
     gtSpellIDWatcher:SetScript("OnUpdate", function(_, elapsed)
         gtVisibilityElapsed = gtVisibilityElapsed + (elapsed or 0)
         if gtVisibilityElapsed >= TOOLTIP_VISIBILITY_CHECK_INTERVAL then
             gtVisibilityElapsed = 0
 
-            local shown = GameTooltip:IsShown()
+            local shown = IsGameTooltipShownSafe()
+            if shown == nil then
+                gtVisibilityUnreadable = true
+                local settings = Provider and Provider:GetSettings()
+                if not settings or not settings.enabled then
+                    ResetTooltipHideFade(true)
+                    gtVisibilityUnreadable = false
+                    gtSpellIDWatcher:Hide()
+                end
+                return
+            end
+            gtVisibilityUnreadable = false
             if shown then
                 TooltipDebugCount("qol.visibilityFrame")
             end
@@ -2102,14 +2192,14 @@ local function SetupTooltipHook()
                 gtTooltipHadUnit = false
                 ResetTooltipHideFade()
             end
-            if gtSpellIDWasShown and not shown then
-                gtTooltipHadUnit = false
-                ResetTooltipHideFade()
-                InvalidatePendingSetUnit()
-                tooltipSpellIDAdded[GameTooltip] = nil
-                tooltipMaxStackAdded[GameTooltip] = nil
-                tooltipPlayerItemLevelGUID[GameTooltip] = nil
-                tooltipUnitInfoState[GameTooltip] = nil
+            if not shown then
+                if gtSpellIDWasShown then
+                    CleanupHiddenGameTooltip()
+                else
+                    ResetTooltipHideFade(true)
+                end
+                gtSpellIDWatcher:Hide()
+                return
             elseif shown then
                 TooltipDebugCount("qol.visibilityCheck")
                 if not gtTooltipHadUnit then
@@ -2120,13 +2210,15 @@ local function SetupTooltipHook()
                 end
                 local settings = Provider:GetSettings()
                 if not settings or not settings.enabled then
-                    ResetTooltipHideFade()
+                    ResetTooltipHideFade(true)
+                    gtSpellIDWatcher:Hide()
+                    return
                 elseif ShouldHideOwnedTooltip(GameTooltip) then
-                    ResetTooltipHideFade()
+                    ResetTooltipHideFade(true)
                     GameTooltip:Hide()
                 elseif ShouldKeepTooltipVisible(GameTooltip) then
                     if tooltipHideFadeState.active then
-                        ResetTooltipHideFade()
+                        ResetTooltipHideFade(true)
                     end
                 else
                     if not tooltipHideFadeState.active then
@@ -2137,12 +2229,12 @@ local function SetupTooltipHook()
             gtSpellIDWasShown = shown
         end
 
-        if tooltipHideFadeState.active then
+        if tooltipHideFadeState.active and not gtVisibilityUnreadable then
             tooltipHideFadeState.elapsed = tooltipHideFadeState.elapsed + (elapsed or 0)
             local duration = tooltipHideFadeState.duration
             local progress = (duration > 0) and (tooltipHideFadeState.elapsed / duration) or 1
             if progress >= 1 then
-                ResetTooltipHideFade()
+                ResetTooltipHideFade(true)
                 GameTooltip:Hide()
             else
                 local nextAlpha = math.max(0, tooltipHideFadeState.startAlpha * (1 - progress))
@@ -2150,6 +2242,8 @@ local function SetupTooltipHook()
             end
         end
     end)
+
+    SyncSpellIDWatcherState()
 
     local idOwnerSkipPrefixes = {
         "GroupFinderFrame",
@@ -2546,9 +2640,15 @@ function TooltipEngine:Initialize()
 end
 
 function TooltipEngine:Refresh()
+    if SyncSpellIDWatcherState then
+        SyncSpellIDWatcherState()
+    end
 end
 
 function TooltipEngine:SetEnabled(enabled)
+    if SyncSpellIDWatcherState then
+        SyncSpellIDWatcherState()
+    end
 end
 
 ns.TooltipProvider:RegisterEngine("default", TooltipEngine)
