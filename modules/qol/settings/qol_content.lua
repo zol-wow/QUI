@@ -1451,7 +1451,7 @@ local generalSectionFeatures = {
     { id = "notifications",     category = "qol",        nav = { tileId = "qol", subPageIndex = 13 }, sectionKey = "notifications",    sectionTitle = "Group Death Alerts",               searchContext = { tabIndex = 17, tabName = "Quality of Life", subTabIndex = 15, subTabName = "Notifications" },
       -- Legacy pin route: death alert settings lived under Automation; "general.deathAlert.*" pin paths resolve here.
       lookupKeys = { "deathAlert" } },
-    { id = "groupFinder",       category = "qol",        nav = { tileId = "qol", subPageIndex = 15 }, sectionKey = "groupFinder",      sectionTitle = "Group Finder",                     searchContext = { tabIndex = 17, tabName = "Quality of Life", subTabIndex = 17, subTabName = "Group Finder" } },
+    { id = "groupFinder",       category = "qol",        nav = { tileId = "qol", subPageIndex = 16 }, sectionKey = "groupFinder",      sectionTitle = "Group Finder",                     searchContext = { tabIndex = 17, tabName = "Quality of Life", subTabIndex = 18, subTabName = "Group Finder" } },
     { id = "uiScale",           category = "appearance", nav = { tileId = "appearance", subPageIndex = 1 }, sectionKey = "uiScale",   sectionTitle = "UI Scale",                         searchContext = { tabIndex = 10, tabName = "Appearance",      subTabIndex = 3, subTabName = "UI Scale" } },
     { id = "defaultFonts",      category = "appearance", nav = { tileId = "appearance", subPageIndex = 2 }, sectionKey = "defaultFonts", sectionTitle = "Default Font Settings",         searchContext = { tabIndex = 10, tabName = "Appearance",      subTabIndex = 4, subTabName = "Fonts" } },
 }
