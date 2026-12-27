@@ -588,6 +588,9 @@ local function ApplyCastColor(statusBar, notInterruptible, customColor, notInter
 end
 
 local pinnedCastbars = {}
+local pinnedCastbarTargetByFrame = setmetatable({}, { __mode = "k" })
+-- The anchor key of that target. Another frame may have taken its place there since.
+local pinnedCastbarTargetKeyByFrame = setmetatable({}, { __mode = "k" })
 local pinnedCastbarTargets = setmetatable({}, { __mode = "k" })
 local pinnedCastbarRefreshPending = false
 
@@ -693,6 +696,11 @@ local function ParkTimerDrivenCastbar(castbar)
     end
 end
 
+local function GetUnitFrameAnchorKey(unitKey)
+    if unitKey == "targettarget" then return "totFrame" end
+    return unitKey and (unitKey .. "Frame")
+end
+
 local function RefreshPinnedCastbar(frame)
     if _G.QUI_IsLayoutModeActive and _G.QUI_IsLayoutModeActive() then return end
     local pin = pinnedCastbars[frame]
@@ -708,10 +716,116 @@ local function RefreshPinnedCastbar(frame)
     end
 end
 
-local function RefreshPinnedCastbars()
-    for frame in pairs(pinnedCastbars) do
-        RefreshPinnedCastbar(frame)
+-- A refresh may be running within another one, each with lists of its own that are empty before and after it.
+--   castbars: those that were pinned when it started. A pin runs code of others, and that may build any of them anew, which
+--             takes the old one out of pinnedCastbars and adds the new one. Lua 5.1 raises when pairs goes on after that.
+--   keys, targets, visited: for a subtree only. The keys that it has applied, their frames, and where to find those keys
+local _pinnedRefresh = { depth = 0, castbars = {}, keys = {}, targets = {}, visited = {} }
+
+local function PinnedRefreshErrHandler(err)
+    return err
+end
+
+local function PinnedRefreshList(stack, depth)
+    local list = stack[depth]
+    if not list then
+        list = {}
+        stack[depth] = list
     end
+    return list
+end
+
+local function WipePinnedRefreshList(list)
+    for i = list and #list or 0, 1, -1 do list[i] = nil end
+end
+
+-- The castbars that are pinned right now. One that has gone since is no longer in pinnedCastbars, and one that has come
+-- since was pinned just then.
+local function ListPinnedCastbars()
+    local castbars = PinnedRefreshList(_pinnedRefresh.castbars, _pinnedRefresh.depth)
+    for frame in pairs(pinnedCastbars) do castbars[#castbars + 1] = frame end
+    return castbars
+end
+
+-- Runs body as a refresh of its own. visited: see there, nil for all of the castbars
+local function RunPinnedRefresh(body, visited)
+    local depth = _pinnedRefresh.depth + 1
+    _pinnedRefresh.depth, _pinnedRefresh.visited[depth] = depth, visited
+    local ok, err = xpcall(body, PinnedRefreshErrHandler)
+    WipePinnedRefreshList(_pinnedRefresh.castbars[depth])
+    WipePinnedRefreshList(_pinnedRefresh.keys[depth])
+    WipePinnedRefreshList(_pinnedRefresh.targets[depth])
+    _pinnedRefresh.depth, _pinnedRefresh.visited[depth] = depth - 1, nil
+    if not ok then
+        error(err, 0)
+    end
+end
+
+local function RunRefreshPinnedCastbarsBody()
+    local castbars = ListPinnedCastbars()
+    for i = 1, #castbars do
+        if pinnedCastbars[castbars[i]] then RefreshPinnedCastbar(castbars[i]) end
+    end
+end
+
+local function RefreshPinnedCastbars()
+    if next(pinnedCastbars) == nil then return end
+    RunPinnedRefresh(RunRefreshPinnedCastbarsBody)
+end
+
+local function IsListed(list, value)
+    for i = 1, #list do
+        if list[i] == value then return true end
+    end
+    return false
+end
+
+local function RunRefreshPinnedCastbarsForSubtreeBody()
+    local depth = _pinnedRefresh.depth
+    local appliedKeys = PinnedRefreshList(_pinnedRefresh.keys, depth)
+    local resolvedTargets = PinnedRefreshList(_pinnedRefresh.targets, depth)
+
+    -- visited is only up to this one until something else runs a subtree apply, which any look at a frame may do.
+    for key, mark in pairs(_pinnedRefresh.visited[depth]) do
+        if mark == true or mark == "root" then appliedKeys[#appliedKeys + 1] = key end
+    end
+    local resolveTarget = _G.QUI_ResolveAnchorTargetFrame
+    local hasResolvedTargets = false
+    if resolveTarget then
+        hasResolvedTargets = true
+        for i = 1, #appliedKeys do
+            local ok, targetFrame, isUnreadable = ns.SafeCall("best-effort-style", resolveTarget, appliedKeys[i])
+            -- Any of the castbars may be pinned to one that cannot be told right now, or is no longer the one of its key, so
+            -- all of them are refreshed.
+            if not ok or isUnreadable or not targetFrame then
+                hasResolvedTargets = false
+                break
+            end
+            resolvedTargets[i] = targetFrame
+        end
+    end
+    local castbars = ListPinnedCastbars()
+    for i = 1, #castbars do
+        local frame = castbars[i]
+        local target = pinnedCastbarTargetByFrame[frame]
+        if pinnedCastbars[frame] and (not target or not hasResolvedTargets or IsListed(resolvedTargets, target)
+            or IsListed(appliedKeys, pinnedCastbarTargetKeyByFrame[frame])
+            or IsListed(appliedKeys, GetCastbarAnchorKey(frame.unitKey)))
+        then
+            RefreshPinnedCastbar(frame)
+        end
+    end
+end
+
+local function RefreshPinnedCastbarsForSubtree(anchoring)
+    if next(pinnedCastbars) == nil then return end
+    if anchoring and anchoring._lastSubtreeApplied == false then return end
+    local visited = anchoring and anchoring._lastSubtreeVisited
+    if not visited then
+        RefreshPinnedCastbars()
+        return
+    end
+    RunPinnedRefresh(RunRefreshPinnedCastbarsForSubtreeBody, visited)
 end
 
 local function QueuePinnedCastbarRefresh()
@@ -739,9 +853,12 @@ pinnedCastbarEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 pinnedCastbarEvents:SetScript("OnEvent", QueuePinnedCastbarRefresh)
 if ns.QUI_Anchoring then
     hooksecurefunc(ns.QUI_Anchoring, "ApplyAllFrameAnchors", RefreshPinnedCastbars)
+    if ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        hooksecurefunc(ns.QUI_Anchoring, "ApplyFrameAnchorSubtree", RefreshPinnedCastbarsForSubtree)
+    end
 end
 
-local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offsetY, widthAdjustment, followCDMRows)
+local function PinCastbarToRestrictedTarget(anchorFrame, target, targetKey, offsetX, offsetY, widthAdjustment, followCDMRows)
     if not target or not nsHelpers.FrameMutationRestricted or not nsHelpers.PinFrameToTargetAbsolute then
         return false
     end
@@ -771,6 +888,8 @@ local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offset
     end
 
     pinnedCastbars[anchorFrame] = pin
+    pinnedCastbarTargetByFrame[anchorFrame] = target
+    pinnedCastbarTargetKeyByFrame[anchorFrame] = targetKey
     TrackPinnedCastbarTarget(target)
     hooksecurefunc(anchorFrame, "SetScale", QueuePinnedCastbarRefresh)
     if not pin() then
@@ -780,7 +899,7 @@ local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offset
     return true
 end
 
-local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, barHeight)
+local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, unitKey)
     local anchor = castSettings.anchor or "none"
 
     if anchorFrame.unitKey and _G.QUI_HasFrameAnchor and _G.QUI_HasFrameAnchor(GetCastbarAnchorKey(anchorFrame.unitKey)) then return end
@@ -798,7 +917,7 @@ local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, bar
             if (vs and vs.layoutDir) ~= "VERTICAL" then
                 bottomRowYOffset = QUICore:PixelRound((vs and vs.bottomRowYOffset) or 0, anchorFrame)
             end
-            if not PinCastbarToRestrictedTarget(anchorFrame, viewer, offsetX, offsetY, widthAdj, true) then
+            if not PinCastbarToRestrictedTarget(anchorFrame, viewer, anchor == "essential" and "cdmEssential" or "cdmUtility", offsetX, offsetY, widthAdj, true) then
                 anchorFrame:SetPoint("TOPLEFT", viewer, "BOTTOMLEFT", offsetX - widthAdj, offsetY + bottomRowYOffset)
                 anchorFrame:SetPoint("TOPRIGHT", viewer, "BOTTOMRIGHT", offsetX + widthAdj, offsetY + bottomRowYOffset)
             end
@@ -814,7 +933,7 @@ local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, bar
         local offsetY = QUICore:PixelRound(castSettings.offsetY or -25, anchorFrame)
         local widthAdj = QUICore:PixelRound(castSettings.widthAdjustment or 0, anchorFrame)
         if unitFrame then
-            if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, offsetX, offsetY, widthAdj) then
+            if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, GetUnitFrameAnchorKey(unitKey), offsetX, offsetY, widthAdj) then
                 anchorFrame:SetPoint("TOPLEFT", unitFrame, "BOTTOMLEFT", offsetX - widthAdj, offsetY)
                 anchorFrame:SetPoint("TOPRIGHT", unitFrame, "BOTTOMRIGHT", offsetX + widthAdj, offsetY)
             end
@@ -2161,7 +2280,7 @@ function QUI_Castbar:CreateCastbar(unitFrame, unit, unitKey)
     end
 
     SetCastbarSize(anchorFrame, castSettings, unitFrame, barHeight)
-    PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, barHeight)
+    PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, unitKey)
 
     local barColor = GetBarColor(unitKey, castSettings)
     anchorFrame.customColor = barColor
@@ -3249,7 +3368,7 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
     anchorFrame:SetSize(castWidth, barHeight)
 
     local widthAdjustment = (not castSettings.width or castSettings.width <= 0) and 0 or nil
-    if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, castSettings.offsetX or 0, castSettings.offsetY or -25, widthAdjustment) then
+    if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, "bossFrames", castSettings.offsetX or 0, castSettings.offsetY or -25, widthAdjustment) then
         QUICore:SetSnappedPoint(anchorFrame, "TOP", unitFrame, "BOTTOM", castSettings.offsetX or 0, castSettings.offsetY or -25)
     end
 
@@ -3667,6 +3786,8 @@ local function DestroyCastbar(castbar)
     castbar._noCastCheckGen = (castbar._noCastCheckGen or 0) + 1
     UnparkTimerDrivenCastbar(castbar)
     pinnedCastbars[castbar] = nil
+    pinnedCastbarTargetByFrame[castbar] = nil
+    pinnedCastbarTargetKeyByFrame[castbar] = nil
     CancelPendingCastRetry(castbar)
 
     ClearChannelTickState(castbar)
@@ -3678,6 +3799,9 @@ local function DestroyCastbar(castbar)
 
     castbar:Hide()
     castbar:ClearAllPoints()
+    -- Its anchor key goes on with the castbar built next.
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(castbar) end
 end
 
 QUI_Castbar.DestroyCastbar = DestroyCastbar

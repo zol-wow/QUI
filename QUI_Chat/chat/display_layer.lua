@@ -526,6 +526,9 @@ function Display.DeleteWindow(id)
     local win = table.remove(windows, id)
     if win.container.StopMovingOrSizing then win.container:StopMovingOrSizing() end
     win.container:Hide()
+    -- The next window takes over the anchor key, which must not bring this one back.
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(win.container) end
     win.smf:Clear()
     win.filter = nil
     framePool[#framePool + 1] = win

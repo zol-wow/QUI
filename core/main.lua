@@ -640,56 +640,71 @@ function QUICore:OnEnable()
         self:InitializePixelPerfect()
     end
 
-    ns._inInitSafeWindow = true
-
-    if self.ApplyUIScale then
-        self:ApplyUIScale()
-    elseif self.db.profile.general then
-        local savedScale = self.db.profile.general.uiScale
-        local scaleToApply
-        if savedScale and savedScale > 0 then
-            scaleToApply = savedScale
-        else
-            scaleToApply = ResolveSmartDefaultScale()
-            self.db.profile.general.uiScale = scaleToApply
-        end
-        UIParent:SetScale(scaleToApply)
-    end
-
-    self._preservedUIScale = UIParent:GetScale()
-    self._preservedPanelScale = self.db.profile.configPanelScale
-    self._preservedPanelAlpha = self.db.profile.configPanelAlpha
-
     local function ApplyFrameOverrides(force)
         if ns.QUI_Anchoring then
             ns.QUI_Anchoring:ApplyAllFrameAnchors(force)
         end
     end
 
-    if QUI.BuffBorders and QUI.BuffBorders.Init then
-        QUI.BuffBorders.Init()
-    end
+    ns._inInitSafeWindow = true
+    local initOk, initErr = xpcall(function()
+        if self.ApplyUIScale then
+            self:ApplyUIScale()
+        elseif self.db.profile.general then
+            local savedScale = self.db.profile.general.uiScale
+            local scaleToApply
+            if savedScale and savedScale > 0 then
+                scaleToApply = savedScale
+            else
+                scaleToApply = ResolveSmartDefaultScale()
+                self.db.profile.general.uiScale = scaleToApply
+            end
+            UIParent:SetScale(scaleToApply)
+        end
 
-    if ns.AddonLoader and ns.AddonLoader.LoadEnabledLODModulesEager then
-        ns.AddonLoader:LoadEnabledLODModulesEager()
-    end
+        self._preservedUIScale = UIParent:GetScale()
+        self._preservedPanelScale = self.db.profile.configPanelScale
+        self._preservedPanelAlpha = self.db.profile.configPanelAlpha
 
-    if self.Minimap and self.Minimap.InitializeOnce then
-        self.Minimap:InitializeOnce()
-    end
+        if QUI.BuffBorders and QUI.BuffBorders.Init then
+            QUI.BuffBorders.Init()
+        end
 
-    if self.InfoBar and self.InfoBar.ApplyAll then
-        self.InfoBar:ApplyAll()
-    end
+        if ns.AddonLoader and ns.AddonLoader.LoadEnabledLODModulesEager then
+            ns.AddonLoader:LoadEnabledLODModulesEager(true)
+        end
 
-    ApplyFrameOverrides(true)
+        if self.Minimap and self.Minimap.InitializeOnce then
+            self.Minimap:InitializeOnce()
+        end
 
+        if self.InfoBar and self.InfoBar.ApplyAll then
+            self.InfoBar:ApplyAll()
+        end
+
+        if ns.QUI_Anchoring and ns.QUI_Anchoring.RegisterAllFrameTargets then
+            if ns.SafeCall then
+                ns.SafeCall("best-effort-style", ns.QUI_Anchoring.RegisterAllFrameTargets, ns.QUI_Anchoring)
+            else
+                xpcall(function()
+                    ns.QUI_Anchoring:RegisterAllFrameTargets()
+                end, function(e) return e end)
+            end
+        end
+        ApplyFrameOverrides(true)
+    end, function(e)
+        return debug and debug.traceback and debug.traceback(e, 2) or e
+    end)
     ns._inInitSafeWindow = false
+    if not initOk then
+        error(initErr, 0)
+    end
 
     RunAfterFirstFrame(function()
         self:HookEditMode()
     end, 0.1)
 
+    local alertAnchorKeys = { "alertAnchor", "toastAnchor", "bnetToastAnchor" }
     RunAfterFirstFrame(function()
         if self.Alerts and self.db.profile.general then
             self.Alerts:Initialize()
@@ -700,7 +715,9 @@ function QUICore:OnEnable()
         if self.ApplyGlobalDefaultFont then
             self:ApplyGlobalDefaultFont()
         end
-        ApplyFrameOverrides()
+        if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+            ns.QUI_Anchoring:ApplyFrameAnchorSubtree(alertAnchorKeys)
+        end
     end, 0.2)
 
     RunAfterFirstFrame(function()
@@ -712,12 +729,7 @@ function QUICore:OnEnable()
         if RefreshBuffBorders then
             RefreshBuffBorders()
         end
-        ApplyFrameOverrides()
     end, 0.35)
-
-    RunAfterFirstFrame(function()
-        ApplyFrameOverrides()
-    end, 0.8)
 
     RunAfterFirstFrame(function()
         if ns.QUI_Anchoring then
@@ -886,15 +898,34 @@ function QUICore:HookEditMode()
 
     local combatEndFrame = CreateFrame("Frame")
     combatEndFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    combatEndFrame:SetScript("OnEvent", function(frame, event)
-        if event == "PLAYER_REGEN_ENABLED" then
-            C_Timer.After(0.3, function()
+    local combatEndPending = false
+    combatEndFrame:SetScript("OnEvent", function(_, event)
+        if event ~= "PLAYER_REGEN_ENABLED" then return end
+        local anchoring = ns.QUI_Anchoring
+        -- A secret that keeps a frame from its place may be gone by the time the timer looks again.
+        if not (anchoring and anchoring.HasPendingCombatWork
+            and (anchoring:HasPendingCombatWork() or anchoring:HasUnplacedFrames())) then
+            return
+        end
+        if combatEndPending then return end
+        combatEndPending = true
+        C_Timer.After(0.3, function()
+            combatEndPending = false
+            if InCombatLockdown and InCombatLockdown() then return end
+            local currentAnchoring = ns.QUI_Anchoring
+            if currentAnchoring and currentAnchoring.HasPendingCombatWork
+                and not currentAnchoring:HasPendingCombatWork() then
+                return
+            end
+            if currentAnchoring and currentAnchoring.RunCombatFallbackPass then
+                currentAnchoring:RunCombatFallbackPass()
+            else
                 local ApplyAllFrameAnchors = _G.QUI_ApplyAllFrameAnchors
                 if ApplyAllFrameAnchors then
                     ApplyAllFrameAnchors()
                 end
-            end)
-        end
+            end
+        end)
     end)
 end
 

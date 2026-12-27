@@ -313,7 +313,9 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
             lootFrame:ClearAllPoints()
             lootFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
         else
-            if _G.QUI_ApplyAllFrameAnchors then
+            if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+                ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootFrame")
+            elseif _G.QUI_ApplyAllFrameAnchors then
                 _G.QUI_ApplyAllFrameAnchors()
             end
         end
@@ -1203,10 +1205,14 @@ function Loot:Initialize()
     RestoreActiveRolls()
 end
 
+local LOOT_ANCHOR_KEYS = { "lootFrame", "lootRollAnchor" }
+
 function Loot:Refresh()
     local db = GetDB()
 
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree(LOOT_ANCHOR_KEYS)
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 
@@ -1294,7 +1300,9 @@ function Loot:ShowLootPreview()
 
     lootFrame:ClearAllPoints()
     lootFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootFrame")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 
@@ -1379,7 +1387,9 @@ function Loot:ShowRollPreview()
     local spacing = (db.lootRoll and db.lootRoll.spacing) or 4
     local maxFrames = (db.lootRoll and db.lootRoll.maxFrames) or 4
 
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootRollAnchor")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 

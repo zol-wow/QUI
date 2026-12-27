@@ -1472,6 +1472,8 @@ function CDMContainers_API:DeleteContainer(containerKey)
         frame:Hide()
         frame:ClearAllPoints()
         frame:SetParent(nil)
+        local anchoring = ns.QUI_Anchoring
+        if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(frame) end
         containers[containerKey] = nil
         viewerState[frame] = nil
     end
@@ -1564,6 +1566,38 @@ function CDMContainers_API:RegisterDynamicFrameResolver(containerKey, settings)
             category = "Cooldown Manager & Custom Tracker Bars",
             order = 100,
         })
+    end
+end
+
+function CDMContainers_API:ApplyAnchorSubtrees()
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.ApplyFrameAnchorSubtree then
+        local keys = self._anchorSubtreeKeys
+        if not keys then
+            keys = {}
+            self._anchorSubtreeKeys = keys
+        end
+        for i = #keys, 1, -1 do
+            keys[i] = nil
+        end
+        keys[1] = "cdmEssential"
+        keys[2] = "cdmUtility"
+        keys[3] = "buffIcon"
+        keys[4] = "buffBar"
+        local n = 4
+        for key in pairs(containers) do
+            if not BUILTIN_NAMES[key] then
+                n = n + 1
+                keys[n] = "cdmCustom_" .. key
+                if type(key) == "string" and key:sub(1, 10) == "customBar_" then
+                    n = n + 1
+                    keys[n] = "customTracker:" .. key:sub(11)
+                end
+            end
+        end
+        anchoring:ApplyFrameAnchorSubtree(keys)
+    elseif _G.QUI_ApplyAllFrameAnchors then
+        _G.QUI_ApplyAllFrameAnchors()
     end
 end
 
@@ -3155,7 +3189,9 @@ _G.QUI_OnEditModeEnterCDM = function()
         QUICore:ShowViewerOverlays()
     end
 
-    if _G.QUI_ApplyAllFrameAnchors then _G.QUI_ApplyAllFrameAnchors() end
+    if ns.CDMContainers and ns.CDMContainers.ApplyAnchorSubtrees then
+        ns.CDMContainers.ApplyAnchorSubtrees()
+    end
 end
 
 _G.QUI_OnEditModeExitCDM = function()
@@ -3178,8 +3214,8 @@ _G.QUI_OnEditModeExitCDM = function()
     RefreshAll()
 
     C_Timer.After(0.5, function()
-        if _G.QUI_ApplyAllFrameAnchors then
-            _G.QUI_ApplyAllFrameAnchors()
+        if ns.CDMContainers and ns.CDMContainers.ApplyAnchorSubtrees then
+            ns.CDMContainers.ApplyAnchorSubtrees()
         end
         UpdateAllLockedBars()
         if _G.QUI_UpdateCDMAnchoredUnitFrames then
@@ -3507,136 +3543,143 @@ function ownedEngine:Initialize()
     local previousInitSafeWindow = ns._inInitSafeWindow
     ns._inInitSafeWindow = true
 
-    if ns._OwnedGlows then
-        QUI.CustomGlows = ns._OwnedGlows
-        _G.QUI_RefreshCustomGlows = ns._OwnedGlows.RefreshAllGlows
-    end
-    if ns._OwnedSwipe then
-        QUI.CooldownSwipe = ns._OwnedSwipe
-        _G.QUI_RefreshCooldownSwipe = ns._OwnedSwipe.Apply
-        _G.QUI_RefreshCooldownEffects = ns._OwnedSwipe.Apply
-        ns.QUI_RefreshCDMReanchor = function()
-            RefreshAll()
+    local initSafeOk, initSafeErr = xpcall(function()
+        if ns._OwnedGlows then
+            QUI.CustomGlows = ns._OwnedGlows
+            _G.QUI_RefreshCustomGlows = ns._OwnedGlows.RefreshAllGlows
         end
-    end
-
-    if ns.Registry then
-        ns.Registry:Register("cooldownEffects", {
-            refresh = _G.QUI_RefreshCooldownEffects,
-            priority = 10,
-            group = "cooldowns",
-            importCategories = { "cdm" },
-        })
-        ns.Registry:Register("cooldownSwipe", {
-            refresh = _G.QUI_RefreshCooldownSwipe,
-            priority = 10,
-            group = "cooldowns",
-            importCategories = { "cdm" },
-        })
-        ns.Registry:Register("cooldownGlows", {
-            refresh = _G.QUI_RefreshCustomGlows,
-            priority = 10,
-            group = "cooldowns",
-            importCategories = { "cdm" },
-        })
-    end
-
-    if ns.CDMSpellData then
-        ns.CDMSpellData:Initialize()
-    end
-
-    local function RetrySnapshotBuiltInContainers(attempt)
-        if InCombatLockdown() then return end
-        if not ns.CDMSpellData then return end
-
-        local snapshotted = false
-        local allReady = true
-        for _, key in ipairs(BUILTIN_KEYS) do
-            local didSnapshot, snapshotReady = ns.CDMSpellData:SnapshotBlizzardCDM(key)
-            if didSnapshot then
-                snapshotted = true
-            end
-            if not snapshotReady then
-                allReady = false
+        if ns._OwnedSwipe then
+            QUI.CooldownSwipe = ns._OwnedSwipe
+            _G.QUI_RefreshCooldownSwipe = ns._OwnedSwipe.Apply
+            _G.QUI_RefreshCooldownEffects = ns._OwnedSwipe.Apply
+            ns.QUI_RefreshCDMReanchor = function()
+                RefreshAll()
             end
         end
 
-        if snapshotted then
-            RefreshAll()
+        if ns.Registry then
+            ns.Registry:Register("cooldownEffects", {
+                refresh = _G.QUI_RefreshCooldownEffects,
+                priority = 10,
+                group = "cooldowns",
+                importCategories = { "cdm" },
+            })
+            ns.Registry:Register("cooldownSwipe", {
+                refresh = _G.QUI_RefreshCooldownSwipe,
+                priority = 10,
+                group = "cooldowns",
+                importCategories = { "cdm" },
+            })
+            ns.Registry:Register("cooldownGlows", {
+                refresh = _G.QUI_RefreshCustomGlows,
+                priority = 10,
+                group = "cooldowns",
+                importCategories = { "cdm" },
+            })
         end
-        if not allReady and attempt < SPEC_TRACKING_MAX_RETRIES then
-            C_Timer.After(SPEC_TRACKING_RETRY_DELAY, function()
-                RetrySnapshotBuiltInContainers(attempt + 1)
+
+        if ns.CDMSpellData then
+            ns.CDMSpellData:Initialize()
+        end
+
+        local function RetrySnapshotBuiltInContainers(attempt)
+            if InCombatLockdown() then return end
+            if not ns.CDMSpellData then return end
+
+            local snapshotted = false
+            local allReady = true
+            for _, key in ipairs(BUILTIN_KEYS) do
+                local didSnapshot, snapshotReady = ns.CDMSpellData:SnapshotBlizzardCDM(key)
+                if didSnapshot then
+                    snapshotted = true
+                end
+                if not snapshotReady then
+                    allReady = false
+                end
+            end
+
+            if snapshotted then
+                RefreshAll()
+            end
+            if not allReady and attempt < SPEC_TRACKING_MAX_RETRIES then
+                C_Timer.After(SPEC_TRACKING_RETRY_DELAY, function()
+                    RetrySnapshotBuiltInContainers(attempt + 1)
+                end)
+            end
+        end
+
+        C_Timer.After(2.0, function()
+            RetrySnapshotBuiltInContainers(1)
+        end)
+
+        local ncdmDB = GetDB()
+        if ncdmDB then
+            for _, key in ipairs({"buff", "trackedBar"}) do
+                if ncdmDB[key] and ncdmDB[key].enabled == nil then
+                    ncdmDB[key].enabled = true
+                end
+            end
+        end
+
+        InitContainers()
+        InitBuffContainer()
+
+        initialized = true
+        NCDM.initialized = true
+
+        local specReadyNow = InitSpecTracking()
+        RegisterProfileCallbacks()
+
+        if ns.InvalidateCDMFrameCache then
+            ns.InvalidateCDMFrameCache()
+        end
+
+        self:BootstrapReanchorRuntime()
+
+        if specReadyNow then
+            RefreshAll(true)
+        else
+            specTrackingPendingRefresh = true
+        end
+
+        if ns.CDMContainers and ns.CDMContainers.ApplyAnchorSubtrees then
+            ns.CDMContainers.ApplyAnchorSubtrees()
+        end
+        UpdateAllLockedBars()
+
+        if _G.QUI_RefreshCDMVisibility and not ownedEngine._mouseSyncHooked then
+            ownedEngine._mouseSyncHooked = true
+            hooksecurefunc("QUI_RefreshCDMVisibility", function()
+                SyncAllContainerMouseStates(true)
             end)
         end
-    end
 
-    C_Timer.After(2.0, function()
-        RetrySnapshotBuiltInContainers(1)
-    end)
-
-    local ncdmDB = GetDB()
-    if ncdmDB then
-        for _, key in ipairs({"buff", "trackedBar"}) do
-            if ncdmDB[key] and ncdmDB[key].enabled == nil then
-                ncdmDB[key].enabled = true
+        local shouldShow = _G.QUI_ShouldCDMBeVisible and _G.QUI_ShouldCDMBeVisible()
+        local targetAlpha
+        if shouldShow then
+            targetAlpha = 1
+        else
+            local vis = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.cdmVisibility
+            targetAlpha = vis and vis.fadeOutAlpha or 0
+        end
+        for _, frame in pairs(containers) do
+            if frame and frame.SetAlpha then
+                frame:SetAlpha(targetAlpha)
             end
         end
-    end
-
-    InitContainers()
-    InitBuffContainer()
-
-    initialized = true
-    NCDM.initialized = true
-
-    local specReadyNow = InitSpecTracking()
-    RegisterProfileCallbacks()
-
-    if ns.InvalidateCDMFrameCache then
-        ns.InvalidateCDMFrameCache()
-    end
-
-    self:BootstrapReanchorRuntime()
-
-    if specReadyNow then
-        RefreshAll(true)
-    else
-        specTrackingPendingRefresh = true
-    end
-
-    if _G.QUI_ApplyAllFrameAnchors then
-        _G.QUI_ApplyAllFrameAnchors()
-    end
-    UpdateAllLockedBars()
-
-    if _G.QUI_RefreshCDMVisibility and not ownedEngine._mouseSyncHooked then
-        ownedEngine._mouseSyncHooked = true
-        hooksecurefunc("QUI_RefreshCDMVisibility", function()
-            SyncAllContainerMouseStates(true)
-        end)
-    end
-
-    local shouldShow = _G.QUI_ShouldCDMBeVisible and _G.QUI_ShouldCDMBeVisible()
-    local targetAlpha
-    if shouldShow then
-        targetAlpha = 1
-    else
-        local vis = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.cdmVisibility
-        targetAlpha = vis and vis.fadeOutAlpha or 0
-    end
-    for _, frame in pairs(containers) do
-        if frame and frame.SetAlpha then
-            frame:SetAlpha(targetAlpha)
+        SyncAllContainerMouseStates(true)
+        if _G.QUI_RefreshCDMVisibility then
+            _G.QUI_RefreshCDMVisibility()
         end
-    end
-    SyncAllContainerMouseStates(true)
-    if _G.QUI_RefreshCDMVisibility then
-        _G.QUI_RefreshCDMVisibility()
-    end
+    end, function(e)
+        return debug and debug.traceback and debug.traceback(e, 2) or e
+    end)
 
     inInitSafeWindow = false
     ns._inInitSafeWindow = previousInitSafeWindow
+    if not initSafeOk then
+        error(initSafeErr, 0)
+    end
 
     local function DrainPendingLoadoutSwitch(cacheConfigID)
         pendingLoadoutRefresh = false
@@ -3712,12 +3755,19 @@ function ownedEngine:Initialize()
                 local pewPreviousInitSafeWindow = ns._inInitSafeWindow
                 inInitSafeWindow = true
                 ns._inInitSafeWindow = true
-                RefreshAll(true)
-                if _G.QUI_ApplyAllFrameAnchors then
-                    _G.QUI_ApplyAllFrameAnchors()
-                end
+                local reloadOk, reloadErr = xpcall(function()
+                    RefreshAll(true)
+                end, function(e)
+                    return debug and debug.traceback and debug.traceback(e, 2) or e
+                end)
                 inInitSafeWindow = false
                 ns._inInitSafeWindow = pewPreviousInitSafeWindow
+                if not reloadOk then
+                    error(reloadErr, 0)
+                end
+                if ns.CDMContainers and ns.CDMContainers.ApplyAnchorSubtrees then
+                    ns.CDMContainers.ApplyAnchorSubtrees()
+                end
                 ResolveInitialLoadoutSlot()
             elseif isLogin then
                 ResolveInitialLoadoutSlot()
@@ -4378,6 +4428,7 @@ ns.CDMContainers = {
     RegisterDynamicLayoutElement = function(key, settings) return CDMContainers_API:RegisterDynamicLayoutElement(key, settings) end,
     GetGrowthAnchor = function(key) return CDMContainers_API:GetGrowthAnchor(key) end,
     SetGrowthAnchor = function(key, point) return CDMContainers_API:SetGrowthAnchor(key, point) end,
+    ApplyAnchorSubtrees = function() return CDMContainers_API:ApplyAnchorSubtrees() end,
     SyncSettingsFeatureLookups = SyncSettingsFeatureLookups,
     SaveActiveSpecProfile = function()
         if not specTrackingReady then return end

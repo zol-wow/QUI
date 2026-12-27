@@ -25,6 +25,7 @@ local function ReturnFalse()
 end
 
 Helpers.IsSecretValue = issecretvalue or ReturnFalse
+Helpers._noopIsSecretValue = (issecretvalue == nil) and ReturnFalse or nil
 
 local function HasSecretValueFallback(a, b, c, d, e, ...)
     if issecretvalue(a) or issecretvalue(b) or issecretvalue(c) or issecretvalue(d) or issecretvalue(e) then
@@ -94,29 +95,82 @@ local PIN_POINT_FRAC = {
     BOTTOMLEFT  = { 0,   0   }, BOTTOM = { 0.5, 0   }, BOTTOMRIGHT = { 1, 0   },
 }
 
+-- The second result is true for a secret.
 local function ReadGeom(value)
-    if issecretvalue and issecretvalue(value) then return nil end -- @secret-policy: reject-secret-value (geometry read degrades to nil)
+    if issecretvalue and issecretvalue(value) then return nil, true end -- @secret-policy: reject-secret-value (geometry read degrades to nil)
     if type(value) ~= "number" then return nil end
     return value
 end
 
-function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoint, offsetX, offsetY)
+-- Whether the fight keeps everybody from placing frame. On the way into the world that is allowed.
+local function IsOutOfReach(frame)
+    return InCombatLockdown and InCombatLockdown() and not ns._inInitSafeWindow and Helpers.FrameMutationRestricted(frame)
+end
+
+-- How often a module has claimed a frame, or let go of one. Any look at a frame may run code of others that does so, which
+-- nothing but this tells without asking around once more.
+Helpers.claimGen = 0
+
+-- Whether a pin may write to frame right now, see below. A frame that is asked whether it is out of reach may be claimed by
+-- that, so the answers only count when nobody has claimed anything in between. When that goes on and on it is left alone.
+local function MayPin(frame, wasOutOfReach, isTaken, key, owner)
+    for _ = 1, 8 do
+        if isTaken and isTaken(key, frame, owner) then return false end
+        if wasOutOfReach then return true end
+        local claimGen = Helpers.claimGen
+        local isOutOfReach = IsOutOfReach(frame)
+        if not isTaken or Helpers.claimGen == claimGen then return not isOutOfReach end
+    end
+    return false
+end
+
+-- Whether frame is pinned to px, py already, give or take half a pixel. frameToUI: its scale next to the one of the screen.
+-- What cannot be read says no.
+local function IsPinnedTo(frame, point, px, py, frameToUI)
+    if not frame.GetNumPoints or not frame.GetPoint then return false end
+    local numPts = frame:GetNumPoints()
+    if (issecretvalue and issecretvalue(numPts)) or numPts ~= 1 then return false end -- @secret-policy: reject-secret-value
+    local ok, p, rel, relP, cx, cy = pcall(frame.GetPoint, frame, 1)
+    if not ok or (issecretvalue and (issecretvalue(p) or issecretvalue(rel) or issecretvalue(relP))) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    if p ~= point or rel ~= UIParent or relP ~= "BOTTOMLEFT" then return false end
+    local nx, ny = ReadGeom(cx), ReadGeom(cy)
+    return nx ~= nil and ny ~= nil and math.abs(nx * frameToUI - px) <= 0.5 and math.abs(ny * frameToUI - py) <= 0.5
+end
+
+-- The same for whoever has px and py from PinFrameToTargetAbsolute.
+function Helpers.IsFramePinnedTo(frame, sourcePoint, px, py)
+    local fS, uiS = ReadGeom(frame:GetEffectiveScale()), ReadGeom(UIParent:GetEffectiveScale())
+    if not fS or not uiS or fS <= 0 or uiS == 0 then return false end
+    return IsPinnedTo(frame, PIN_POINT_FRAC[sourcePoint] and sourcePoint or "CENTER", px, py, fS / uiS)
+end
+
+-- Returns true, the position and whether frame was there already, or false and whether a secret was in the way. That one may
+-- pass. isTaken(key, frame, owner) says whether frame, or the owner that it goes with, is up to somebody else. That may run
+-- code of others, and so may any look at the target and any write. So right before each write it is asked again, and then
+-- whether the fight has put frame out of reach since. wasInReach: frame was not when the caller looked, so there is no way
+-- that it may be written to once it is. Any other caller that comes with a frame which is out of reach already knows that it
+-- is allowed.
+function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoint, offsetX, offsetY, forceClear, isTaken, key, owner, wasInReach)
     if not frame or not target then return false end
+    local wasOutOfReach = not wasInReach and IsOutOfReach(frame)
     local frac = PIN_POINT_FRAC[targetPoint] or PIN_POINT_FRAC.CENTER
     local srcPt = PIN_POINT_FRAC[sourcePoint] and sourcePoint or "CENTER"
 
-    local tL = ReadGeom(target:GetLeft())
-    local tR = ReadGeom(target:GetRight())
-    local tT = ReadGeom(target:GetTop())
-    local tB = ReadGeom(target:GetBottom())
-    if not (tL and tR and tT and tB) then return false end
+    local tL, secretL = ReadGeom(target:GetLeft())
+    local tR, secretR = ReadGeom(target:GetRight())
+    local tT, secretT = ReadGeom(target:GetTop())
+    local tB, secretB = ReadGeom(target:GetBottom())
+    if not (tL and tR and tT and tB) then return false, secretL or secretR or secretT or secretB end
 
-    local tS = ReadGeom(target:GetEffectiveScale())
-    if not tS or tS == 0 then return false end
-    local uiS = UIParent and ReadGeom(UIParent:GetEffectiveScale())
-    if not uiS or uiS == 0 then return false end
-    local fS = ReadGeom(frame:GetEffectiveScale())
-    if not fS or fS <= 0 then return false end
+    local tS, secretTS = ReadGeom(target:GetEffectiveScale())
+    if not tS or tS == 0 then return false, secretTS end
+    if not UIParent then return false end
+    local uiS, secretUIS = ReadGeom(UIParent:GetEffectiveScale())
+    if not uiS or uiS == 0 then return false, secretUIS end
+    local fS, secretFS = ReadGeom(frame:GetEffectiveScale())
+    if not fS or fS <= 0 then return false, secretFS end
     local k = tS / uiS
     local frameToUI = fS / uiS
 
@@ -124,17 +178,11 @@ function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoin
     local px = tL + (tR - tL) * frac[1] + (offsetX or 0)
     local py = tB + (tT - tB) * frac[2] + (offsetY or 0)
 
-    if frame.GetNumPoints and frame:GetNumPoints() == 1 and frame.GetPoint then
-        local ok2, p, rel, relP, cx, cy = pcall(frame.GetPoint, frame, 1)
-        if ok2 and p == srcPt and rel == UIParent and relP == "BOTTOMLEFT" then
-            local nx, ny = ReadGeom(cx), ReadGeom(cy)
-            if nx and ny and math.abs(nx * frameToUI - px) <= 0.5 and math.abs(ny * frameToUI - py) <= 0.5 then
-                return true, px, py
-            end
-        end
-    end
+    if not forceClear and IsPinnedTo(frame, srcPt, px, py, frameToUI) then return true, px, py, true end
 
+    if not MayPin(frame, wasOutOfReach, isTaken, key, owner) then return false end
     Helpers.BaseClearAllPoints(frame)
+    if not MayPin(frame, wasOutOfReach, isTaken, key, owner) then return false end
     Helpers.BaseSetPoint(frame, srcPt, UIParent, "BOTTOMLEFT", px / frameToUI, py / frameToUI)
     return true, px, py
 end
@@ -155,19 +203,26 @@ function Helpers.FrameIsAnchoringRestricted(frame)
     return restricted == true
 end
 
+-- Whether nobody but the client may write to frame in a fight. Either question may run code of others that changes the answer
+-- to the other one, or to itself from the next time on. So in a fight both of them are asked once more, the other way round:
+-- what the second one has brought about shows as well, as often as that is.
 function Helpers.FrameMutationRestricted(frame)
     if not frame then return false end
-    if frame.IsProtected then
-        local ok, answer = pcall(frame.IsProtected, frame)
-        if not ok then return true end
-        if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
-        if answer then return true end
-    end
-    if frame.IsAnchoringRestricted then
-        local ok, answer = pcall(frame.IsAnchoringRestricted, frame)
-        if not ok then return true end
-        if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
-        if answer then return true end
+    for i = 1, 4 do
+        if i == 1 or i == 4 then
+            if frame.IsProtected then
+                local ok, answer = pcall(frame.IsProtected, frame)
+                if not ok then return true end
+                if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
+                if answer then return true end
+            end
+        elseif frame.IsAnchoringRestricted then
+            local ok, answer = pcall(frame.IsAnchoringRestricted, frame)
+            if not ok then return true end
+            if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
+            if answer then return true end
+        end
+        if i == 2 and not (InCombatLockdown and InCombatLockdown()) then return false end
     end
     return false
 end

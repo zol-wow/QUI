@@ -1032,12 +1032,19 @@ function QUI_GFEM:EnableTestMode(previewType)
     end
 end
 
+-- The anchor keys of the group frames stand for the previews and movers only while those are open.
+local function RetireAnchoredFrame(frame)
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(frame) end
+end
+
 local function CleanupReuseContainers()
     for i = #reuseContainers, 1, -1 do
         local container = reuseContainers[i]
         reuseContainers[i] = nil
         container:Hide()
         container:SetParent(nil)
+        RetireAnchoredFrame(container)
     end
 end
 
@@ -1671,6 +1678,7 @@ function QUI_GFEM:DisableEditMode()
             SaveMoverPosition(mover)
         end
         mover:Hide()
+        RetireAnchoredFrame(mover)
     end
     StopAndHideMover(groupMover)
     StopAndHideMover(raidMover)

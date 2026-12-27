@@ -320,6 +320,15 @@ function Datapanels:DeletePanel(panelID)
     panel:Hide()
     panel:SetParent(nil)
 
+    local elementKey = "datapanel_" .. panelID
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.UnregisterAnchorTarget then
+        anchoring:UnregisterAnchorTarget(elementKey)
+    end
+    -- The saved anchor and the resolver stay behind, for a panel that is not coming back.
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(panel) end
+    self._deletedSubtreeKeys = self._deletedSubtreeKeys or {}
+    self._deletedSubtreeKeys[elementKey] = true
     self.activePanels[panelID] = nil
 end
 
@@ -365,29 +374,65 @@ function Datapanels:RefreshAll()
         end
     end
 
-    for panelID in pairs(self.activePanels) do
-        if not wanted[panelID] then
-            self:DeletePanel(panelID)
+    local subtreeKeys = self._anchorSubtreeKeys
+    if not subtreeKeys then
+        subtreeKeys = {}
+        self._anchorSubtreeKeys = subtreeKeys
+    end
+    for i = #subtreeKeys, 1, -1 do
+        subtreeKeys[i] = nil
+    end
+
+    local subtreeSeen = {}
+    if self._deletedSubtreeKeys then
+        for deletedKey in pairs(self._deletedSubtreeKeys) do
+            subtreeKeys[#subtreeKeys + 1] = deletedKey
+            subtreeSeen[deletedKey] = true
+            self._deletedSubtreeKeys[deletedKey] = nil
         end
     end
 
-    if not db or not db.panels then return end
+    for panelID in pairs(self.activePanels) do
+        if not wanted[panelID] then
+            self:DeletePanel(panelID)
+            local delKey = "datapanel_" .. panelID
+            if not subtreeSeen[delKey] then
+                subtreeKeys[#subtreeKeys + 1] = delKey
+                subtreeSeen[delKey] = true
+            end
+            if self._deletedSubtreeKeys then
+                self._deletedSubtreeKeys[delKey] = nil
+            end
+        end
+    end
 
-    for _, panelConfig in ipairs(db.panels) do
-        if panelConfig.id then
-            local panel = self.activePanels[panelConfig.id]
-            if panel then
-                panel.config = panelConfig
-                self:UpdatePanel(panelConfig.id)
-            else
-                self:CreatePanel(panelConfig.id, panelConfig)
+    if db and db.panels then
+        for _, panelConfig in ipairs(db.panels) do
+            if panelConfig.id then
+                local panel = self.activePanels[panelConfig.id]
+                if panel then
+                    panel.config = panelConfig
+                    self:UpdatePanel(panelConfig.id)
+                else
+                    self:CreatePanel(panelConfig.id, panelConfig)
+                end
+                local key = "datapanel_" .. panelConfig.id
+                if not subtreeSeen[key] then
+                    subtreeKeys[#subtreeKeys + 1] = key
+                    subtreeSeen[key] = true
+                end
             end
         end
     end
 
     self:RegisterFrameResolvers()
 
-    if _G.QUI_ApplyAllFrameAnchors then
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.ApplyFrameAnchorSubtree then
+        if #subtreeKeys > 0 then
+            anchoring:ApplyFrameAnchorSubtree(subtreeKeys)
+        end
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 end

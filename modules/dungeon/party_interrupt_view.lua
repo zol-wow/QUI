@@ -452,6 +452,8 @@ function View.Draw(config, members, preview)
     if host then
         local hidden = _G.QUI_IsFrameHiddenByAnchor and _G.QUI_IsFrameHiddenByAnchor("partyInterrupts")
         host:SetShown(count > 0 and not hidden)
+        local anchoring = ns.QUI_Anchoring
+        if anchoring then anchoring:NoteWanted(host, count > 0) end
     end
     for _, badge in pairs(plates) do
         if not badge.token and PaintPlate(badge, now) then running = true end

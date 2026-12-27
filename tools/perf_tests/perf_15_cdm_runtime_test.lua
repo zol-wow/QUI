@@ -6139,9 +6139,9 @@ do
             local utilsSrc = utilsFile:read("*a")
             utilsFile:close()
             for _, sub in ipairs({
-                { "frame:GetNumPoints%(%) == 1", "SecretEq(frame:GetNumPoints(), 1)" },
-                { "p == srcPt and rel == UIParent and relP == \"BOTTOMLEFT\"",
-                    "SecretEq(p, srcPt) and SecretEq(rel, UIParent) and SecretEq(relP, \"BOTTOMLEFT\")" },
+                { "numPts ~= 1 then", "not SecretEq(numPts, 1) then" },
+                { "p ~= point or rel ~= UIParent or relP ~= \"BOTTOMLEFT\"",
+                    "not SecretEq(p, point) or not SecretEq(rel, UIParent) or not SecretEq(relP, \"BOTTOMLEFT\")" },
             }) do
                 local count
                 utilsSrc, count = utilsSrc:gsub(sub[1], sub[2])
