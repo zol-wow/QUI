@@ -70,6 +70,9 @@ function History.Reset()
     generation = generation + 1
     undo, redo, gesture, externalEditor = {}, {}, nil, nil
     if activeEditor then activeEditor.pins = false end
+    if GUI.InvalidateSearchDBPathCache then
+        GUI:InvalidateSearchDBPathCache()
+    end
     Changed()
 end
 

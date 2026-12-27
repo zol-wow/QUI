@@ -336,6 +336,10 @@ function QUICore:OnProfileChanged(event, db, profileKey)
     end
     self._lastKnownProfile = effectiveProfileKey
 
+    if QUI and QUI.GUI and QUI.GUI.InvalidateSearchDBPathCache then
+        QUI.GUI:InvalidateSearchDBPathCache()
+    end
+
     if ns.CDMResolvers and ns.CDMResolvers._RebuildCatalog then
         ns.CDMResolvers._RebuildCatalog()
     end

@@ -15,7 +15,14 @@ SwingTimers.entries = {
 function SwingTimers.GetSettings(key)
     local core = Helpers.GetCore()
     local profile = core and core.db and core.db.profile
-    return profile and profile.swingTimers and profile.swingTimers[key]
+    local settings = profile and profile.swingTimers and profile.swingTimers[key]
+    if settings and type(key) == "string" and key ~= "" and not key:find(".", 1, true) then
+        local gui = _G.QUI and _G.QUI.GUI
+        if gui and gui._dbPathIndex and gui.RegisterSearchDBTablePath and not gui._dbPathIndex[settings] then
+            gui:RegisterSearchDBTablePath(settings, "profile.swingTimers." .. key)
+        end
+    end
+    return settings
 end
 
 function SwingTimers.IsEnabled()
