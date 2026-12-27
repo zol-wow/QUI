@@ -1107,12 +1107,36 @@ end
 do
     local gui = _G.QUI and _G.QUI.GUI
     if gui and type(gui.OnAccentChanged) == "function" then
-        gui:OnAccentChanged(function() CharacterChrome.RefreshTheme() end)
+        gui:OnAccentChanged(function()
+            if CharacterChrome.IsInitialized() then
+                CharacterChrome.RefreshTheme()
+            end
+        end)
     end
 end
 
+local function TryInitCharacterChrome()
+    if initialized then return end
+    local ownership = CharacterChrome.GetOwnership()
+    if ownership.shell == "none" and not ownership.tabs and not ownership.close and not ownership.popouts then
+        return
+    end
+    if _G.CharacterFrame and SkinBase and SkinBase.DeferUntilShown then
+        if SkinBase.DeferUntilShown(_G.CharacterFrame, CharacterChrome.Initialize) then
+            return
+        end
+    end
+    CharacterChrome.Initialize()
+end
+
+if ns.SkinDispatcher and type(ns.SkinDispatcher.RegisterHudActivator) == "function" then
+    ns.SkinDispatcher:RegisterHudActivator("characterChrome", TryInitCharacterChrome)
+end
+
+if ns.QUI_Modules and type(ns.QUI_Modules.Subscribe) == "function" then
+    ns.QUI_Modules:Subscribe("character", TryInitCharacterChrome)
+end
+
 if ns.WhenLoggedIn then
-    ns.WhenLoggedIn(function()
-        CharacterChrome.Initialize()
-    end)
+    ns.WhenLoggedIn(TryInitCharacterChrome)
 end

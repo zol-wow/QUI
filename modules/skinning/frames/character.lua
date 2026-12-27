@@ -478,7 +478,10 @@ local function SkinNativeSidePane(pane)
 end
 
 local function SkinNativeCharacterPanes()
-    if not IsSkinningEnabled() or not (ns.Client and ns.Client.isForever) then return end
+    if not IsSkinningEnabled() or not (ns.Client and ns.Client.isForever) then return false end
+    if CharacterFrame and SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(CharacterFrame, SkinNativeCharacterPanes) then
+        return
+    end
     for _, frame in pairs({ _G.SkillsFrame, _G.StatisticsFrame, _G.PVPRankFrame, _G.ReputationFrame, _G.TokenFrame,
         PaperDollFrame and PaperDollFrame.EquipmentManagerPane, PaperDollFrame and PaperDollFrame.TitleManagerPane }) do
         SkinBase.SkinFrameText(frame, { recurse = true })
@@ -944,20 +947,28 @@ _G.QUI_CharacterFrameSkinning = api
 
 _G.QUI_RefreshCharacterFrameColors = RefreshCharacterFrameColors
 
-if ns.Registry then
-    ns.Registry:Register("skinCharacter", {
-        refresh = _G.QUI_RefreshCharacterFrameColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
-    })
-end
-
 local characterFrameSkinningInitialized = false
 
+local characterRefreshDef = {
+    refresh = _G.QUI_RefreshCharacterFrameColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinCharacter", characterRefreshDef, {
+        isLoaded = function() return characterFrameSkinningInitialized end,
+    })
+elseif ns.Registry then
+    ns.Registry:Register("skinCharacter", characterRefreshDef)
+end
+
 local function InitializeCharacterFrameSkinning()
-    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+    if not IsSkinningEnabled() then return false end
     if characterFrameSkinningInitialized or not CharacterFrame then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(CharacterFrame, InitializeCharacterFrameSkinning) then
+        return
+    end
     characterFrameSkinningInitialized = true
 
     SetupCharacterFrameSkinning()
@@ -966,5 +977,5 @@ end
 
 SkinBase.OnAddOnLoaded("Blizzard_CharacterFrame", InitializeCharacterFrameSkinning, 0)
 SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", InitializeCharacterFrameSkinning, 0)
-SkinBase.OnAddOnLoaded("Blizzard_Statistics", SkinNativeCharacterPanes, 0)
-SkinBase.OnAddOnLoaded("Blizzard_TokenUI", SkinNativeCharacterPanes, 0)
+SkinBase.OnAddOnLoaded("Blizzard_Statistics", SkinNativeCharacterPanes, 0, { settingKey = "skinCharacterFrame" })
+SkinBase.OnAddOnLoaded("Blizzard_TokenUI", SkinNativeCharacterPanes, 0, { settingKey = "skinCharacterFrame" })

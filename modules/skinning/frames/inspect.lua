@@ -311,8 +311,8 @@ local function StyleInspectSupplementalFrames()
 end
 
 local function SetupInspectFrameSkinning()
-    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
-    if not IsSkinningEnabled() then return end
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
+    if not IsSkinningEnabled() then return false end
     if not InspectFrame then return end
 
     CreateOrUpdateBackground()
@@ -378,13 +378,23 @@ _G.QUI_InspectFrameSkinning = api
 
 _G.QUI_RefreshInspectColors = RefreshInspectFrameColors
 
-if ns.Registry then
-    ns.Registry:Register("skinInspectFrame", {
-        refresh = _G.QUI_RefreshInspectColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local inspectRefreshDef = {
+    refresh = _G.QUI_RefreshInspectColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinInspectFrame", inspectRefreshDef, {
+        addons = "Blizzard_InspectUI",
+        isLoaded = function()
+            return customBg ~= nil
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinInspectFrame", inspectRefreshDef)
 end
 
-SkinBase.OnAddOnLoaded("Blizzard_InspectUI", SetupInspectFrameSkinning)
+SkinBase.OnAddOnLoaded("Blizzard_InspectUI", SetupInspectFrameSkinning, 0, {
+    settingKey = { key = "skinInspectFrame", defaultOn = true },
+})

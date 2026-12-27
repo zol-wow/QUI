@@ -3942,29 +3942,96 @@ local function HookCharacterFrame()
             (frameState[CharacterFrame] or EMPTY).settingsPanel:Hide()
         end
     end)
+
+    -- Lazy-load catch-up: when QUI_SkinningPanels loads on CharacterFrame's
+    -- first OnShow, PaperDollFrame is already visible so its OnShow hook missed
+    -- the triggering open. Initialize layout and overlays immediately.
+    if CharacterFrame:IsShown() and GetSettings().enabled then
+        if PaperDollFrame and PaperDollFrame:IsShown() then
+            local curSettings = GetSettings()
+            RestoreCharacterPanePopouts()
+            SelectCharacterStatsSidebarTab()
+            RestoreCharacterTabPositions()
+            if ns.Client and ns.Client.isForever and CharacterFrame.GetTitleText then
+                local title = CharacterFrame:GetTitleText()
+                if title then title:Hide() end
+            end
+            SetCharacterFrameScale(1.30 * (curSettings.panelScale or 1.0))
+            if not layoutApplied then
+                ApplyCharacterPaneLayout()
+                InitializeCharacterOverlays()
+            end
+            if IsSkinningHandlingBackground() then
+                local skinningAPI = _G.QUI_CharacterFrameSkinning
+                if skinningAPI and skinningAPI.SetExtended then
+                    skinningAPI.SetExtended(true)
+                end
+            else
+                if customBg then customBg:Show() end
+                if CharacterFramePortrait then CharacterFramePortrait:Hide() end
+                if CharacterFrame.Background then CharacterFrame.Background:Hide() end
+                if CharacterFrame.NineSlice then CharacterFrame.NineSlice:Hide() end
+                if CharacterFrameBg then CharacterFrameBg:Hide() end
+            end
+            MaskNativeStatsPane()
+            if statsPanel then statsPanel:Show() end
+            for _, overlay in pairs(slotOverlays) do
+                if overlay then overlay:Show() end
+            end
+            if (frameState[CharacterFrame] or EMPTY).ilvlDisplay then (frameState[CharacterFrame] or EMPTY).ilvlDisplay:Show() end
+            if (frameState[CharacterFrame] or EMPTY).centerILvl then (frameState[CharacterFrame] or EMPTY).centerILvl:Show() end
+            if (frameState[CharacterFrame] or EMPTY).gearBtn then (frameState[CharacterFrame] or EMPTY).gearBtn:Show() end
+            ScheduleUpdate()
+            if #allEquipmentSlots > 0 and UpdateEquipmentSlotBorder then
+                C_Timer.After(0.05, function()
+                    RefreshEquipmentSlotBorders()
+                end)
+            end
+            RunAfterCharacterPaneLayoutTick(function()
+                if statsPanel then
+                    if ns.Client and ns.Client.isForever then
+                        UpdateStatsPanel(statsPanel, "player")
+                    else
+                        statsPanel:Show()
+                    end
+                end
+            end)
+        else
+            HideCustomElements()
+        end
+    end
 end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
-eventFrame:RegisterEvent("UPDATE_INVENTORY_DURABILITY")
-eventFrame:RegisterEvent("SOCKET_INFO_UPDATE")
-eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-eventFrame:RegisterUnitEvent("UNIT_STATS", "player")
-eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-eventFrame:RegisterEvent("INSPECT_READY")
-eventFrame:RegisterEvent("PLAYER_AVG_ITEM_LEVEL_UPDATE")
-eventFrame:RegisterEvent("ENCOUNTER_START")
-eventFrame:RegisterEvent("ENCOUNTER_END")
-eventFrame:RegisterEvent("CHALLENGE_MODE_START")
-eventFrame:RegisterEvent("CHALLENGE_MODE_COMPLETED")
-eventFrame:RegisterEvent("CHALLENGE_MODE_RESET")
-eventFrame:RegisterEvent("PVP_MATCH_ACTIVE")
+local characterEventsRegistered = false
+
+local function RegisterCharacterPaneEvents()
+    if characterEventsRegistered then return end
+    if ns and ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+    if GetSettings and not GetSettings().enabled then return end
+    characterEventsRegistered = true
+    eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+    eventFrame:RegisterEvent("UPDATE_INVENTORY_DURABILITY")
+    eventFrame:RegisterEvent("SOCKET_INFO_UPDATE")
+    eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+    eventFrame:RegisterUnitEvent("UNIT_STATS", "player")
+    eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    eventFrame:RegisterEvent("INSPECT_READY")
+    eventFrame:RegisterEvent("PLAYER_AVG_ITEM_LEVEL_UPDATE")
+    eventFrame:RegisterEvent("ENCOUNTER_START")
+    eventFrame:RegisterEvent("ENCOUNTER_END")
+    eventFrame:RegisterEvent("CHALLENGE_MODE_START")
+    eventFrame:RegisterEvent("CHALLENGE_MODE_COMPLETED")
+    eventFrame:RegisterEvent("CHALLENGE_MODE_RESET")
+    eventFrame:RegisterEvent("PVP_MATCH_ACTIVE")
+end
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 == "Blizzard_CharacterFrame" or arg1 == "Blizzard_UIPanels_Game" then
             HookCharacterFrame()
+            RegisterCharacterPaneEvents()
         end
     elseif event == "PLAYER_EQUIPMENT_CHANGED" or event == "UPDATE_INVENTORY_DURABILITY" or
            event == "SOCKET_INFO_UPDATE" or event == "PLAYER_SPECIALIZATION_CHANGED" or
@@ -3975,7 +4042,9 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         ScheduleUpdate()
     elseif event == "PLAYER_ENTERING_WORLD" then
         C_Timer.After(0.5, function()
-            if CharacterFrame then
+            if ns and ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+            if CharacterFrame and GetSettings().enabled then
+                RegisterCharacterPaneEvents()
                 HookCharacterFrame()
                 ScheduleUpdate()
             end
@@ -3985,14 +4054,43 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
     end
 end)
 
+local function InitializeCharacterPaneHooks()
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
+    if not GetSettings().enabled then return false end
+    local skinBase = GetSkinBase()
+    if CharacterFrame and skinBase and skinBase.DeferUntilShown then
+        if skinBase.DeferUntilShown(CharacterFrame, InitializeCharacterPaneHooks) then
+            return
+        end
+    end
+    RegisterCharacterPaneEvents()
+    HookCharacterFrame()
+end
+
+local function IsCharacterPaneEnabled()
+    return GetSettings().enabled and true or false
+end
+
 if ns.WhenLoggedIn then
+    local skinBase = GetSkinBase()
+    if skinBase and skinBase.OnAddOnLoaded then
+        eventFrame:UnregisterEvent("ADDON_LOADED")
+        local charPaneOpts = { settingKey = IsCharacterPaneEnabled }
+        skinBase.OnAddOnLoaded("Blizzard_CharacterFrame", InitializeCharacterPaneHooks, 0, charPaneOpts)
+        skinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", InitializeCharacterPaneHooks, 0, charPaneOpts)
+    end
     ns.WhenLoggedIn(function()
-        C_Timer.After(0.5, function()
-            if CharacterFrame then
-                HookCharacterFrame()
-                ScheduleUpdate()
-            end
-        end)
+        if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+        if not GetSettings().enabled then return end
+        if CharacterFrame and CharacterFrame:IsShown() then
+            C_Timer.After(0.5, function()
+                if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+                if CharacterFrame and CharacterFrame:IsShown() and GetSettings().enabled then
+                    InitializeCharacterPaneHooks()
+                    ScheduleUpdate()
+                end
+            end)
+        end
     end)
 end
 
@@ -4008,6 +4106,19 @@ _G.QUI_RefreshCharacterPane = function()
     ScheduleUpdate()
 end
 -- <<< QUI_TEST_EXTRACT character_refresh_gate
+do
+    local baseRefreshCharacterPane = _G.QUI_RefreshCharacterPane
+    _G.QUI_RefreshCharacterPane = function()
+        local settings = GetSettings()
+        if settings.enabled and CharacterFrame then
+            InitializeCharacterPaneHooks()
+            if not characterFrameHooked then
+                return
+            end
+        end
+        return baseRefreshCharacterPane()
+    end
+end
 
 QUI.CharacterPane = {
     Refresh = function()

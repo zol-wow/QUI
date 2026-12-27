@@ -601,12 +601,37 @@ end
 local startupHooksComplete = false
 local function InstallStartupHooks()
     if startupHooksComplete then return true end
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
 
-    HookStaticPopups()
-    local contextReady = HookContextMenus()
-    local legacyReady = HookLegacyDropdowns()
-    startupHooksComplete = contextReady and legacyReady
+    local wantPopups = StaticPopupsEnabled()
+    local wantMenus = ContextMenusEnabled()
+    if not wantPopups and not wantMenus then return false end
+
+    local popupsReady = true
+    if wantPopups then
+        HookStaticPopups()
+    else
+        popupsReady = false
+    end
+
+    local contextReady = true
+    local legacyReady = true
+    if wantMenus then
+        contextReady = HookContextMenus()
+        legacyReady = HookLegacyDropdowns()
+    else
+        contextReady = false
+        legacyReady = false
+    end
+
+    startupHooksComplete = popupsReady and contextReady and legacyReady
     return startupHooksComplete
 end
 
-if ns.WhenLoggedIn then ns.WhenLoggedIn(InstallStartupHooks) end
+if ns.SkinDispatcher and ns.SkinDispatcher.RegisterHudActivator then
+    ns.SkinDispatcher:RegisterHudActivator("popups", function(enabled)
+        if enabled then InstallStartupHooks() end
+    end)
+elseif ns.WhenLoggedIn then
+    ns.WhenLoggedIn(InstallStartupHooks)
+end

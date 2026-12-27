@@ -10,6 +10,7 @@ local ICON_BUTTON_BG_BOOST = 0.04
 local mailRefreshHooksInstalled = false
 
 local function IsSettingEnabled(key)
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
     local core = GetCore()
     local settings = core and core.db and core.db.profile and core.db.profile.general
     return settings and settings[key]
@@ -386,9 +387,9 @@ local function HookMailRefreshes()
 end
 
 local function SkinMail()
-    if not IsSettingEnabled("skinMail") then return end
+    if not IsSettingEnabled("skinMail") then return false end
     local frame = _G.MailFrame
-    if not frame then return end
+    if not frame then return false end
     if SkinBase.DeferUntilShown(frame, SkinMail) then return end
     HookMailRefreshes()
 
@@ -419,13 +420,21 @@ local function RefreshMail()
 end
 
 _G.QUI_RefreshMailColors = RefreshMail
-if ns.Registry then
-    ns.Registry:Register("skinMail", {
-        refresh = RefreshMail,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local mailRefreshDef = {
+    refresh = RefreshMail,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinMail", mailRefreshDef, {
+        addons = "Blizzard_MailFrame",
+        isLoaded = function()
+            return _G.MailFrame ~= nil and SkinBase.IsSkinned(_G.MailFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinMail", mailRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_MailFrame", SkinMail, 0)

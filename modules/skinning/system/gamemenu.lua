@@ -1,7 +1,5 @@
 local _, ns = ...
 
-if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
-
 local Helpers = ns.Helpers
 local GetCore = Helpers.GetCore
 local SkinBase = ns.SkinBase
@@ -260,7 +258,8 @@ local function OnInitButtons(menu)
     if not settings then return end
     if not menu or not menu.buttonPool then return end
 
-    local skin = settings.skinGameMenu
+    local skinningEnabled = not ns.IsSkinningEnabled or ns.IsSkinningEnabled()
+    local skin = settings.skinGameMenu and skinningEnabled
     local wantButtons = settings.addQUIButton ~= false or settings.addEditModeButton ~= false
     if not skin and not wantButtons then return end
 
@@ -344,14 +343,37 @@ if ns.Registry then
     })
 end
 
+local function ShouldInstallGameMenuHook()
+    local settings = GetGeneralSettings()
+    if not settings then return true end
+    local skinningEnabled = not ns.IsSkinningEnabled or ns.IsSkinningEnabled()
+    local wantSkin = skinningEnabled and settings.skinGameMenu
+    local wantButtons = settings.addQUIButton ~= false or settings.addEditModeButton ~= false
+    return (wantSkin or wantButtons) and true or false
+end
+
 local function Install()
     if installed or not GameMenuFrame then return end
+    if not ShouldInstallGameMenuHook() then return end
     installed = true
     hooksecurefunc(GameMenuFrame, "InitButtons", OnInitButtons)
 end
 
-if GameMenuFrame then
+local gameMenuOpts = {
+    gateSkinning = false,
+    deferInCombat = false,
+    settingKey = ShouldInstallGameMenuHook,
+}
+
+if ns.SkinDispatcher and SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_GameMenu", Install, 0, gameMenuOpts)
+    if ns.WhenLoggedIn then
+        ns.WhenLoggedIn(Install)
+    end
+elseif GameMenuFrame then
     Install()
+elseif SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_GameMenu", Install, 0, gameMenuOpts)
 else
     local loader = CreateFrame("Frame")
     loader:RegisterEvent("ADDON_LOADED")

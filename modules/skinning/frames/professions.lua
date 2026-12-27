@@ -690,7 +690,7 @@ local function SkinForeverProfessionOverview(frame)
 end
 
 local function SkinProfessions()
-    if not IsEnabled() then return end
+    if not IsEnabled() then return false end
 
     local frame = _G.ProfessionsFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
@@ -829,13 +829,22 @@ end
 
 _G.QUI_RefreshProfessionsColors = RefreshProfessionsColors
 
-if ns.Registry then
-    ns.Registry:Register("skinProfessions", {
-        refresh = _G.QUI_RefreshProfessionsColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local professionsRefreshDef = {
+    refresh = _G.QUI_RefreshProfessionsColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinProfessions", professionsRefreshDef, {
+        addons = { "Blizzard_Professions", "Blizzard_ProfessionsBook" },
+        isLoaded = function()
+            return (_G.ProfessionsFrame ~= nil and SkinBase.IsSkinned(_G.ProfessionsFrame))
+                or (_G.ProfessionsBookFrame ~= nil and SkinBase.IsSkinned(_G.ProfessionsBookFrame))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinProfessions", professionsRefreshDef)
 end
 
 local function StyleProfessionBookRow(row)

@@ -62,28 +62,53 @@ local function StyleDelvesAbilities(frame)
 end
 
 local function SkinDelvesCompanion()
-    if not IsSettingEnabled("skinDelves") then return end
-    SkinDelvesFrame(_G.DelvesCompanionConfigurationFrame)
-    StyleDelvesAbilities(_G.DelvesCompanionAbilityListFrame)
+    if not IsSettingEnabled("skinDelves") then return false end
+    local frame = _G.DelvesCompanionConfigurationFrame
+    if frame and not SkinBase.IsSkinned(frame) then
+        if SkinBase.DeferUntilShown(frame, SkinDelvesCompanion) then return end
+        SkinDelvesFrame(frame)
+    end
+    local abilities = _G.DelvesCompanionAbilityListFrame
+    if abilities and not SkinBase.GetFrameData(abilities, "qDelvesAbilitiesHooked") then
+        if SkinBase.DeferUntilShown(abilities, SkinDelvesCompanion) then return end
+        StyleDelvesAbilities(abilities)
+    end
 end
 
 local function SkinDelvesDifficulty()
-    if not IsSettingEnabled("skinDelves") then return end
-    SkinDelvesFrame(_G.DelvesDifficultyPickerFrame)
+    if not IsSettingEnabled("skinDelves") then return false end
+    local frame = _G.DelvesDifficultyPickerFrame
+    if frame and not SkinBase.IsSkinned(frame) then
+        if SkinBase.DeferUntilShown(frame, SkinDelvesDifficulty) then return end
+        SkinDelvesFrame(frame)
+    end
 end
 
 local function RefreshDelves()
     SkinBase.RefreshFrameBackdropColors(_G.DelvesCompanionConfigurationFrame)
     SkinBase.RefreshFrameBackdropColors(_G.DelvesDifficultyPickerFrame)
-    if IsSettingEnabled("skinDelves") then StyleDelvesAbilities(_G.DelvesCompanionAbilityListFrame) end
+    local abilities = _G.DelvesCompanionAbilityListFrame
+    if IsSettingEnabled("skinDelves") and abilities and SkinBase.GetFrameData(abilities, "qDelvesAbilitiesHooked") then
+        StyleDelvesAbilities(abilities)
+    end
 end
-if ns.Registry then
-    ns.Registry:Register("skinDelves", {
-        refresh = RefreshDelves,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local delvesRefreshDef = {
+    refresh = RefreshDelves,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinDelves", delvesRefreshDef, {
+        addons = { "Blizzard_DelvesCompanionConfiguration", "Blizzard_DelvesDifficultyPicker" },
+        isLoaded = function()
+            return (_G.DelvesCompanionConfigurationFrame and SkinBase.IsSkinned(_G.DelvesCompanionConfigurationFrame))
+                or (_G.DelvesDifficultyPickerFrame and SkinBase.IsSkinned(_G.DelvesDifficultyPickerFrame))
+                or (_G.DelvesCompanionAbilityListFrame and SkinBase.GetFrameData(_G.DelvesCompanionAbilityListFrame, "qDelvesAbilitiesHooked"))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinDelves", delvesRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_DelvesCompanionConfiguration", SkinDelvesCompanion, 0)

@@ -227,17 +227,144 @@ local function ResolveLiveUnit(guid, preferredUnit)
 end
 
 local function IsMainHand2H(unit)
+    if type(GetInventoryItemLink) ~= "function" then return false end
     local itemLink = GetInventoryItemLink(unit, INVSLOT_MAINHAND)
-    if not itemLink then return false end
+    if Helpers.IsSecretValue(itemLink) or not itemLink then return false end
+    if not (C_Item and C_Item.GetItemInfo) then return false end
 
     local ok, _, _, _, _, _, _, _, _, equipSlot = pcall(C_Item.GetItemInfo, itemLink)
-    if not ok then return false end
+    if not ok or Helpers.IsSecretValue(equipSlot) then return false end
     return equipSlot == "INVTYPE_2HWEAPON"
 end
 
+local TOOLTIP_LINE_TYPE_ITEM_LEVEL = Enum and Enum.TooltipDataLineType and Enum.TooltipDataLineType.ItemLevel or 31
+
+local function CleanTooltipText(text)
+    if Helpers.IsSecretValue(text) or text == nil then return "" end
+    if type(text) ~= "string" then text = tostring(text) end
+
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+    text = text:gsub("|r", "")
+    text = text:gsub("|A.-|a", "")
+    text = text:gsub("|T.-|t", "")
+    return text:match("^%s*(.-)%s*$") or ""
+end
+
+local function ReadableNumber(value)
+    if Helpers.IsSecretValue(value) or value == nil then return nil end
+    return tonumber(value)
+end
+
+local function GetItemIDFromLink(itemLink)
+    if Helpers.IsSecretValue(itemLink) or not itemLink then return nil end
+
+    if GetItemInfoInstant then
+        local ok, itemID = ns.SafeCall("best-effort-style", GetItemInfoInstant, itemLink)
+        itemID = ok and ReadableNumber(itemID) or nil
+        if itemID and itemID > 0 then return itemID end
+    end
+
+    if type(itemLink) == "string" then
+        return tonumber(itemLink:match("item:(%d+)"))
+    end
+
+    return nil
+end
+
+local function CanAccessTableSafe(tbl)
+    if Helpers and Helpers.CanAccessTable then
+        return Helpers.CanAccessTable(tbl)
+    end
+    return canaccesstable == nil or canaccesstable(tbl)
+end
+
+local function GetInventoryTooltipData(unit, slotId)
+    if not (C_TooltipInfo and C_TooltipInfo.GetInventoryItem) then return nil end
+
+    local ok, tooltipData = ns.SafeCall("best-effort-style", C_TooltipInfo.GetInventoryItem, unit, slotId)
+    if not ok or Helpers.IsSecretValue(tooltipData) then return nil end
+    if type(tooltipData) ~= "table" or not CanAccessTableSafe(tooltipData) then return nil end
+    if Helpers.IsSecretValue(tooltipData.lines) or type(tooltipData.lines) ~= "table" or not CanAccessTableSafe(tooltipData.lines) then return nil end
+
+    return tooltipData
+end
+
+local function MatchItemLevelText(text)
+    text = CleanTooltipText(text)
+    if text == "" then return nil end
+
+    local pattern = ITEM_LEVEL and ITEM_LEVEL:gsub("%%d", "(%%d+)") or "Item Level (%d+)"
+    local ilvl = text:match(pattern)
+    ilvl = ReadableNumber(ilvl)
+    return ilvl and ilvl > 0 and ilvl or nil
+end
+
+local function FallbackGetSlotItemLevel(unit, slotId)
+    if not unit or not slotId or type(GetInventoryItemLink) ~= "function" then return nil end
+    local okLink, itemLink = ns.SafeCall("best-effort-style", GetInventoryItemLink, unit, slotId)
+    if not okLink or Helpers.IsSecretValue(itemLink) or not itemLink then return nil end
+
+    local itemID = GetItemIDFromLink(itemLink)
+    if itemID and C_Item and C_Item.RequestLoadItemDataByID then
+        local cached = true
+        if C_Item.IsItemDataCachedByID then
+            local ok, isCached = ns.SafeCall("best-effort-style", C_Item.IsItemDataCachedByID, itemID)
+            cached = ok and isCached
+        end
+        if not cached then
+            C_Item.RequestLoadItemDataByID(itemID)
+        end
+    end
+
+    if C_Item and C_Item.GetDetailedItemLevelInfo then
+        local ok, actualItemLevel, _, sparseItemLevel = ns.SafeCall("best-effort-style", C_Item.GetDetailedItemLevelInfo, itemLink)
+        if ok then
+            actualItemLevel = ReadableNumber(actualItemLevel)
+            if actualItemLevel and actualItemLevel > 0 then
+                return actualItemLevel
+            end
+            sparseItemLevel = ReadableNumber(sparseItemLevel)
+            if sparseItemLevel and sparseItemLevel > 0 then
+                return sparseItemLevel
+            end
+        end
+    end
+
+    if C_Item and C_Item.GetItemInfo then
+        local ok, _, _, _, ilvl = ns.SafeCall("best-effort-style", C_Item.GetItemInfo, itemLink)
+        ilvl = ok and ReadableNumber(ilvl) or nil
+        if ilvl and ilvl > 0 then
+            return ilvl
+        end
+    end
+
+    local tooltipData = GetInventoryTooltipData(unit, slotId)
+    if tooltipData then
+        for _, line in ipairs(tooltipData.lines) do
+            if not Helpers.IsSecretValue(line) and type(line) == "table" and CanAccessTableSafe(line) then
+                local lineType = ReadableNumber(line.type)
+                if lineType == TOOLTIP_LINE_TYPE_ITEM_LEVEL then
+                    local ilvl = MatchItemLevelText(line.leftText)
+                    if ilvl then return ilvl end
+                end
+            end
+        end
+        for _, line in ipairs(tooltipData.lines) do
+            if not Helpers.IsSecretValue(line) and type(line) == "table" and CanAccessTableSafe(line) then
+                local ilvl = MatchItemLevelText(line.leftText)
+                if ilvl then return ilvl end
+            end
+        end
+    end
+
+    return nil
+end
+
+TooltipInspect.GetSlotItemLevel = FallbackGetSlotItemLevel
+
 local function CalculateFallbackItemLevel(unit)
     local shared = ns.QUI and ns.QUI.CharacterShared
-    local getSlotItemLevel = shared and shared.GetSlotItemLevel
+    local getSlotItemLevel = (shared and shared.GetSlotItemLevel) or FallbackGetSlotItemLevel
     if not getSlotItemLevel then return nil end
 
     local totalItemLevel = 0
@@ -409,6 +536,91 @@ local function AbandonForUserInspect()
     queuedRequest = nil
 end
 
+-- Eager Blizzard_InspectUI secret-value guard (independent of skinning/character toggles):
+-- Prevents Blizzard's InspectGuildFrame from throwing when C_PaperDollInfo.GetInspectGuildInfo
+-- returns a secret guild name in restricted Midnight content, even if QUI_SkinningPanels never loads.
+local inspectGuildGuardPatched = setmetatable({}, { __mode = "k" })
+
+local function ClearInspectGuildFrame(guildFrame)
+    if guildFrame.guildName then guildFrame.guildName:SetText("") end
+    if guildFrame.guildRealmName then guildFrame.guildRealmName:SetText("") end
+    if guildFrame.guildLevel then guildFrame.guildLevel:SetText("") end
+    if guildFrame.guildNumMembers then guildFrame.guildNumMembers:SetText("") end
+    local points = guildFrame.Points
+    if points and points.SumText then points.SumText:SetText("") end
+end
+
+local function ShouldSkipInspectGuildUpdate()
+    local inspectFrame = _G.InspectFrame
+    local unit = inspectFrame and inspectFrame.unit
+    local infoApi = _G.C_PaperDollInfo
+    if not unit or not (infoApi and infoApi.GetInspectGuildInfo) then
+        return false
+    end
+    local ok, _, _, guildName = ns.SafeCall("secret-probe", infoApi.GetInspectGuildInfo, unit)
+    if not ok then
+        return false
+    end
+    if Helpers.IsSecretValue(guildName) then
+        return true -- @secret-policy: skip-update-when-unknown
+    end
+    return not guildName or guildName == ""
+end
+
+local function PatchInspectGuildNilGuard()
+    local guildFrame = _G.InspectGuildFrame
+    if not guildFrame or inspectGuildGuardPatched[guildFrame] then
+        return
+    end
+    local sb = ns.SkinBase
+    if sb and sb.GetFrameData and sb.GetFrameData(guildFrame, "quiInspectGuildNilGuard") then
+        inspectGuildGuardPatched[guildFrame] = true
+        return
+    end
+    if not (guildFrame.GetScript and guildFrame.SetScript) then
+        return
+    end
+    local originalOnShow = guildFrame:GetScript("OnShow")
+    local originalOnEvent = guildFrame:GetScript("OnEvent")
+    if not originalOnShow and not originalOnEvent then
+        return
+    end
+
+    inspectGuildGuardPatched[guildFrame] = true
+    if sb and sb.SetFrameData then
+        sb.SetFrameData(guildFrame, "quiInspectGuildNilGuard", true)
+    end
+
+    if originalOnShow then
+        guildFrame:SetScript("OnShow", function(self, ...)
+            if ShouldSkipInspectGuildUpdate() then
+                if _G.ButtonFrameTemplate_ShowButtonBar and _G.InspectFrame then
+                    _G.ButtonFrameTemplate_ShowButtonBar(_G.InspectFrame)
+                end
+                ClearInspectGuildFrame(self)
+                return
+            end
+            return originalOnShow(self, ...)
+        end)
+    end
+
+    if originalOnEvent then
+        guildFrame:SetScript("OnEvent", function(self, event, unit, ...)
+            local inspectFrame = _G.InspectFrame
+            if event == "INSPECT_READY"
+                and inspectFrame and inspectFrame.unit
+                and not Helpers.IsSecretValue(unit)
+                and IsUnitGUIDMatch(inspectFrame.unit, unit)
+                and ShouldSkipInspectGuildUpdate()
+            then
+                ClearInspectGuildFrame(self)
+                return
+            end
+            return originalOnEvent(self, event, unit, ...)
+        end)
+    end
+end
+
 local function InstallInspectFrameOnShowGuard()
     if not InspectFrame or InspectFrame.__qui_tooltip_inspect_hook then return end
     InspectFrame.__qui_tooltip_inspect_hook = true
@@ -418,12 +630,18 @@ end
 do
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("ADDON_LOADED")
-    ev:SetScript("OnEvent", function(_, _, addon)
+    ev:SetScript("OnEvent", function(self, _, addon)
         if addon == "Blizzard_InspectUI" then
             InstallInspectFrameOnShowGuard()
+            PatchInspectGuildNilGuard()
+            self:UnregisterEvent("ADDON_LOADED")
         end
     end)
     InstallInspectFrameOnShowGuard()
+    PatchInspectGuildNilGuard()
+    if InspectFrame and InspectGuildFrame then
+        ev:UnregisterEvent("ADDON_LOADED")
+    end
 end
 
 function TooltipInspect:RegisterRefreshCallback(callback)
@@ -574,6 +792,9 @@ local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("INSPECT_READY")
 eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 eventFrame:SetScript("OnEvent", function(_, event, arg1)
+    if event == "INSPECT_READY" then
+        PatchInspectGuildNilGuard()
+    end
     if event == "PLAYER_SPECIALIZATION_CHANGED" then
         -- Allow the next hover to inspect again, even with sorting off.
         -- An unrelated or unreadable token cannot invalidate the group.
@@ -590,6 +811,11 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
         end
         return
     end
+
+    -- Preserve latest readable INSPECT_READY GUID so lazy-loaded inspect pane
+    -- overlays can replay the first response if QUI_SkinningPanels loads late
+    -- (or was deferred by combat / master skinning toggle).
+    ns._lastInspectReadyGUID = guid
 
     if InCombatLockdown() then
         FinalizeRequest(guid)

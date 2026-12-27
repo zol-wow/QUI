@@ -462,23 +462,54 @@ if ns.Registry then
     })
 end
 
+local function InitializeStatusTracking()
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+    if not IsModuleEnabled() then return end
+    HookManager()
+    ApplyAll()
+end
+
 local initFrame = CreateFrame("Frame")
-initFrame:RegisterEvent("ADDON_LOADED")
 initFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-initFrame:SetScript("OnEvent", function(_, event, arg1)
+initFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == "Blizzard_ActionBar" then
-        RunAfterFirstFrame(function()
-            HookManager()
-            ApplyAll()
-        end, 0.1)
+        RunAfterFirstFrame(InitializeStatusTracking, 0.1)
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then
+            self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+            return
+        end
         RunAfterFirstFrame(ApplyAll, 0.25)
     end
 end)
 
-if SkinBase.IsAddOnFullyLoaded("Blizzard_ActionBar") then
-    RunAfterFirstFrame(function()
-        HookManager()
-        ApplyAll()
-    end, 0.1)
+local function SyncStatusTrackingLifecycle(masterEnabled)
+    if not masterEnabled then
+        initFrame:UnregisterEvent("PLAYER_ENTERING_WORLD")
+        return
+    end
+    initFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    if SkinBase.IsAddOnFullyLoaded("Blizzard_ActionBar") then
+        if InCombatLockdown and InCombatLockdown() then
+            if SkinBase.DeferOutOfCombat then
+                SkinBase.DeferOutOfCombat("statusTracking:init", InitializeStatusTracking)
+            end
+        else
+            InitializeStatusTracking()
+        end
+    end
+end
+
+if ns.SkinDispatcher and ns.SkinDispatcher.RegisterHudActivator then
+    ns.SkinDispatcher:RegisterHudActivator("statusTracking", SyncStatusTrackingLifecycle)
+end
+
+if SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_ActionBar", InitializeStatusTracking, 0.1, {
+        settingKey = { key = "skinStatusTrackingBars", defaultOn = true },
+    })
+elseif SkinBase.IsAddOnFullyLoaded("Blizzard_ActionBar") then
+    RunAfterFirstFrame(InitializeStatusTracking, 0.1)
+else
+    initFrame:RegisterEvent("ADDON_LOADED")
 end

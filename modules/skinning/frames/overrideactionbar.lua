@@ -361,20 +361,20 @@ local function HandleBarStateChange()
 
     local settings = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.general
     if not settings or not settings.skinOverrideActionBar then return end
-    EnsureOverrideActionBarLifecycleHook(bar)
-
-    if not bar:IsShown() then return end
 
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
         pendingOverrideSkin = true
         return
     end
 
+    EnsureOverrideActionBarLifecycleHook(bar)
+
+    if not bar:IsShown() then return end
+
     DeferOverrideActionBarPostUpdate()
 end
 
 local frame = CreateFrame("Frame")
-frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
@@ -396,4 +396,41 @@ frame:SetScript("OnEvent", function(self, event, addon)
     end
 end)
 
-if ns.WhenLoggedIn then ns.WhenLoggedIn(HandleBarStateChange) end
+if SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_OverrideActionBar", HandleBarStateChange, 0, {
+        settingKey = "skinOverrideActionBar",
+        deferInCombat = true,
+    })
+else
+    frame:RegisterEvent("ADDON_LOADED")
+end
+
+local function SyncOverrideActionBarLifecycle(masterEnabled)
+    local settings = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.general
+    local enabled = (masterEnabled ~= false)
+        and (not ns.IsSkinningEnabled or ns.IsSkinningEnabled())
+        and (not settings or settings.skinOverrideActionBar == true)
+    if not enabled then
+        if frame.UnregisterAllEvents then
+            frame:UnregisterAllEvents()
+        end
+        return
+    end
+    frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
+    frame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+        pendingOverrideSkin = true
+        return
+    end
+    HandleBarStateChange()
+end
+
+if ns.SkinDispatcher and ns.SkinDispatcher.RegisterHudActivator then
+    ns.SkinDispatcher:RegisterHudActivator("overrideActionBar", SyncOverrideActionBarLifecycle)
+elseif ns.WhenLoggedIn then
+    ns.WhenLoggedIn(function()
+        SyncOverrideActionBarLifecycle(true)
+    end)
+end

@@ -1562,13 +1562,16 @@ local function UpdateInspectFrame()
     end
 end
 
+local inspectFrameHooked = false
+
 local function HookInspectFrame()
-    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
-    if not InspectFrame then return end
+    if inspectFrameHooked then return true end
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
+    if not InspectFrame then return false end
 
     local core = QUICore or ns.Addon
     local generalDB = core and core.db and core.db.profile and core.db.profile.general
-    if generalDB and generalDB.skinInspectFrame == false then return end
+    if generalDB and generalDB.skinInspectFrame == false then return false end
 
     local settings = GetSettings()
     if not IsCharacterModuleEnabled(settings) then return end
@@ -1578,7 +1581,9 @@ local function HookInspectFrame()
     end
 
     local hasLiteFeature = settings.inspectLiteShowPerSlot or settings.inspectLiteShowOverall
-    if settings.inspectEnabled == false and not hasLiteFeature then return end
+    if settings.inspectEnabled == false and not hasLiteFeature then return false end
+
+    inspectFrameHooked = true
 
     local shared = GetShared()
 
@@ -1676,7 +1681,9 @@ local function ShouldSkipInspectGuildUpdate()
 end
 
 local function PatchInspectGuildNilGuard()
-    if not InspectGuildFrame or inspectGuildNilGuard[InspectGuildFrame] then
+    local sb = GetSkinBase()
+    if not InspectGuildFrame or inspectGuildNilGuard[InspectGuildFrame]
+        or (sb and sb.GetFrameData and sb.GetFrameData(InspectGuildFrame, "quiInspectGuildNilGuard")) then
         return
     end
     if not (InspectGuildFrame.GetScript and InspectGuildFrame.SetScript) then
@@ -1690,6 +1697,9 @@ local function PatchInspectGuildNilGuard()
     end
 
     inspectGuildNilGuard[InspectGuildFrame] = true
+    if sb and sb.SetFrameData then
+        sb.SetFrameData(InspectGuildFrame, "quiInspectGuildNilGuard", true)
+    end
 
     if originalOnShow then
         InspectGuildFrame:SetScript("OnShow", function(self, ...)
@@ -1721,15 +1731,54 @@ local function PatchInspectGuildNilGuard()
 end
 
 local eventFrame = CreateFrame("Frame")
-eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
-eventFrame:RegisterEvent("INSPECT_READY")
+local inspectEventsRegistered = false
+
+local function HasAnyInspectOverlayFeature(settings)
+    if not IsCharacterModuleEnabled(settings) then return false end
+    if settings.inspectEnabled ~= false then return true end
+    return settings.inspectLiteShowPerSlot == true or settings.inspectLiteShowOverall == true
+end
+
+local function EnableInspectEvents()
+    if inspectEventsRegistered then return end
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+    if not HasAnyInspectOverlayFeature(GetSettings()) then return end
+    inspectEventsRegistered = true
+    eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+    eventFrame:RegisterEvent("INSPECT_READY")
+end
+
+local function OnInspectAddOnLoaded()
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
+    PatchInspectGuildNilGuard()
+    EnableInspectEvents()
+    local hadCachedReady = false
+    if not pendingInspectReadyGUID then
+        local cachedGUID = ns._lastInspectReadyGUID
+        if cachedGUID and not Helpers.IsSecretValue(cachedGUID) and type(cachedGUID) == "string" and cachedGUID ~= "" then
+            pendingInspectReadyGUID = cachedGUID
+            hadCachedReady = true
+        end
+    end
+    HookInspectFrame()
+    if not inspectFrameHooked then
+        return false
+    end
+    if hadCachedReady and InspectFrame and InspectFrame:IsShown() then
+        local unit = InspectFrame.unit or "target"
+        if RefreshCurrentInspectGUID(unit) then
+            local shared = GetShared()
+            if shared.ScheduleUpdate then
+                shared.ScheduleUpdate()
+            end
+        end
+    end
+end
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 == "Blizzard_InspectUI" then
-            HookInspectFrame()
-            PatchInspectGuildNilGuard()
+            OnInspectAddOnLoaded()
         end
     elseif event == "GROUP_ROSTER_UPDATE" then
         if not InspectFrame or not InspectFrame:IsShown() then return end
@@ -1759,9 +1808,27 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
 end)
 
 local skinBase = GetSkinBase()
-if skinBase and skinBase.IsAddOnFullyLoaded and skinBase.IsAddOnFullyLoaded("Blizzard_InspectUI") then
-    HookInspectFrame()
-    PatchInspectGuildNilGuard()
+if skinBase and skinBase.OnAddOnLoaded then
+    -- Gate Blizzard_InspectUI initialization on any enabled Inspect overlay feature
+    -- (full overlays or either Lite display); InspectGuildFrame's secret-nil guard
+    -- is installed eagerly from tooltip_inspect.lua even when overlays are off.
+    skinBase.OnAddOnLoaded("Blizzard_InspectUI", OnInspectAddOnLoaded, 0, {
+        settingKey = function(profile)
+            if ns.SkinDispatcher and ns.SkinDispatcher.IsInspectOverlayFeatureOn then
+                return ns.SkinDispatcher.IsInspectOverlayFeatureOn(profile)
+            end
+            local ch = profile and profile.character
+            if not ch then return true end
+            if ch.enabled == false then return false end
+            if ch.inspectEnabled ~= false then return true end
+            return ch.inspectLiteShowPerSlot == true or ch.inspectLiteShowOverall == true
+        end,
+    })
+elseif skinBase and skinBase.IsAddOnFullyLoaded and skinBase.IsAddOnFullyLoaded("Blizzard_InspectUI") then
+    OnInspectAddOnLoaded()
+else
+    eventFrame:RegisterEvent("ADDON_LOADED")
+    EnableInspectEvents()
 end
 
 QUI.InspectPane = {

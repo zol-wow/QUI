@@ -206,19 +206,16 @@ modules\integrations\abilitytimeline.lua
 #    login and build their window on first open. The former QUI_UI bootstrap
 #    namespace-proxy is intentionally OMITTED: these files now share the main
 #    addon's ns directly (it IS QUI._ns), so a proxy would self-reference. ==
-# character_chrome is the single chrome owner both character modules consult;
-# it must precede character_pane\character.lua and frames\character.lua.
-modules\skinning\frames\character_chrome.lua
-modules\skinning\character_pane\character.lua
-modules\skinning\character_pane\inspect.lua
+# base.lua and dispatcher.lua load first so every skinning module routes
+# ADDON_LOADED listeners and lazy panel refreshes through one dispatcher.
+# Only HUD / always-visible skinners load eagerly here (~270 KB); the 20
+# Blizzard UI panel skinners (~900 KB) load on demand via QUI_SkinningPanels.
 modules\skinning\base.lua
-modules\skinning\gameplay\keystone.lua
+modules\skinning\dispatcher.lua
 modules\skinning\notifications\alerts.lua
 modules\skinning\notifications\loot.lua
 modules\skinning\gameplay\mplus_timer.lua
-modules\skinning\frames\character.lua
 modules\skinning\frames\statustracking.lua
-modules\skinning\frames\inspect.lua
 modules\skinning\gameplay\powerbaralt.lua
 modules\skinning\gameplay\swing_timers.lua
 modules\skinning\notifications\readycheck.lua
@@ -226,20 +223,6 @@ modules\skinning\system\gamemenu.lua
 modules\skinning\system\popups.lua
 modules\skinning\frames\overrideactionbar.lua
 modules\skinning\gameplay\objectivetracker.lua
-modules\skinning\frames\instanceframes.lua
-modules\skinning\frames\delves.lua
-modules\skinning\frames\pvpmatch.lua
-modules\skinning\frames\auctionhouse.lua
-modules\skinning\frames\craftingorders.lua
-modules\skinning\frames\professions.lua
-modules\skinning\frames\interaction.lua
-modules\skinning\frames\misc_frames.lua
-modules\skinning\frames\mail.lua
-modules\skinning\frames\social.lua
-modules\skinning\frames\journals.lua
-modules\skinning\frames\achievement.lua
-modules\skinning\frames\worldmap.lua
-modules\skinning\frames\weeklyrewards.lua
 modules\skinning\system\tooltips.lua
 modules\datatexts\alts_data.lua
 modules\datatexts\datatexts.lua

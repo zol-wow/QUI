@@ -217,7 +217,6 @@ function SwingTimers.Refresh()
 end
 
 local events = CreateFrame("Frame")
-events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("PLAYER_IN_COMBAT_CHANGED")
 events:SetScript("OnEvent", function(_, event, addon)
@@ -227,6 +226,11 @@ events:SetScript("OnEvent", function(_, event, addon)
         SwingTimers.Refresh()
     end
 end)
+if SkinBase and SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_SwingTimer", SwingTimers.Refresh, 0)
+else
+    events:RegisterEvent("ADDON_LOADED")
+end
 ns.WhenLoggedIn(SwingTimers.Refresh)
 ns.Registry:Register("swingTimers", {
     refresh = SwingTimers.Refresh, priority = 80, group = "skinning",
