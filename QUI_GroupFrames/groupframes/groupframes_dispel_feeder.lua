@@ -442,11 +442,12 @@ end
 -- fail-open toward alive.
 function F.SetLifeGate(frame, alive)
     local state = frame and frame._quiDispelFeeder
-    if not state then return end
+    if not state then return false end
     alive = alive == true
-    if state.alive == alive then return end
+    if state.alive == alive then return true end
     state.alive = alive
     ApplyShown(state)
+    return true
 end
 
 -- Synchronize the feeder with the current healer settings. fillDirection is
@@ -477,7 +478,7 @@ function F.Sync(frame, unit, allowCreate, healerSettings, fillDirection)
         if not container then return false end
         container:SetSize(1, 1)
         container:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-        state = { container = container, slots = {}, alive = true }
+        state = { container = container, slots = {}, alive = frame._cachedLifeDead ~= true }
         frame._quiDispelFeeder = state
     end
 

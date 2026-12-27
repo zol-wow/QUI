@@ -65,6 +65,22 @@ local _state = {
     cachedMarkers = {},
     lastGroupRosterUpdateTime = 0,
     raidRosterSortCache = {},
+    settingsGen = 0,
+    rosterCacheGen = 0,
+    roleCacheGen = 0,
+    unitRoleCache = {},
+    unitClassCache = {},
+    unitPowerTypeCache = {},
+    secretRoleUnits = {},
+    unitPowerEventSubscribed = {},
+    unitPowerEventApplied = {},
+    powerRoleFiltered = false,
+    powerUnitEvents = {
+        UNIT_POWER_UPDATE = true,
+        UNIT_POWER_FREQUENT = true,
+        UNIT_MAXPOWER = true,
+        UNIT_DISPLAYPOWER = true,
+    },
     unitEventRegistrationEnabled = false,
     unitEventFrames = {},
     unitEventRegistered = {},
@@ -76,12 +92,19 @@ local _state = {
         UNIT_MAXHEALTH = true,
         UNIT_POWER_UPDATE = true,
         UNIT_MAXPOWER = true,
+        UNIT_DISPLAYPOWER = true,
         UNIT_ABSORB_AMOUNT_CHANGED = true,
         UNIT_HEAL_ABSORB_AMOUNT_CHANGED = true,
         UNIT_HEAL_PREDICTION = true,
         UNIT_NAME_UPDATE = true,
         UNIT_LEVEL = true,
         UNIT_CONNECTION = true,
+        UNIT_THREAT_SITUATION_UPDATE = true,
+        UNIT_FLAGS = true,
+        UNIT_PHASE = true,
+        UNIT_FACTION = true,
+        INCOMING_RESURRECT_CHANGED = true,
+        INCOMING_SUMMON_CHANGED = true,
     },
     unitEventList = {
         "UNIT_HEALTH",
@@ -89,12 +112,19 @@ local _state = {
         "UNIT_POWER_UPDATE",
         "UNIT_POWER_FREQUENT",
         "UNIT_MAXPOWER",
+        "UNIT_DISPLAYPOWER",
         "UNIT_ABSORB_AMOUNT_CHANGED",
         "UNIT_HEAL_ABSORB_AMOUNT_CHANGED",
         "UNIT_HEAL_PREDICTION",
         "UNIT_NAME_UPDATE",
         "UNIT_LEVEL",
         "UNIT_CONNECTION",
+        "UNIT_THREAT_SITUATION_UPDATE",
+        "UNIT_FLAGS",
+        "UNIT_PHASE",
+        "UNIT_FACTION",
+        "INCOMING_RESURRECT_CHANGED",
+        "INCOMING_SUMMON_CHANGED",
         "PLAYER_FLAGS_CHANGED",
         "UNIT_CLASSIFICATION_CHANGED",
     },
@@ -127,7 +157,9 @@ local function AddFrameToMap(unit, frame)
         list[#list + 1] = frame
     else
         QUI_GF.unitFrameMap[unit] = { frame }
-        if _state.RegisterUnitEventsForUnit then
+        if _state.RegisterUnitEventsForUnit
+            and not (_state.unitEventRegistered and _state.unitEventRegistered[unit])
+        then
             _state.RegisterUnitEventsForUnit(unit)
         end
     end
@@ -159,6 +191,213 @@ QUI_GF.RemoveFrameFromMap = RemoveFrameFromMap
 
 local frameState, GetFrameState = Helpers.CreateStateTable()
 
+function _state.ClearFrameCaches(frame)
+    if not frame then return end
+    frame._lastBackdropColorR = nil
+    frame._lastBackdropColorG = nil
+    frame._lastBackdropColorB = nil
+    frame._lastBackdropColorA = nil
+    frame._lastHealthBarAlpha = nil
+    frame._lastDarkModeGen = nil
+    frame._lastHealthColorR = nil
+    frame._lastHealthColorG = nil
+    frame._lastHealthColorB = nil
+    frame._lastHealthColorA = nil
+    frame._lastHealthTextR = nil
+    frame._lastHealthTextG = nil
+    frame._lastHealthTextB = nil
+    frame._lastHealthTextA = nil
+    frame._lastHealthTextEmpty = nil
+    frame._lastStatusKey = nil
+    frame._cachedLifeConnected = nil
+    frame._cachedLifeDead = nil
+    frame._cachedLifeGhost = nil
+    frame._cachedPowerLifeConnected = nil
+    frame._cachedPowerLifeDead = nil
+    frame._cachedPowerLifeGhost = nil
+    frame._cachedLifeGate = nil
+    frame._cachedLifeGateFeeder = nil
+    frame._cachedClassGen = nil
+    frame._cachedClassUnit = nil
+    frame._cachedClassR = nil
+    frame._cachedClassG = nil
+    frame._cachedClassB = nil
+    frame._cachedRole = nil
+    frame._cachedRoleGen = nil
+    frame._cachedRoleUnit = nil
+    frame._cachedPowerShown = nil
+    frame._cachedPowerType = nil
+    frame._cachedPowerTypeGen = nil
+    frame._cachedPowerTypeUnit = nil
+    frame._lastMaxPower = nil
+    frame._lastPowerColorR = nil
+    frame._lastPowerColorG = nil
+    frame._lastPowerColorB = nil
+    frame._lastPowerColorA = nil
+    frame._lastAbsorbMaxHP = nil
+    frame._lastAbsorbShown = nil
+    frame._lastAbsorbColorR = nil
+    frame._lastAbsorbColorG = nil
+    frame._lastAbsorbColorB = nil
+    frame._lastAbsorbColorA = nil
+    frame._lastHealAbsorbMaxHP = nil
+    frame._lastHealAbsorbShown = nil
+    frame._lastHealAbsorbColorR = nil
+    frame._lastHealAbsorbColorG = nil
+    frame._lastHealAbsorbColorB = nil
+    frame._lastHealAbsorbColorA = nil
+    frame._lastHealPredMaxHP = nil
+    frame._lastHealPredShown = nil
+    frame._lastHealPredColorR = nil
+    frame._lastHealPredColorG = nil
+    frame._lastHealPredColorB = nil
+    frame._lastHealPredColorA = nil
+end
+
+function _state.ClearUnitPowerTypeCache(unit)
+    if not unit then return end
+    _state.unitPowerTypeCache[unit] = nil
+    local frames = QUI_GF.unitFrameMap[unit]
+    if frames then
+        for i = 1, #frames do
+            local f = frames[i]
+            f._cachedPowerType = nil
+            f._cachedPowerTypeGen = nil
+            f._cachedPowerTypeUnit = nil
+            f._lastMaxPower = nil
+        end
+    end
+end
+
+function _state.ClearUnitCaches(unit)
+    if not unit then return end
+    _state.unitRoleCache[unit] = nil
+    _state.unitClassCache[unit] = nil
+    _state.unitPowerTypeCache[unit] = nil
+    if not QUI_GF.unitFrameMap[unit] then
+        _state.secretRoleUnits[unit] = nil
+    end
+end
+
+function _state.InvalidateRoleCache()
+    _state.roleCacheGen = _state.roleCacheGen + 1
+    if wipe then
+        wipe(_state.unitRoleCache)
+        wipe(_state.secretRoleUnits)
+    else
+        _state.unitRoleCache = {}
+        _state.secretRoleUnits = {}
+    end
+end
+
+function _state.InvalidateRosterCaches()
+    _state.rosterCacheGen = _state.rosterCacheGen + 1
+    _state.roleCacheGen = _state.roleCacheGen + 1
+    if wipe then
+        wipe(_state.unitRoleCache)
+        wipe(_state.unitClassCache)
+        wipe(_state.unitPowerTypeCache)
+        wipe(_state.secretRoleUnits)
+    else
+        _state.unitRoleCache = {}
+        _state.unitClassCache = {}
+        _state.unitPowerTypeCache = {}
+        _state.secretRoleUnits = {}
+    end
+end
+
+function _state.GetCachedUnitRole(unit, frame)
+    local gen = _state.roleCacheGen
+    if frame and frame._cachedRoleGen == gen
+        and frame._cachedRoleUnit == unit
+        and frame._cachedRole ~= nil
+    then
+        return frame._cachedRole, false
+    end
+    local cached = _state.unitRoleCache[unit]
+    if cached ~= nil then
+        if frame then
+            frame._cachedRoleGen = gen
+            frame._cachedRoleUnit = unit
+            frame._cachedRole = cached
+        end
+        return cached, false
+    end
+    local rawRole = UnitGroupRolesAssigned(unit)
+    if IsSecretValue(rawRole) then
+        _state.secretRoleUnits[unit] = true -- @secret-policy: reject-secret-cache
+        return nil, true -- @secret-policy: reject-secret-cache
+    end
+    local role = rawRole or "NONE"
+    _state.unitRoleCache[unit] = role
+    if frame then
+        frame._cachedRoleGen = gen
+        frame._cachedRoleUnit = unit
+        frame._cachedRole = role
+    end
+    return role, false
+end
+
+function _state.GetUnitClassColor(unit, frame)
+    local gen = _state.rosterCacheGen
+    if frame and frame._cachedClassGen == gen
+        and frame._cachedClassUnit == unit
+        and frame._cachedClassR ~= nil
+    then
+        return frame._cachedClassR, frame._cachedClassG, frame._cachedClassB
+    end
+    local class = _state.unitClassCache[unit]
+    if class == nil then
+        local _, rawClass = UnitClass(unit)
+        -- @secret-policy: collapse-only — never cache secret class tokens; fallback color below
+        if IsSecretValue(rawClass) then
+            rawClass = nil
+        elseif rawClass then
+            _state.unitClassCache[unit] = rawClass
+        end
+        class = rawClass
+    end
+    local cc = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    if cc then
+        if frame then
+            frame._cachedClassGen = gen
+            frame._cachedClassUnit = unit
+            frame._cachedClassR = cc.r
+            frame._cachedClassG = cc.g
+            frame._cachedClassB = cc.b
+        end
+        return cc.r, cc.g, cc.b
+    end
+    return nil
+end
+
+function _state.GetCachedUnitPowerType(unit, frame)
+    local gen = _state.rosterCacheGen
+    if frame and frame._cachedPowerTypeGen == gen
+        and frame._cachedPowerTypeUnit == unit
+        and frame._cachedPowerType ~= nil
+    then
+        return frame._cachedPowerType
+    end
+    local powerType = _state.unitPowerTypeCache[unit]
+    if powerType == nil then
+        local rawPowerType = UnitPowerType(unit)
+        if IsSecretValue(rawPowerType) then
+            return nil -- @secret-policy: reject-secret-cache
+        end
+        if rawPowerType ~= nil then
+            _state.unitPowerTypeCache[unit] = rawPowerType
+        end
+        powerType = rawPowerType
+    end
+    if powerType ~= nil and frame then
+        frame._cachedPowerTypeGen = gen
+        frame._cachedPowerTypeUnit = unit
+        frame._cachedPowerType = powerType
+    end
+    return powerType
+end
+
 function QUI_GF.GetFrameUnit(frame)
     if not frame then return nil end
     local state = frameState[frame]
@@ -169,7 +408,10 @@ end
 function QUI_GF.SetFrameUnit(frame, unit)
     if not frame then return end
     local state = GetFrameState(frame)
-    if QUI_GF.Status and state.groupUnit ~= unit then QUI_GF.Status.Clear(frame) end
+    if state.groupUnit ~= unit then
+        if QUI_GF.Status then QUI_GF.Status.Clear(frame) end
+        if _state and _state.ClearFrameCaches then _state.ClearFrameCaches(frame) end
+    end
     state.groupUnit = unit
 end
 
@@ -654,7 +896,13 @@ local function InvalidateCache()
     _state.cachedVDB_party = nil
     _state.cachedVDB_raid = nil
     _state.partyFade, _state.raidFade = nil, nil
+    _state.settingsGen = _state.settingsGen + 1
+    _state.InvalidateRosterCaches()
     InvalidateDispelColors()
+    local Render = ns.QUI_GroupFrameAuraRender
+    if Render and Render.InvalidateSkinCache then
+        Render.InvalidateSkinCache()
+    end
 end
 
 local GetTextAnchorInfo = Chrome.TextAnchorInfo
@@ -713,8 +961,8 @@ local function GetGroupSize()
 end
 
 local function GetGroupMode()
-    if IsInRaid() then
-        local size = GetNumGroupMembers()
+    if IsInRaid and IsInRaid() then
+        local size = GetNumGroupMembers and GetNumGroupMembers() or 0
         if size > 25 then return "large" end
         if size > 15 then return "medium" end
         return "small"
@@ -805,7 +1053,7 @@ function _state.HideUnitTooltipOnCombatStart()
     end
 end
 
-local function GetHealthBarColor(unit, isRaid)
+local function GetHealthBarColor(unit, isRaid, frame)
     local general = GetGeneralSettings(isRaid)
     if general and general.darkMode then
         local c = general.darkModeHealthColor or _state.defaultColors.darkHealth
@@ -813,14 +1061,9 @@ local function GetHealthBarColor(unit, isRaid)
     end
 
     if general and general.useClassColor ~= false then
-        local _, class = UnitClass(unit)
-        -- @secret-policy: collapse-only — fallback color below
-        if IsSecretValue(class) then class = nil end
-        if class then
-            local cc = RAID_CLASS_COLORS[class]
-            if cc then
-                return cc.r, cc.g, cc.b, 1
-            end
+        local r, g, b = _state.GetUnitClassColor(unit, frame)
+        if r then
+            return r, g, b, 1
         end
     end
 
@@ -831,14 +1074,14 @@ local function GetHealthBarColor(unit, isRaid)
     return 0.2, 0.8, 0.2, 1
 end
 
-local function GetPowerBarColor(unit, isRaid)
+local function GetPowerBarColor(unit, isRaid, frame)
     local db = GetPowerSettings(isRaid)
     if db and not db.powerBarUsePowerColor then
         local c = db.powerBarColor or _state.defaultColors.powerBar
         return c[1], c[2], c[3], c[4] or 1
     end
 
-    local powerType = UnitPowerType(unit)
+    local powerType = _state.GetCachedUnitPowerType(unit, frame)
     if powerType then
         local c = POWER_COLORS[powerType]
         if c then return c[1], c[2], c[3], 1 end
@@ -867,6 +1110,7 @@ local function GetUnitLifeState(unit)
 
     return isConnected, isDeadOrGhost, isGhost
 end
+_state.GetUnitLifeState = GetUnitLifeState
 
 local function UpdateHealth(frame)
     if not frame then return end
@@ -876,25 +1120,65 @@ local function UpdateHealth(frame)
     local Feeder = ns.QUI_GFDispelFeeder
 
     if not UnitExists(unit) then
+        frame._cachedLifeConnected = nil
+        frame._cachedLifeDead = nil
+        frame._cachedLifeGhost = nil
         _state.ResetAlpha(frame, true)
         if frame.healthBar then frame.healthBar:SetValue(0) end
         local Render = ns.QUI_GroupFrameAuraRender
         if Render and Render.SyncHealthBarTint then
             Render:SyncHealthBarTint(frame, 0, false)
         end
-        if frame.healthText then frame.healthText:SetText("") end
-        if Feeder and Feeder.SetLifeGate then Feeder.SetLifeGate(frame, false) end
+        if frame.healthText and not frame._lastHealthTextEmpty then
+            frame._lastHealthTextEmpty = true
+            frame.healthText:SetText("")
+        end
+        local feederObj = frame._quiDispelFeeder
+        if feederObj and Feeder and Feeder.SetLifeGate
+            and (frame._cachedLifeGate ~= false or frame._cachedLifeGateFeeder ~= feederObj)
+        then
+            if Feeder.SetLifeGate(frame, false) ~= false then
+                frame._cachedLifeGate = false
+                frame._cachedLifeGateFeeder = feederObj
+            else
+                frame._cachedLifeGate = nil
+                frame._cachedLifeGateFeeder = nil
+            end
+        end
         return
     end
 
-    UpdateDarkModeVisuals(frame)
-
     local isConnected, isDeadOrGhost, isGhost = GetUnitLifeState(unit)
+    local lifeChanged = frame._cachedLifeConnected ~= isConnected
+        or frame._cachedLifeDead ~= isDeadOrGhost
+        or frame._cachedLifeGhost ~= isGhost
+    if lifeChanged then
+        frame._cachedLifeConnected = isConnected
+        frame._cachedLifeDead = isDeadOrGhost
+        frame._cachedLifeGhost = isGhost
+        frame._cachedPowerLifeConnected = nil
+    end
+
+    local settingsGen = _state and _state.settingsGen or 0
+    if lifeChanged or frame._lastDarkModeGen ~= settingsGen then
+        frame._lastDarkModeGen = settingsGen
+        UpdateDarkModeVisuals(frame)
+    end
 
     -- Legacy dispel-overlay parity: dead/ghost units wear no dispel visuals.
     -- Aura presence itself stays engine-driven inside the feeder slots.
-    if Feeder and Feeder.SetLifeGate then
-        Feeder.SetLifeGate(frame, not isDeadOrGhost)
+    local lifeGate = not isDeadOrGhost
+    local feederObj = frame._quiDispelFeeder
+    if feederObj and Feeder and Feeder.SetLifeGate
+        and (frame._cachedLifeGate ~= lifeGate or frame._cachedLifeGateFeeder ~= feederObj)
+    then
+        if Feeder.SetLifeGate(frame, lifeGate) ~= false then
+            frame._cachedLifeGate = lifeGate
+            frame._cachedLifeGateFeeder = feederObj
+        else
+            frame._cachedLifeGate = nil
+            frame._cachedLifeGateFeeder = nil
+        end
     end
 
     local healthPct = 0
@@ -912,7 +1196,7 @@ local function UpdateHealth(frame)
         elseif isDeadOrGhost then
             r, g, b, a = COLORS.DEAD[1], COLORS.DEAD[2], COLORS.DEAD[3], COLORS.DEAD[4]
         else
-            r, g, b, a = GetHealthBarColor(unit, frame._isRaid)
+            r, g, b, a = GetHealthBarColor(unit, frame._isRaid, frame)
         end
         if r ~= frame._lastHealthColorR
             or g ~= frame._lastHealthColorG
@@ -959,12 +1243,15 @@ local function UpdateHealth(frame)
     if frame.statusText or (healthSettings and healthSettings.fadeHealthy) then
         _state.UpdateFrameAlpha(frame, unit, healthSettings, isConnected, isDeadOrGhost)
     end
-    if frame.healthText and healthSettings and healthSettings.showHealthText ~= false then
-        if not isConnected then
-            frame.healthText:SetText("")
-        elseif isDeadOrGhost then
-            frame.healthText:SetText("")
+    local healthText = frame.healthText
+    if healthText and healthSettings and healthSettings.showHealthText ~= false then
+        if not isConnected or isDeadOrGhost then
+            if not frame._lastHealthTextEmpty then
+                frame._lastHealthTextEmpty = true
+                healthText:SetText("")
+            end
         else
+            frame._lastHealthTextEmpty = false
             local style = healthSettings.healthDisplayStyle or "percent"
             local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
             local pctFmt = healthSettings.hideHealthPercentSymbol and "%.0f" or "%.0f%%"
@@ -972,59 +1259,85 @@ local function UpdateHealth(frame)
             if not frame.healthBar and style ~= "absolute" and style ~= "deficit" then
                 healthPct = GetHealthPct(unit)
             end
+            local safeCall = ns.SafeCall
+            local setFmt = frame._healthTextSetFmt
+            local setText = frame._healthTextSetText
+            if frame._healthTextRef ~= healthText then
+                frame._healthTextRef = healthText
+                setFmt = healthText.SetFormattedText
+                setText = healthText.SetText
+                frame._healthTextSetFmt = setFmt
+                frame._healthTextSetText = setText
+            end
             local ok
             if style == "percent" then
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
+                ok = safeCall("sink-forward", setFmt, healthText, pctFmt, healthPct)
             elseif style == "absolute" then
                 local hp = UnitHealth(unit, true)
                 if abbr then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetText", abbr(hp))
+                    ok = safeCall("sink-forward", setText, healthText, abbr(hp))
                 else
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "%s", hp)
+                    ok = safeCall("sink-forward", setFmt, healthText, "%s", hp)
                 end
             elseif style == "both" then
                 local hp = UnitHealth(unit, true)
                 local bothFmt = healthSettings.hideHealthPercentSymbol and "%s | %.0f" or "%s | %.0f%%"
                 if abbr then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, abbr(hp), healthPct)
+                    ok = safeCall("sink-forward", setFmt, healthText, bothFmt, abbr(hp), healthPct)
                 else
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", bothFmt, hp, healthPct)
+                    ok = safeCall("sink-forward", setFmt, healthText, bothFmt, hp, healthPct)
                 end
             elseif style == "deficit" then
                 local miss = UnitHealthMissing(unit, true)
                 if IsSecretValue(miss) then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "-%s", miss)
+                    ok = safeCall("sink-forward", setFmt, healthText, "-%s", miss)
                 elseif C_StringUtil and C_StringUtil.TruncateWhenZero and C_StringUtil.WrapString then
                     local truncated = C_StringUtil.TruncateWhenZero(miss)
                     local result = C_StringUtil.WrapString(truncated, "-")
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetText", result)
+                    ok = safeCall("sink-forward", setText, healthText, result)
                 elseif abbr then
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "-%s", abbr(miss))
+                    ok = safeCall("sink-forward", setFmt, healthText, "-%s", abbr(miss))
                 else
-                    ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", "-%s", miss)
+                    ok = safeCall("sink-forward", setFmt, healthText, "-%s", miss)
                 end
             else
-                ok = ns.SafeCallMethod("sink-forward", frame.healthText, "SetFormattedText", pctFmt, healthPct)
+                ok = safeCall("sink-forward", setFmt, healthText, pctFmt, healthPct)
             end
             if not ok then
-                frame.healthText:SetText("")
+                frame._lastHealthTextEmpty = true
+                healthText:SetText("")
             end
             local tc = healthSettings.healthTextColor or COLORS.WHITE
-            frame.healthText:SetTextColor(tc[1], tc[2], tc[3], tc[4] or 1)
+            local tcr, tcg, tcb, tca = tc[1], tc[2], tc[3], tc[4] or 1
+            if tcr ~= frame._lastHealthTextR
+                or tcg ~= frame._lastHealthTextG
+                or tcb ~= frame._lastHealthTextB
+                or tca ~= frame._lastHealthTextA
+            then
+                frame._lastHealthTextR = tcr
+                frame._lastHealthTextG = tcg
+                frame._lastHealthTextB = tcb
+                frame._lastHealthTextA = tca
+                healthText:SetTextColor(tcr, tcg, tcb, tca)
+            end
         end
-    elseif frame.healthText then
-        frame.healthText:SetText("")
+    elseif healthText then
+        if not frame._lastHealthTextEmpty then
+            frame._lastHealthTextEmpty = true
+            healthText:SetText("")
+        end
     end
 end
 
-local function ShouldShowPowerForUnit(unit, isRaid)
+local function ShouldShowPowerForUnit(unit, isRaid, frame)
     local ps = GetPowerSettings(isRaid)
     if not ps then return true end
     if ps.showPowerBar == false then return false end
     local onlyHealers = ps.powerBarOnlyHealers
     local onlyTanks = ps.powerBarOnlyTanks
     if not onlyHealers and not onlyTanks then return true end
-    local role = UnitGroupRolesAssigned(unit)
+    local role, roleSecret = _state.GetCachedUnitRole(unit, frame)
+    if roleSecret then return true end -- @secret-policy: fail-open — never hide healer/tank power bars when role is unreadable
     if onlyHealers and role == "HEALER" then return true end
     if onlyTanks and role == "TANK" then return true end
     return false
@@ -1035,44 +1348,77 @@ local function ResizeHealthForPower(frame, showPowerForUnit)
 end
 
 local function UpdatePower(frame)
-    if not frame or not frame.powerBar then return end
+    if not frame then return end
     local unit = QUI_GF.GetFrameUnit(frame)
     if not unit then return end
+
+    if not frame.powerBar then
+        if not UnitExists(unit) or not GetPowerSettings(frame._isRaid)
+            or not ShouldShowPowerForUnit(unit, frame._isRaid, frame) then
+            return
+        end
+        if Chrome and Chrome.EnsurePowerBar then
+            Chrome.EnsurePowerBar(frame, GetVisualDB(frame._isRaid))
+        end
+        if not frame.powerBar then return end
+    end
 
     if not UnitExists(unit) then
         frame.powerBar:SetValue(0)
         return
     end
 
-    if not ShouldShowPowerForUnit(unit, frame._isRaid) then
-        frame.powerBar:Hide()
-        if frame._powerSeparator then frame._powerSeparator:Hide() end
-        if frame._powerBg then frame._powerBg:Hide() end
-        ResizeHealthForPower(frame, false)
+    if not ShouldShowPowerForUnit(unit, frame._isRaid, frame) then
+        if frame._cachedPowerShown ~= false then
+            frame._cachedPowerShown = false
+            frame.powerBar:Hide()
+            if frame._powerSeparator then frame._powerSeparator:Hide() end
+            if frame._powerBg then frame._powerBg:Hide() end
+            ResizeHealthForPower(frame, false)
+        end
         return
     end
-    frame.powerBar:Show()
-    if frame._powerSeparator then frame._powerSeparator:Show() end
-    if frame._powerBg then frame._powerBg:Show() end
-    ResizeHealthForPower(frame, true)
 
+    if not UnitPower or not UnitPowerMax then return end
     local power = UnitPower(unit)
     local maxPower = UnitPowerMax(unit)
 
-    if type(power) ~= "number" or type(maxPower) ~= "number" then
-        frame.powerBar:Hide()
+    if (not IsSecretValue(power) and type(power) ~= "number")
+        or (not IsSecretValue(maxPower) and type(maxPower) ~= "number")
+    then
+        if frame._cachedPowerShown ~= false then
+            frame._cachedPowerShown = false
+            frame.powerBar:Hide()
+            if frame._powerSeparator then frame._powerSeparator:Hide() end
+            if frame._powerBg then frame._powerBg:Hide() end
+            ResizeHealthForPower(frame, false)
+        end
         return
     end
 
-    if IsSecretValue(maxPower) or maxPower ~= frame._lastMaxPower then
-        if not IsSecretValue(maxPower) then
-            frame._lastMaxPower = maxPower
-        end
+    if frame._cachedPowerShown ~= true then
+        frame._cachedPowerShown = true
+        local ps = GetPowerSettings(frame._isRaid)
+        local rawH = (ps and ps.powerBarHeight) or 4
+        local h = (QUICore.PixelRound and QUICore:PixelRound(rawH, frame)) or rawH
+        if frame.powerBar.SetHeight then frame.powerBar:SetHeight(h) end
+        frame.powerBar:Show()
+        if frame._powerSeparator then frame._powerSeparator:Show() end
+        if frame._powerBg then frame._powerBg:Show() end
+        ResizeHealthForPower(frame, true)
+    end
+
+    if IsSecretValue(maxPower) then
+        -- @secret-policy: reject-secret-cache — forward secret maxPower straight to SetMinMaxValues and clear cache
+        frame._lastMaxPower = nil
+        frame.powerBar:SetMinMaxValues(0, maxPower)
+    elseif maxPower ~= frame._lastMaxPower then
+        frame._lastMaxPower = maxPower
         frame.powerBar:SetMinMaxValues(0, maxPower)
     end
     frame.powerBar:SetValue(power)
 
-    local r, g, b, a = GetPowerBarColor(unit, frame._isRaid)
+    local r, g, b, a = GetPowerBarColor(unit, frame._isRaid, frame)
     if r ~= frame._lastPowerColorR
         or g ~= frame._lastPowerColorG
         or b ~= frame._lastPowerColorB
@@ -1151,7 +1497,10 @@ local function UpdateAbsorbs(frame, _unit, _maxHP)
     local isRaid = frame._isRaid
     local vdb = GetVisualDB(isRaid)
     if not vdb or not vdb.absorbs or vdb.absorbs.enabled == false then
-        frame.absorbBar:Hide()
+        if frame._lastAbsorbShown ~= false then
+            frame._lastAbsorbShown = false
+            frame.absorbBar:Hide()
+        end
         return
     end
 
@@ -1159,35 +1508,48 @@ local function UpdateAbsorbs(frame, _unit, _maxHP)
     if not unit then return end
 
     if not _unit then
-        local _, isDeadOrGhost = GetUnitLifeState(unit)
-        if not UnitExists(unit) or isDeadOrGhost then
-            frame.absorbBar:Hide()
+        if not UnitExists(unit) or NormalizeUnitFlag(UnitIsDeadOrGhost(unit), false) then
+            if frame._lastAbsorbShown ~= false then
+                frame._lastAbsorbShown = false
+                frame.absorbBar:Hide()
+            end
             return
         end
     end
 
-    local maxHP = _maxHP or UnitHealthMax(unit)
+    if not UnitHealthMax or not UnitGetTotalAbsorbs then return end
+    local maxHP = _maxHP
+    if not IsSecretValue(maxHP) and maxHP == nil then
+        maxHP = UnitHealthMax(unit)
+    end
     local absorbAmount = UnitGetTotalAbsorbs(unit)
 
     if not IsSecretValue(absorbAmount)
         and (not absorbAmount or SafeToNumber(absorbAmount, 0) <= 0) then
-        frame.absorbBar:SetValue(0)
-        frame.absorbBar:Hide()
+        if frame._lastAbsorbShown ~= false then
+            frame._lastAbsorbShown = false
+            frame.absorbBar:SetValue(0)
+            frame.absorbBar:Hide()
+        end
         return
     end
 
-    frame.absorbBar:SetMinMaxValues(0, maxHP)
+    if IsSecretValue(maxHP) then
+        -- @secret-policy: reject-secret-cache — forward secret maxHP straight to SetMinMaxValues and clear cache
+        frame._lastAbsorbMaxHP = nil
+        frame.absorbBar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= frame._lastAbsorbMaxHP then
+        frame._lastAbsorbMaxHP = maxHP
+        frame.absorbBar:SetMinMaxValues(0, maxHP)
+    end
     frame.absorbBar:SetValue(absorbAmount)
 
     local aa = vdb.absorbs.opacity or 0.3
     local ar, ag, ab
     if vdb.absorbs.useClassColor then
-        local _, class = UnitClass(unit)
-        -- @secret-policy: collapse-only — white fallback below
-        if IsSecretValue(class) then class = nil end
-        local cc = class and RAID_CLASS_COLORS[class]
-        if cc then
-            ar, ag, ab = cc.r, cc.g, cc.b
+        local cr, cg, cb = _state.GetUnitClassColor(unit, frame)
+        if cr then
+            ar, ag, ab = cr, cg, cb
         else
             ar, ag, ab = 1, 1, 1
         end
@@ -1203,7 +1565,10 @@ local function UpdateAbsorbs(frame, _unit, _maxHP)
         frame._lastAbsorbColorA = aa
         frame.absorbBar:SetStatusBarColor(ar, ag, ab, aa)
     end
-    frame.absorbBar:Show()
+    if frame._lastAbsorbShown ~= true then
+        frame._lastAbsorbShown = true
+        frame.absorbBar:Show()
+    end
 end
 
 local function UpdateHealAbsorb(frame, _unit, _maxHP)
@@ -1211,7 +1576,10 @@ local function UpdateHealAbsorb(frame, _unit, _maxHP)
     local isRaid = frame._isRaid
     local vdb = GetVisualDB(isRaid)
     if not vdb or not vdb.healAbsorbs or vdb.healAbsorbs.enabled == false then
-        frame.healAbsorbBar:Hide()
+        if frame._lastHealAbsorbShown ~= false then
+            frame._lastHealAbsorbShown = false
+            frame.healAbsorbBar:Hide()
+        end
         return
     end
 
@@ -1219,24 +1587,40 @@ local function UpdateHealAbsorb(frame, _unit, _maxHP)
     if not unit then return end
 
     if not _unit then
-        local _, isDeadOrGhost = GetUnitLifeState(unit)
-        if not UnitExists(unit) or isDeadOrGhost then
-            frame.healAbsorbBar:Hide()
+        if not UnitExists(unit) or NormalizeUnitFlag(UnitIsDeadOrGhost(unit), false) then
+            if frame._lastHealAbsorbShown ~= false then
+                frame._lastHealAbsorbShown = false
+                frame.healAbsorbBar:Hide()
+            end
             return
         end
     end
 
-    local maxHP = _maxHP or UnitHealthMax(unit)
+    if not UnitHealthMax or not UnitGetTotalHealAbsorbs then return end
+    local maxHP = _maxHP
+    if not IsSecretValue(maxHP) and maxHP == nil then
+        maxHP = UnitHealthMax(unit)
+    end
     local healAbsorbAmount = UnitGetTotalHealAbsorbs(unit)
 
     if not IsSecretValue(healAbsorbAmount)
         and (not healAbsorbAmount or SafeToNumber(healAbsorbAmount, 0) <= 0) then
-        frame.healAbsorbBar:SetValue(0)
-        frame.healAbsorbBar:Hide()
+        if frame._lastHealAbsorbShown ~= false then
+            frame._lastHealAbsorbShown = false
+            frame.healAbsorbBar:SetValue(0)
+            frame.healAbsorbBar:Hide()
+        end
         return
     end
 
-    frame.healAbsorbBar:SetMinMaxValues(0, maxHP)
+    if IsSecretValue(maxHP) then
+        -- @secret-policy: reject-secret-cache — forward secret maxHP straight to SetMinMaxValues and clear cache
+        frame._lastHealAbsorbMaxHP = nil
+        frame.healAbsorbBar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= frame._lastHealAbsorbMaxHP then
+        frame._lastHealAbsorbMaxHP = maxHP
+        frame.healAbsorbBar:SetMinMaxValues(0, maxHP)
+    end
     frame.healAbsorbBar:SetValue(healAbsorbAmount)
 
     local ha = vdb.healAbsorbs.opacity or 0.6
@@ -1249,7 +1633,10 @@ local function UpdateHealAbsorb(frame, _unit, _maxHP)
         frame._lastHealAbsorbColorA = ha
         frame.healAbsorbBar:SetStatusBarColor(hc[1], hc[2], hc[3], ha)
     end
-    frame.healAbsorbBar:Show()
+    if frame._lastHealAbsorbShown ~= true then
+        frame._lastHealAbsorbShown = true
+        frame.healAbsorbBar:Show()
+    end
 end
 
 local function UpdateHealPrediction(frame, _unit, _maxHP)
@@ -1257,7 +1644,10 @@ local function UpdateHealPrediction(frame, _unit, _maxHP)
     local isRaid = frame._isRaid
     local vdb = GetVisualDB(isRaid)
     if not vdb or not vdb.healPrediction or vdb.healPrediction.enabled == false then
-        frame.healPredictionBar:Hide()
+        if frame._lastHealPredShown ~= false then
+            frame._lastHealPredShown = false
+            frame.healPredictionBar:Hide()
+        end
         return
     end
 
@@ -1265,14 +1655,20 @@ local function UpdateHealPrediction(frame, _unit, _maxHP)
     if not unit then return end
 
     if not _unit then
-        local _, isDeadOrGhost = GetUnitLifeState(unit)
-        if not UnitExists(unit) or isDeadOrGhost then
-            frame.healPredictionBar:Hide()
+        if not UnitExists(unit) or NormalizeUnitFlag(UnitIsDeadOrGhost(unit), false) then
+            if frame._lastHealPredShown ~= false then
+                frame._lastHealPredShown = false
+                frame.healPredictionBar:Hide()
+            end
             return
         end
     end
 
-    local maxHP = _maxHP or UnitHealthMax(unit)
+    if not UnitHealthMax or (not CreateUnitHealPredictionCalculator and not UnitGetIncomingHeals) then return end
+    local maxHP = _maxHP
+    if not IsSecretValue(maxHP) and maxHP == nil then
+        maxHP = UnitHealthMax(unit)
+    end
     local incomingHeals
 
     if CreateUnitHealPredictionCalculator then
@@ -1290,22 +1686,29 @@ local function UpdateHealPrediction(frame, _unit, _maxHP)
 
     if IsSecretValue(incomingHeals) then
     elseif not incomingHeals then
-        frame.healPredictionBar:Hide()
+        if frame._lastHealPredShown ~= false then
+            frame._lastHealPredShown = false
+            frame.healPredictionBar:Hide()
+        end
         return
     end
 
-    frame.healPredictionBar:SetMinMaxValues(0, maxHP)
+    if IsSecretValue(maxHP) then
+        -- @secret-policy: reject-secret-cache — forward secret maxHP straight to SetMinMaxValues and clear cache
+        frame._lastHealPredMaxHP = nil
+        frame.healPredictionBar:SetMinMaxValues(0, maxHP)
+    elseif maxHP ~= frame._lastHealPredMaxHP then
+        frame._lastHealPredMaxHP = maxHP
+        frame.healPredictionBar:SetMinMaxValues(0, maxHP)
+    end
     frame.healPredictionBar:SetValue(incomingHeals)
 
     local pa = vdb.healPrediction.opacity or 0.5
     local pr, pg, pb
     if vdb.healPrediction.useClassColor then
-        local _, class = UnitClass(unit)
-        -- @secret-policy: collapse-only — green fallback below
-        if IsSecretValue(class) then class = nil end
-        local cc = class and RAID_CLASS_COLORS[class]
-        if cc then
-            pr, pg, pb = cc.r, cc.g, cc.b
+        local cr, cg, cb = _state.GetUnitClassColor(unit, frame)
+        if cr then
+            pr, pg, pb = cr, cg, cb
         else
             pr, pg, pb = 0.2, 1, 0.2
         end
@@ -1325,7 +1728,10 @@ local function UpdateHealPrediction(frame, _unit, _maxHP)
         frame._lastHealPredColorA = pa
         frame.healPredictionBar:SetStatusBarColor(pr, pg, pb, pa)
     end
-    frame.healPredictionBar:Show()
+    if frame._lastHealPredShown ~= true then
+        frame._lastHealPredShown = true
+        frame.healPredictionBar:Show()
+    end
 end
 
 local ROLE_ATLAS = {
@@ -2126,6 +2532,9 @@ local function UpdateFrame(frame)
     UpdateDarkModeVisuals(frame, true)
     UpdateHealth(frame)
     UpdatePower(frame)
+    frame._cachedPowerLifeConnected = frame._cachedLifeConnected
+    frame._cachedPowerLifeDead = frame._cachedLifeDead
+    frame._cachedPowerLifeGhost = frame._cachedLifeGhost
     UpdateName(frame)
     _state.UpdateLevelText(frame)
     UpdateAbsorbs(frame)
@@ -2166,6 +2575,7 @@ local function DecorateGroupFrame(frame)
     local vdb = GetVisualDB(isRaid)
 
     Chrome.Apply(frame, vdb, GetFrameState(frame))
+    _state.ClearFrameCaches(frame)
 
     if not frame._quiHooked then
         frame._quiHooked = true
@@ -2200,6 +2610,8 @@ local function DecorateGroupFrame(frame)
 
             if not value then
                 _state.ResetAlpha(self)
+                _state.ClearFrameCaches(self)
+                _state.ClearUnitCaches(oldUnit)
                 _state.unitGuidCache[self] = nil
                 if self.summonIcon then self.summonIcon:Hide() end
                 local GFADisable = ns.QUI_GroupFrameAuras
@@ -2230,6 +2642,12 @@ local function DecorateGroupFrame(frame)
             end
 
             if oldUnit == value and QUI_GF.Status then QUI_GF.Status.Clear(self) end
+            _state.ClearFrameCaches(self)
+            _state.ClearUnitCaches(oldUnit)
+            _state.ClearUnitCaches(value)
+            if _state.SyncPowerEventsForUnit then
+                _state.SyncPowerEventsForUnit(value)
+            end
             self._quiRosterAuraDirty = true
             UpdateFrame(self)
         end)
@@ -4377,17 +4795,19 @@ ApplyChildFrameLayout = function()
                 local borderPx = general and general.borderSize or 1
                 local borderSize = borderPx > 0 and (QUICore.Pixels and QUICore:Pixels(borderPx, child) or borderPx) or 0
                 local powerSettings = GetPowerSettings(isRaidChild)
-                local powerHeight = powerSettings and powerSettings.showPowerBar ~= false and
-                    (QUICore.PixelRound and QUICore:PixelRound(powerSettings.powerBarHeight or 4, child) or 4) or 0
+                local showPowerSetting = (powerSettings ~= nil) and (powerSettings.showPowerBar ~= false)
+                local rawPowerHeight = (powerSettings and powerSettings.powerBarHeight) or 4
+                local powerHeight = (QUICore.PixelRound and QUICore:PixelRound(rawPowerHeight, child)) or rawPowerHeight
 
                 local showForUnit
                 local unit = QUI_GF.GetFrameUnit(child)
                 if unit then
-                    showForUnit = ShouldShowPowerForUnit(unit, isRaidChild) and true or false
+                    showForUnit = ShouldShowPowerForUnit(unit, isRaidChild, child) and true or false
                 else
-                    showForUnit = powerHeight > 0
+                    showForUnit = showPowerSetting
                 end
                 ResizeHealthForPower(child, showForUnit)
+                child._cachedPowerShown = nil
                 ApplyStatusBarTexture(child.healthBar)
 
                 local vertFill = (GetHealthFillDirection(isRaidChild) == "VERTICAL")
@@ -4900,6 +5320,19 @@ local function GRU_DeferredWork()
     wipe(_range.cache)
     wipe(_range.cacheTime)
     wipe(_state.cachedMarkers)
+    if _state.InvalidateRosterCaches then
+        _state.InvalidateRosterCaches()
+    end
+    if _state.ClearFrameCaches then
+        for _, list in pairs(QUI_GF.unitFrameMap) do
+            for i = 1, #list do
+                _state.ClearFrameCaches(list[i])
+            end
+        end
+    end
+    if _state.SyncPowerEventRegistrations then
+        _state.SyncPowerEventRegistrations()
+    end
     _state.ResetUnitThrottles()
     local GFA = ns.QUI_GroupFrameAuras
     if GFA and GFA.PruneAuraCache then GFA.PruneAuraCache() end
@@ -5079,6 +5512,19 @@ local function OnEvent(self, event, arg1, ...)
                 UpdatePower(frame)
             end
 
+        elseif event == "UNIT_DISPLAYPOWER" then
+            trailingQueues.power.pending[arg1] = nil
+            powerThrottle[arg1] = GetTime()
+            if _state.unitPowerTypeCache then _state.unitPowerTypeCache[arg1] = nil end
+            for i = 1, nFrames do
+                local frame = frames[i]
+                frame._cachedPowerType = nil
+                frame._cachedPowerTypeGen = nil
+                frame._cachedPowerTypeUnit = nil
+                frame._lastMaxPower = nil
+                UpdatePower(frame)
+            end
+
         elseif event == "UNIT_ABSORB_AMOUNT_CHANGED"
             or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED"
             or event == "UNIT_HEAL_PREDICTION" then
@@ -5125,13 +5571,43 @@ local function OnEvent(self, event, arg1, ...)
             for i = 1, nFrames do QUI_GF.Status.Update(frames[i], event) end
 
         elseif event == "UNIT_CONNECTION" or event == "UNIT_FLAGS" then
+            if event == "UNIT_CONNECTION" and _state.unitPowerTypeCache then
+                _state.unitPowerTypeCache[arg1] = nil
+            end
             local GFA = ns.QUI_GroupFrameAuras
             local status = ns.QUI_GroupFrames and ns.QUI_GroupFrames.Status
+            local isConn, isDead, isGhost
+            local hasLifeState = false
+            if UnitIsDeadOrGhost and _state.GetUnitLifeState then
+                isConn, isDead, isGhost = _state.GetUnitLifeState(arg1)
+                hasLifeState = true
+            end
             for i = 1, nFrames do
                 local frame = frames[i]
+                if event == "UNIT_CONNECTION" then
+                    frame._cachedPowerType = nil
+                end
                 if status then status.Update(frame, event) end
-                UpdateHealth(frame)
-                UpdatePower(frame)
+                local healthLifeChanged = (event == "UNIT_CONNECTION")
+                    or not hasLifeState
+                    or frame._cachedLifeConnected ~= isConn
+                    or frame._cachedLifeDead ~= isDead
+                    or frame._cachedLifeGhost ~= isGhost
+                local powerLifeChanged = not hasLifeState
+                    or frame._cachedPowerLifeConnected ~= isConn
+                    or frame._cachedPowerLifeDead ~= isDead
+                    or frame._cachedPowerLifeGhost ~= isGhost
+                if healthLifeChanged then
+                    UpdateHealth(frame)
+                end
+                if healthLifeChanged or powerLifeChanged then
+                    if hasLifeState then
+                        frame._cachedPowerLifeConnected = isConn
+                        frame._cachedPowerLifeDead = isDead
+                        frame._cachedPowerLifeGhost = isGhost
+                    end
+                    UpdatePower(frame)
+                end
                 if event == "UNIT_CONNECTION" and GFA and GFA.UpdateStripContainers then
                     GFA.UpdateStripContainers(frame)
                 end
@@ -5166,7 +5642,18 @@ local function OnEvent(self, event, arg1, ...)
         gruCoalesceFrame:Show()
 
     elseif event == "PLAYER_ROLES_ASSIGNED" or event == "RAID_ROSTER_UPDATE" then
-        QUI_GF.Status.UpdateAssignments()
+        if QUI_GF.Status then QUI_GF.Status.UpdateAssignments() end
+        if _state.InvalidateRoleCache then _state.InvalidateRoleCache() end
+        if _state.IsPowerRoleFiltered and _state.IsPowerRoleFiltered() then
+            if _state.SyncPowerEventRegistrations then
+                _state.SyncPowerEventRegistrations()
+            end
+            for _, list in pairs(QUI_GF.unitFrameMap) do
+                for i = 1, #list do
+                    UpdatePower(list[i])
+                end
+            end
+        end
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         local prevList = QUI_GF._targetHighlightFrames
@@ -5251,7 +5738,14 @@ local function OnEvent(self, event, arg1, ...)
         end
 
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
-        -- Activating restrictions take effect after event dispatch.
+        -- Activating restrictions take effect after event dispatch; lifting may
+        -- be readable immediately or on the next frame.
+        if _state.ReconcileSecretRoleUnits then
+            _state.ReconcileSecretRoleUnits()
+            if next(_state.secretRoleUnits) ~= nil then
+                C_Timer.After(0, _state.ReconcileSecretRoleUnits)
+            end
+        end
         if _state.partyFade or _state.raidFade then
             C_Timer.After(0, _state.RefreshFadeDispels)
         end
@@ -5275,6 +5769,9 @@ local function OnEvent(self, event, arg1, ...)
         -- have no change event to repaint them once they become readable, so
         -- re-run the indicator updaters from plain post-combat values.
         wipe(_state.cachedMarkers)
+        if _state.ReconcileSecretRoleUnits then
+            _state.ReconcileSecretRoleUnits()
+        end
         for _, list in pairs(QUI_GF.unitFrameMap) do
             for i = 1, #list do
                 local frame = list[i]
@@ -5330,10 +5827,24 @@ local function OnEvent(self, event, arg1, ...)
         C_Timer.After(0.5, function()
             if not QUI_GF.initialized or not _state.cachedModuleEnabled then return end
             -- ADDON_LOADED may precede player/roster data on a cold login.
-            -- Keep this pending if visibility updates must wait for combat.
+            -- Invalidate cached roles/classes and resync selective events now
+            -- that roster & mode state are settled.
+            if _state.InvalidateRosterCaches then
+                _state.InvalidateRosterCaches()
+            end
             _pending.headerRosterRefresh = true
             UpdateHeaderVisibility()
             UpdateFrameScaling(true)
+            _state.ConfigureStatusEvents()
+            UpdateSelectiveEvents()
+            if _state.SyncPowerEventRegistrations then
+                _state.SyncPowerEventRegistrations()
+            end
+            for _, list in pairs(QUI_GF.unitFrameMap) do
+                for i = 1, #list do
+                    UpdatePower(list[i])
+                end
+            end
             ResolveRangeSpells()
             _state.SweepTrackedSlotAssist()
         end)
@@ -5377,6 +5888,127 @@ function _state.HandleRangeUpdate(unit)
     _range.cacheTime[unit] = GetTime()
 end
 
+function _state.IsPowerRoleFiltered()
+    if _state.powerRoleFiltered then return true end
+    local partyPower = QUI_GF:IsScopeEnabled("party") and GetPowerSettings(false)
+    if partyPower and partyPower.showPowerBar ~= false
+        and (partyPower.powerBarOnlyHealers or partyPower.powerBarOnlyTanks)
+    then
+        return true
+    end
+    local raidPower = QUI_GF:IsScopeEnabled("raid") and GetPowerSettings(true)
+    if raidPower and raidPower.showPowerBar ~= false
+        and (raidPower.powerBarOnlyHealers or raidPower.powerBarOnlyTanks)
+    then
+        return true
+    end
+    return false
+end
+
+function _state.UnitWantsPowerEvents(unit)
+    if not unit then return false end
+    local frames = QUI_GF.unitFrameMap[unit]
+    if frames and #frames > 0 then
+        for i = 1, #frames do
+            local f = frames[i]
+            local ps = GetPowerSettings(f._isRaid)
+            if ps and ps.showPowerBar ~= false then
+                local onlyHealers = ps.powerBarOnlyHealers
+                local onlyTanks = ps.powerBarOnlyTanks
+                if not onlyHealers and not onlyTanks then
+                    return true
+                end
+                local role, roleSecret = _state.GetCachedUnitRole(unit, f)
+                -- @secret-policy: fail-open — keep power events registered when role is secret
+                if roleSecret then
+                    return true
+                end
+                if (onlyHealers and role == "HEALER") or (onlyTanks and role == "TANK") then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+    local isRaid = (GetGroupMode() ~= "party")
+    local ps = GetPowerSettings(isRaid)
+    if not ps or ps.showPowerBar == false then return false end
+    local onlyHealers = ps.powerBarOnlyHealers
+    local onlyTanks = ps.powerBarOnlyTanks
+    if not onlyHealers and not onlyTanks then return true end
+    local role, roleSecret = _state.GetCachedUnitRole(unit)
+    if roleSecret then return true end -- @secret-policy: fail-open
+    return (onlyHealers and role == "HEALER") or (onlyTanks and role == "TANK")
+end
+
+function _state.SyncPowerEventsForUnit(unit)
+    if not _state.unitEventRegistrationEnabled or not unit then return end
+    local frame = _state.unitEventFrames[unit]
+    if not frame or not _state.unitEventRegistered[unit] then return end
+    local active = _state.unitEventActive
+    local wantsPower = _state.UnitWantsPowerEvents(unit)
+    local nowDisplayPowerSub = (active["UNIT_DISPLAYPOWER"] and wantsPower) and true or false
+    local wasDisplayPowerSub = _state.unitPowerEventSubscribed[unit]
+    if not nowDisplayPowerSub or wasDisplayPowerSub ~= nowDisplayPowerSub then
+        _state.ClearUnitPowerTypeCache(unit)
+    end
+    _state.unitPowerEventSubscribed[unit] = nowDisplayPowerSub
+    local applied = _state.unitPowerEventApplied[unit]
+    if not applied then
+        applied = {}
+        _state.unitPowerEventApplied[unit] = applied
+    end
+    for event in pairs(_state.powerUnitEvents) do
+        local want = (active[event] and wantsPower) and true or false
+        if applied[event] ~= want then
+            applied[event] = want
+            if want then
+                frame:RegisterUnitEvent(event, unit)
+            else
+                frame:UnregisterEvent(event)
+            end
+        end
+    end
+end
+
+function _state.ReconcileSecretRoleUnits()
+    if not next(_state.secretRoleUnits) then return end
+    local pending = {}
+    for unit in pairs(_state.secretRoleUnits) do
+        pending[#pending + 1] = unit
+    end
+    for i = 1, #pending do
+        local unit = pending[i]
+        _state.unitRoleCache[unit] = nil
+        local role, roleSecret = _state.GetCachedUnitRole(unit)
+        if not roleSecret then
+            _state.secretRoleUnits[unit] = nil
+            local frames = QUI_GF.unitFrameMap[unit]
+            if frames then
+                for j = 1, #frames do
+                    local f = frames[j]
+                    f._cachedRole = role
+                    f._cachedRoleGen = _state.roleCacheGen
+                    f._cachedRoleUnit = unit
+                end
+            end
+            _state.SyncPowerEventsForUnit(unit)
+            if frames then
+                for j = 1, #frames do
+                    UpdatePower(frames[j])
+                end
+            end
+        end
+    end
+end
+
+function _state.SyncPowerEventRegistrations()
+    if not _state.unitEventRegistrationEnabled then return end
+    for unit in pairs(QUI_GF.unitFrameMap) do
+        _state.SyncPowerEventsForUnit(unit)
+    end
+end
+
 function _state.RegisterUnitEventsForUnit(unit)
     if not _state.unitEventRegistrationEnabled or not unit or not QUI_GF.unitFrameMap[unit] then return end
 
@@ -5389,13 +6021,44 @@ function _state.RegisterUnitEventsForUnit(unit)
     end
 
     local active = _state.unitEventActive
+    local powerEvents = _state.powerUnitEvents
+    local appliedPower = _state.unitPowerEventApplied[unit]
+    if not appliedPower then
+        appliedPower = {}
+        _state.unitPowerEventApplied[unit] = appliedPower
+    end
+    local wantsPower = nil
     for i = 1, #_state.unitEventList do
         local event = _state.unitEventList[i]
         if active[event] then
-            frame:RegisterUnitEvent(event, unit)
+            if powerEvents and powerEvents[event] then
+                if wantsPower == nil then
+                    wantsPower = _state.UnitWantsPowerEvents(unit)
+                end
+                if wantsPower then
+                    frame:RegisterUnitEvent(event, unit)
+                    appliedPower[event] = true
+                else
+                    frame:UnregisterEvent(event)
+                    appliedPower[event] = false
+                end
+            else
+                frame:RegisterUnitEvent(event, unit)
+            end
         else
             frame:UnregisterEvent(event)
+            if powerEvents and powerEvents[event] then
+                appliedPower[event] = false
+            end
         end
+    end
+    if _state.unitPowerEventSubscribed then
+        local nowDisplayPowerSub = (active["UNIT_DISPLAYPOWER"] and wantsPower) and true or false
+        if (not nowDisplayPowerSub or _state.unitPowerEventSubscribed[unit] ~= nowDisplayPowerSub)
+            and _state.ClearUnitPowerTypeCache then
+            _state.ClearUnitPowerTypeCache(unit)
+        end
+        _state.unitPowerEventSubscribed[unit] = nowDisplayPowerSub
     end
 
     local rangeListener = _state.rangeListenerFrames[unit]
@@ -5413,12 +6076,21 @@ end
 
 function _state.UnregisterUnitEventsForUnit(unit)
     _state.ResetUnitThrottles(unit)
+    if _state.ClearUnitCaches then
+        _state.ClearUnitCaches(unit)
+    end
     local frame = unit and _state.unitEventFrames[unit]
     local rangeListener = unit and _state.rangeListenerFrames[unit]
     if rangeListener then
         rangeListener:UnregisterEvent("UNIT_IN_RANGE_UPDATE")
     end
     _state.unitEventRegistered[unit] = nil
+    if _state.unitPowerEventSubscribed then
+        _state.unitPowerEventSubscribed[unit] = nil
+    end
+    if _state.unitPowerEventApplied then
+        _state.unitPowerEventApplied[unit] = nil
+    end
     if not frame then return end
 
     for i = 1, #_state.unitEventList do
@@ -5436,7 +6108,7 @@ function _state.RefreshUnitEventRegistrations(previousUnits)
     if not _state.unitEventRegistrationEnabled then return end
 
     for unit in pairs(_state.unitEventFrames) do
-        if not QUI_GF.unitFrameMap[unit] then
+        if not QUI_GF.unitFrameMap[unit] and _state.unitEventRegistered[unit] then
             _state.UnregisterUnitEventsForUnit(unit)
         end
     end
@@ -5459,8 +6131,30 @@ function _state.SetUnitEventActive(event, active)
             _state.RegisterUnitEventsForUnit(unit)
         end
     else
-        for _, frame in pairs(_state.unitEventFrames) do
+        for u, frame in pairs(_state.unitEventFrames) do
             frame:UnregisterEvent(event)
+            if _state.powerUnitEvents and _state.powerUnitEvents[event]
+                and _state.unitPowerEventApplied and _state.unitPowerEventApplied[u]
+            then
+                _state.unitPowerEventApplied[u][event] = false
+            end
+        end
+        if event == "UNIT_DISPLAYPOWER" then
+            if _state.unitPowerTypeCache then
+                if wipe then wipe(_state.unitPowerTypeCache) else _state.unitPowerTypeCache = {} end
+            end
+            if _state.unitPowerEventSubscribed then
+                if wipe then wipe(_state.unitPowerEventSubscribed) else _state.unitPowerEventSubscribed = {} end
+            end
+            for _, list in pairs(QUI_GF.unitFrameMap) do
+                for i = 1, #list do
+                    local f = list[i]
+                    f._cachedPowerType = nil
+                    f._cachedPowerTypeGen = nil
+                    f._cachedPowerTypeUnit = nil
+                    f._lastMaxPower = nil
+                end
+            end
         end
     end
 end
@@ -5511,7 +6205,16 @@ function _state.ConfigureStatusEvents()
     QUI_GF.Status.Configure(party, raid)
     _state.SetUnitEventActive("PLAYER_FLAGS_CHANGED", (party and party.showAFK) or (raid and raid.showAFK))
     _state.SetUnitEventActive("UNIT_CLASSIFICATION_CHANGED", (party and party.showPvPObjective) or (raid and raid.showPvPObjective))
-    if (party and (party.showMainTank or party.showMainAssist)) or (raid and (raid.showMainTank or raid.showMainAssist)) then
+    local partyPower = QUI_GF:IsScopeEnabled("party") and GetPowerSettings(false)
+    local raidPower = QUI_GF:IsScopeEnabled("raid") and GetPowerSettings(true)
+    local needPowerRoles = (partyPower and partyPower.showPowerBar ~= false
+            and (partyPower.powerBarOnlyHealers or partyPower.powerBarOnlyTanks))
+        or (raidPower and raidPower.showPowerBar ~= false
+            and (raidPower.powerBarOnlyHealers or raidPower.powerBarOnlyTanks))
+    if (party and (party.showMainTank or party.showMainAssist))
+        or (raid and (raid.showMainTank or raid.showMainAssist))
+        or needPowerRoles
+    then
         eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
         eventFrame:RegisterEvent("RAID_ROSTER_UPDATE")
     else
@@ -5532,15 +6235,9 @@ local function RegisterEvents()
         _state.assistSweepTicker = C_Timer.NewTicker(5, _state.SweepTrackedSlotAssist)
     end
 
+    UpdateSelectiveEvents()
     _state.unitEventRegistrationEnabled = true
     _state.RefreshUnitEventRegistrations()
-
-    eventFrame:RegisterEvent("UNIT_THREAT_SITUATION_UPDATE")
-    eventFrame:RegisterEvent("UNIT_FLAGS")
-    eventFrame:RegisterEvent("UNIT_PHASE")
-    eventFrame:RegisterEvent("UNIT_FACTION")
-    eventFrame:RegisterEvent("INCOMING_RESURRECT_CHANGED")
-    eventFrame:RegisterEvent("INCOMING_SUMMON_CHANGED")
 
     eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
     eventFrame:RegisterEvent("SPELLS_CHANGED")
@@ -5559,6 +6256,14 @@ local function UnregisterEvents()
     _state.ClearDamageRoster()
     _state.unitEventRegistrationEnabled = false
     _state.UnregisterAllUnitEventFrames()
+    if _state.assistSweepTicker then
+        _state.assistSweepTicker:Cancel()
+        _state.assistSweepTicker = nil
+    end
+    if _state.rangeCheckTicker then
+        _state.rangeCheckTicker:Cancel()
+        _state.rangeCheckTicker = nil
+    end
 end
 
 UpdateSelectiveEvents = function()
@@ -5566,14 +6271,26 @@ UpdateSelectiveEvents = function()
     local isRaid = (mode ~= "party")
 
     local powerSettings = GetPowerSettings(isRaid)
-    if mode == "large" and (not powerSettings or powerSettings.showPowerBar == false) then
+    local powerEnabled = (powerSettings ~= nil) and (powerSettings.showPowerBar ~= false)
+    local roleFiltered = powerEnabled
+        and powerSettings ~= nil
+        and (powerSettings.powerBarOnlyHealers or powerSettings.powerBarOnlyTanks)
+        and true or false
+    _state.powerRoleFiltered = roleFiltered
+    if not powerEnabled then
         _state.SetUnitEventActive("UNIT_POWER_UPDATE", false)
         _state.SetUnitEventActive("UNIT_POWER_FREQUENT", false)
         _state.SetUnitEventActive("UNIT_MAXPOWER", false)
+        _state.SetUnitEventActive("UNIT_DISPLAYPOWER", false)
     else
         _state.SetUnitEventActive("UNIT_POWER_UPDATE", true)
         _state.SetUnitEventActive("UNIT_POWER_FREQUENT", false)
         _state.SetUnitEventActive("UNIT_MAXPOWER", true)
+        _state.SetUnitEventActive("UNIT_DISPLAYPOWER", true)
+        _state.SyncPowerEventRegistrations()
+        if roleFiltered then
+            eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
+        end
     end
 
     local vdb = GetVisualDB(isRaid)
@@ -5589,14 +6306,9 @@ UpdateSelectiveEvents = function()
     end
 
     local partyInd = GetIndicatorSettings(false)
-    local raidInd = GetIndicatorSettings(true)
-    local partyThreat = partyInd and partyInd.showThreatBorder ~= false
-    local raidThreat = raidInd and raidInd.showThreatBorder ~= false
-    if partyThreat or raidThreat then
-        eventFrame:RegisterEvent("UNIT_THREAT_SITUATION_UPDATE")
-    else
-        eventFrame:UnregisterEvent("UNIT_THREAT_SITUATION_UPDATE")
-    end
+    local activeInd = isRaid and GetIndicatorSettings(true) or partyInd
+    local activeThreat = activeInd and activeInd.showThreatBorder ~= false
+    _state.SetUnitEventActive("UNIT_THREAT_SITUATION_UPDATE", activeThreat and true or false)
 end
 
 function QUI_GF:UpdateDispelOverlay(frame)
@@ -5672,8 +6384,27 @@ function QUI_GF:RefreshSettings()
     if InCombatLockdown() then
         -- Keep the current ownership and the regen listener until it is safe
         -- to change protected headers, including when both switches go off.
+        -- Non-protected event subscriptions and live bar/visibility caches
+        -- refresh immediately so combat toggles take effect right away.
         if self.initialized then
             InvalidateCache()
+            _state.ConfigureStatusEvents()
+            UpdateSelectiveEvents()
+            for _, list in pairs(self.unitFrameMap) do
+                for i = 1, #list do
+                    local f = list[i]
+                    f._cachedPowerShown = nil
+                    f._lastPowerColorR = nil
+                    f._lastAbsorbShown = nil
+                    f._lastHealAbsorbShown = nil
+                    f._lastHealPredShown = nil
+                    UpdatePower(f)
+                    UpdateAbsorbs(f)
+                    UpdateHealAbsorb(f)
+                    UpdateHealPrediction(f)
+                    UpdateThreat(f)
+                end
+            end
             _state.RefreshVisualSettings(true)
             _pending.refreshSettings = true
         else
@@ -5758,15 +6489,7 @@ function QUI_GF:RefreshSettings()
 
     for _, frame in pairs(self.allFrames) do
         frame._quiDecorated = false
-        frame._lastBackdropColorR = nil
-        frame._lastBackdropColorG = nil
-        frame._lastBackdropColorB = nil
-        frame._lastBackdropColorA = nil
-        frame._lastHealthBarAlpha = nil
-        frame._lastHealthColorR = nil
-        frame._lastHealthColorG = nil
-        frame._lastHealthColorB = nil
-        frame._lastHealthColorA = nil
+        _state.ClearFrameCaches(frame)
     end
     wipe(self.allFrames)
 
@@ -5777,15 +6500,7 @@ function QUI_GF:RefreshSettings()
             local child = header:GetAttribute("child" .. i)
             if not child then break end
             child._quiDecorated = false
-            child._lastBackdropColorR = nil
-            child._lastBackdropColorG = nil
-            child._lastBackdropColorB = nil
-            child._lastBackdropColorA = nil
-            child._lastHealthBarAlpha = nil
-            child._lastHealthColorR = nil
-            child._lastHealthColorG = nil
-            child._lastHealthColorB = nil
-            child._lastHealthColorA = nil
+            _state.ClearFrameCaches(child)
             i = i + 1
         end
     end
@@ -5898,6 +6613,9 @@ function QUI_GF:Disable()
     end
     wipe(_range.cache)
     wipe(_range.cacheTime)
+    if _state.InvalidateRosterCaches then
+        _state.InvalidateRosterCaches()
+    end
 
     local PartyTargets = ns.QUI_GroupFramePartyTargets
     if PartyTargets then PartyTargets:Teardown() end

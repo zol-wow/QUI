@@ -871,6 +871,51 @@ function Chrome.LayoutDispelBorderEdge(region, host, edge, thickness)
     end
 end
 
+function Chrome.EnsurePowerBar(frame, vdb)
+    if not frame then return nil end
+    vdb = vdb or {}
+    local general = vdb.general
+    local QUICore = ns.Addon
+    local borderPx = general and general.borderSize or 1
+    local borderSize = borderPx > 0 and (QUICore and QUICore.Pixels and QUICore:Pixels(borderPx, frame) or borderPx) or 0
+    local px = (QUICore and QUICore.GetPixelSize and QUICore:GetPixelSize(frame)) or 1
+    local powerSettings = vdb.power
+    local rawPowerHeight = (powerSettings and powerSettings.powerBarHeight) or 4
+    local powerHeight = (QUICore and QUICore.PixelRound and QUICore:PixelRound(rawPowerHeight, frame)) or rawPowerHeight
+
+    local powerBar = frame.powerBar or CreateFrame("StatusBar", nil, frame)
+    if not powerBar or not powerBar.ClearAllPoints then return nil end
+    powerBar:ClearAllPoints()
+    powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
+    powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
+    powerBar:SetHeight(powerHeight)
+    ApplyStatusBarTexture(powerBar, nil, general)
+    powerBar:SetMinMaxValues(0, 100)
+    powerBar:SetValue(100)
+    powerBar:EnableMouse(false)
+    frame.powerBar = powerBar
+
+    if not frame._powerBg then
+        local powerBg = powerBar:CreateTexture(nil, "BACKGROUND")
+        powerBg:SetAllPoints()
+        powerBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+        powerBg:SetVertexColor(0.05, 0.05, 0.05, 0.9)
+        frame._powerBg = powerBg
+    end
+
+    if not frame._powerSeparator then
+        local separator = powerBar:CreateTexture(nil, "OVERLAY")
+        separator:SetHeight(px)
+        separator:SetPoint("BOTTOMLEFT", powerBar, "TOPLEFT", 0, 0)
+        separator:SetPoint("BOTTOMRIGHT", powerBar, "TOPRIGHT", 0, 0)
+        separator:SetTexture("Interface\\Buttons\\WHITE8x8")
+        separator:SetVertexColor(0, 0, 0, 1)
+        frame._powerSeparator = separator
+    end
+
+    return powerBar
+end
+
 function Chrome.Apply(frame, vdb, state)
     if not frame then return end
     vdb = vdb or {}
@@ -961,34 +1006,7 @@ function Chrome.Apply(frame, vdb, state)
         healAbsorbBar:Hide()
 
         if showPower then
-            local powerBar = frame.powerBar or CreateFrame("StatusBar", nil, frame)
-            powerBar:ClearAllPoints()
-            powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-            powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-            powerBar:SetHeight(powerHeight)
-            ApplyStatusBarTexture(powerBar, nil, general)
-            powerBar:SetMinMaxValues(0, 100)
-            powerBar:SetValue(100)
-            powerBar:EnableMouse(false)
-            frame.powerBar = powerBar
-
-            if not frame._powerBg then
-                local powerBg = powerBar:CreateTexture(nil, "BACKGROUND")
-                powerBg:SetAllPoints()
-                powerBg:SetTexture("Interface\\Buttons\\WHITE8x8")
-                powerBg:SetVertexColor(0.05, 0.05, 0.05, 0.9)
-                frame._powerBg = powerBg
-            end
-
-            if not frame._powerSeparator then
-                local separator = powerBar:CreateTexture(nil, "OVERLAY")
-                separator:SetHeight(px)
-                separator:SetPoint("BOTTOMLEFT", powerBar, "TOPLEFT", 0, 0)
-                separator:SetPoint("BOTTOMRIGHT", powerBar, "TOPRIGHT", 0, 0)
-                separator:SetTexture("Interface\\Buttons\\WHITE8x8")
-                separator:SetVertexColor(0, 0, 0, 1)
-                frame._powerSeparator = separator
-            end
+            Chrome.EnsurePowerBar(frame, vdb)
         end
 
         local textFrame = frame._textFrame or CreateFrame("Frame", nil, frame)

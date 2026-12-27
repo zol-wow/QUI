@@ -98,10 +98,26 @@ function R.FlushDeferredCooldowns()
     return true
 end
 
+local skinBorderCache = { valid = false, cfgGen = nil, fn = nil, r = 0, g = 0, b = 0, a = 1 }
+
+function R.InvalidateSkinCache()
+    skinBorderCache.valid = false
+end
+
 local function GetSkinBorderColor()
     local H = ns.Helpers
-    if H and H.GetSkinBorderColor then return H.GetSkinBorderColor() end
-    return 0, 0, 0, 1
+    local fn = H and H.GetSkinBorderColor
+    if not fn then return 0, 0, 0, 1 end
+    local cfgGen = (ns.QUI_GroupFrameAuras and ns.QUI_GroupFrameAuras._configGeneration) or 0
+    if skinBorderCache.valid and skinBorderCache.cfgGen == cfgGen and skinBorderCache.fn == fn then
+        return skinBorderCache.r, skinBorderCache.g, skinBorderCache.b, skinBorderCache.a
+    end
+    local r, g, b, a = fn()
+    skinBorderCache.r, skinBorderCache.g, skinBorderCache.b, skinBorderCache.a = r, g, b, a
+    skinBorderCache.cfgGen = cfgGen
+    skinBorderCache.fn = fn
+    skinBorderCache.valid = true
+    return r, g, b, a
 end
 
 local function SkinBase() return ns.SkinBase end
@@ -477,6 +493,7 @@ local function ReleaseIconFrame(item)
     if item.solidColor then item.solidColor:Hide() end
     item._auraInstanceID = nil
     item._stripUnit = nil
+    item._quiSize = nil
     item:SetAlpha(1)
     local br, bg, bb, ba = GetSkinBorderColor()
     item:SetBackdropBorderColor(br, bg, bb, ba)
@@ -1105,7 +1122,19 @@ function R.RenderIcon(self, frame, element, matches)
             state.icons[idx] = icon
             layoutChanged = true
         end
-        icon:SetSize(iconSize, iconSize)
+        local needsResize = icon._quiSize ~= iconSize
+        if not needsResize and icon.GetWidth and icon.GetHeight then
+            local cw, ch = icon:GetWidth(), icon:GetHeight()
+            if RenderIsSecretValue(cw) or RenderIsSecretValue(ch) then
+                needsResize = true -- @secret-policy: fail-open-active
+            elseif cw and ch and (math.abs(cw - iconSize) > 0.01 or math.abs(ch - iconSize) > 0.01) then
+                needsResize = true
+            end
+        end
+        if needsResize then
+            icon._quiSize = iconSize
+            icon:SetSize(iconSize, iconSize)
+        end
 
         if layoutChanged then
             icon:ClearAllPoints()
@@ -1175,7 +1204,19 @@ function R.RenderSquare(self, frame, element, matches)
         offY = offY + bottomPad
     end
 
-    icon:SetSize(size, size)
+    local needsSquareResize = icon._quiSize ~= size
+    if not needsSquareResize and icon.GetWidth and icon.GetHeight then
+        local cw, ch = icon:GetWidth(), icon:GetHeight()
+        if RenderIsSecretValue(cw) or RenderIsSecretValue(ch) then
+            needsSquareResize = true -- @secret-policy: fail-open-active
+        elseif cw and ch and (math.abs(cw - size) > 0.01 or math.abs(ch - size) > 0.01) then
+            needsSquareResize = true
+        end
+    end
+    if needsSquareResize then
+        icon._quiSize = size
+        icon:SetSize(size, size)
+    end
     icon:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.AURA_HOST)
     icon:ClearAllPoints()
     icon:SetPoint(anchor, frame, anchor, offX, offY)
