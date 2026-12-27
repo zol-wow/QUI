@@ -104,9 +104,9 @@ jobs:
           # the ten positional overlays against. Never run one without the other.
           lua tools/i18n/extract_strings.lua
           python3 tools/i18n/stamp_enus_keyset.py
-          if ! git diff --quiet -- core/locale/enUS.lua; then
-            echo "::error::core/locale/enUS.lua is stale. Run: lua5.1 tools/i18n/extract_strings.lua && python3 tools/i18n/stamp_enus_keyset.py"
-            git diff -- core/locale/enUS.lua
+          if ! git diff --quiet -- core/locale/enUS.lua core/locale/options/enUS.lua; then
+            echo "::error::core/locale/enUS.lua or core/locale/options/enUS.lua is stale. Run: lua5.1 tools/i18n/extract_strings.lua && python3 tools/i18n/stamp_enus_keyset.py"
+            git diff -- core/locale/enUS.lua core/locale/options/enUS.lua
             exit 1
           fi
 

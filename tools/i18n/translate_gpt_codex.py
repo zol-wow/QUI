@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.i18n.lua_literal import unescape_lua_string
 ENUS = ROOT / "core/locale/enUS.lua"
+OPTIONS_ENUS = ROOT / "core/locale/options/enUS.lua"
 MT_DIR = ROOT / "tools/i18n/_mt"
 
 LOCALES = ["deDE", "esES", "esMX", "frFR", "itIT", "ptBR", "ruRU", "koKR", "zhCN", "zhTW"]
@@ -39,16 +40,14 @@ LANG_NAMES = {
 
 
 def read_enus():
-    """The ordered English key list from enUS.lua's `ns.LocaleData.keys` array.
-
-    Rows are `    "key",` since the overlays went positional (they were
-    `["key"] = "key"` identity pairs before). `[^"]` rather than `.` on
-    purpose: Lua's %q writes an embedded newline as a backslash followed by an
-    ACTUAL newline byte, and `.` does not cross a newline without re.DOTALL.
-    """
-    txt = ENUS.read_text(encoding="utf-8")
-    keys = re.findall(r'\n    "((?:\\.|[^"])*)",', txt)
-    return [unescape_lua_string(k) for k in keys]
+    """The ordered English key list across runtime + options enUS.lua arrays."""
+    keys = []
+    for path in (ENUS, OPTIONS_ENUS):
+        if path.exists():
+            txt = path.read_text(encoding="utf-8")
+            raw = re.findall(r'\n    "((?:\\.|[^"])*)",', txt)
+            keys.extend(unescape_lua_string(k) for k in raw)
+    return sorted(keys)
 
 
 def shard_path(loc, shard_index):

@@ -5,8 +5,9 @@ local ROOT = "."
 -- This used to take a locale argument and emit ten translated copies; every
 -- non-enUS client then parsed a 3.2 MB copy on the LOGIN path, because those
 -- copies shipped inside the per-locale translation addons that had to load
--- synchronously during login. Those addons are gone too — the overlays are
--- core/locale/<loc>.lua now.
+-- synchronously during login. Those addons are gone too — runtime overlays
+-- live in core/locale/<loc>.lua and options-only overlays live in
+-- core/locale/options/<loc>.lua (loaded on demand with QUI_Options).
 local OUTPUT_PATH = "QUI_Options/search_cache.lua"
 
 -- Hard-stop the old habit: `lua tools/generate_search_cache.lua deDE` used to

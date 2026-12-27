@@ -66,20 +66,17 @@ libs\LibRangeCheck-3.0\LibRangeCheck-3.0.lua
 init.lua
 
 # == localization (must precede any string consumer) ==
+# Runtime-only key array + non-enUS overlays (~1.7k keys). Options-only keys
+# (~5.6k) live in core/locale/options/ and load on demand via QUI_Options.toc,
+# merging in-place into ns.L via ns.LocaleData.ApplyOverlay.
+#
+# Every file self-gates on QUIDB.global.selectedLocale or GetLocale() and packs
+# its table inside a long-bracket string:
+#   * enUS/enGB clients return immediately from enUS.lua and all ten overlays
+#     with zero table allocation.
+#   * Non-enUS clients unpack only the active locale, flatten directly into
+#     ns.L, and release the temporary keys/active arrays immediately.
 core\locale\enUS.lua
-# Non-enUS translations. Each chunk self-gates on GetLocale() (with the
-# QUIDB.global.selectedLocale override) and returns immediately unless it is
-# the active one, so only one table is ever built — the other nine cost compile
-# time only, and their bytecode is collectable as soon as they return.
-#
-# They must be HERE, not in a LoadOnDemand addon: locale.lua (next) captures
-# ns.LocaleData.active as an UPVALUE, so an overlay arriving later never
-# reaches ns.L at all. File-scope consumers (BINDING_NAME_* in
-# QUI_Bags/bags/bags.lua) and everything built during the login sequence
-# read ns.L before any options addon could load.
-#
-# They used to be ten LoadOnDemand QUI_OptionsSearch_<loc> sub-addons, which
-# cost 10 shipped folders to save ~51 ms of login compile.
 core\locale\deDE.lua
 core\locale\esES.lua
 core\locale\esMX.lua

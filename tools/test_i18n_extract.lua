@@ -3,6 +3,7 @@ local failures = 0
 local function check(n, c) if c then print("ok   - "..n) else failures=failures+1; print("FAIL - "..n) end end
 
 local X = assert(loadfile("tools/i18n/extract_strings.lua"))()  -- returns module table
+local loadString = loadstring or load
 
 -- collectKeys(sourceText) -> set of keys. Localization uses explicit ns.L["..."] ONLY.
 local src = [[
@@ -29,6 +30,79 @@ check("ignores bareword L[...]",     keys["Bareword Ignored"] == nil)
 check("decodes decimal byte escapes", keys["A→Z"] == true)
 check("keeps utf8 literals intact", keys["Ready — go"] == true)
 check("decodes escaped quote", keys["QUI\"Test"] == true)
+
+-- collectStringLiterals ignores comments and long brackets, decodes escapes
+local litSrc = [[
+    -- don't treat "Commented" as a literal
+    --[==[ "Block Commented" ]==]
+    local longStr = [=[ "Long String" ]=]
+    local a = "Real Literal"
+    local b = 'Single Literal'
+    local c = "Escaped \"Quote\"\nLine2"
+]]
+local lits = X.collectStringLiterals(litSrc)
+check("collectStringLiterals finds double-quoted", lits["Real Literal"] == true)
+check("collectStringLiterals finds single-quoted", lits["Single Literal"] == true)
+check("collectStringLiterals decodes escapes",     lits['Escaped "Quote"\nLine2'] == true)
+check("collectStringLiterals skips line comments", lits["Commented"] == nil)
+check("collectStringLiterals skips block comments", lits["Block Commented"] == nil)
+check("collectStringLiterals skips long strings",  lits["Long String"] == nil)
+
+-- classifyKeys partitions into disjoint runtime + options buckets
+local optionsFiles = { ["QUI_Options/page.lua"] = true }
+local runtime, options = X.classifyKeys({
+    ["core/runtime.lua"] = [[
+        local a = ns.L["Runtime Only"]
+        local b = ns.L["Shared Key"]
+        local def = { label = "Dynamic Runtime Key" }
+    ]],
+    ["QUI_Options/page.lua"] = [[
+        local b = ns.L["Shared Key"]
+        local c = ns.L["Options Only"]
+        local d = ns.L["Dynamic Runtime Key"]
+    ]],
+}, optionsFiles)
+
+local rtSet, optSet = {}, {}
+for _, k in ipairs(runtime) do rtSet[k] = true end
+for _, k in ipairs(options) do optSet[k] = true end
+
+check("runtime-only key in runtime",           rtSet["Runtime Only"] == true and not optSet["Runtime Only"])
+check("options-only key in options",           optSet["Options Only"] == true and not rtSet["Options Only"])
+check("shared key in runtime only",            rtSet["Shared Key"] == true and not optSet["Shared Key"])
+check("dynamic literal promoted to runtime",   rtSet["Dynamic Runtime Key"] == true and not optSet["Dynamic Runtime Key"])
+check("runtime and options counts exact",      #runtime == 3 and #options == 1)
+
+-- formatEnUS emits self-gated, long-bracket packed Lua
+local sampleKeys = { 'Alpha "Q"', "Beta\\Slash", "Line1\nLine2", "Ready — go" }
+local formatted = X.formatEnUS(sampleKeys, "core/locale/enUS.lua", "keys")
+local chunk = assert(loadString(formatted, "@test_enUS.lua"))
+
+local prevGetLocale, prevQUIDB = _G.GetLocale, _G.QUIDB
+
+_G.GetLocale = function() return "enUS" end
+_G.QUIDB = nil
+local nsEnUS = {}
+chunk("QUI", nsEnUS)
+check("formatEnUS fast-path skips enUS", nsEnUS.LocaleData == nil)
+
+_G.GetLocale = function() return "enGB" end
+_G.QUIDB = nil
+local nsEnGB = {}
+chunk("QUI", nsEnGB)
+check("formatEnUS fast-path skips enGB", nsEnGB.LocaleData == nil)
+
+_G.GetLocale = function() return "enUS" end
+_G.QUIDB = { global = { selectedLocale = "deDE" } }
+local nsOverride = {}
+chunk("QUI", nsOverride)
+check("formatEnUS honors selectedLocale override", nsOverride.LocaleData and #nsOverride.LocaleData.keys == #sampleKeys)
+check("formatEnUS round-trips quotes",    nsOverride.LocaleData.keys[1] == sampleKeys[1])
+check("formatEnUS round-trips backslash", nsOverride.LocaleData.keys[2] == sampleKeys[2])
+check("formatEnUS round-trips newline",   nsOverride.LocaleData.keys[3] == sampleKeys[3])
+check("formatEnUS round-trips utf8",      nsOverride.LocaleData.keys[4] == sampleKeys[4])
+
+_G.GetLocale, _G.QUIDB = prevGetLocale, prevQUIDB
 
 if failures > 0 then os.exit(1) end
 print("\nextract tests passed")

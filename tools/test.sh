@@ -199,9 +199,9 @@ if command -v python3 >/dev/null 2>&1; then
         fail=1
     fi
 
-    # Three parsers read core/locale/enUS.lua; translate_delta's regex once
-    # silently dropped every pair whose value contained an embedded newline
-    # (5721 of 5728 keys) because `.` does not cross a newline without
+    # Three parsers read core/locale/enUS.lua and core/locale/options/enUS.lua;
+    # translate_delta's regex once silently dropped every pair whose value
+    # contained an embedded newline because `.` does not cross a newline without
     # re.DOTALL. This pins all of them against a real Lua load.
     if python3 tools/i18n/test_enus_parser_agreement.py >/dev/null 2>&1; then
         echo "enUS parsers: agree with a real Lua load"
@@ -262,7 +262,7 @@ else
     echo "WARNING: python3 not installed — the enUS '-- keyset:' line cannot be" \
          "stamped, so this gate will report staleness it cannot fix." >&2
 fi
-check_stale "i18n base" "$i18n_gen" core/locale/enUS.lua
+check_stale "i18n base" "$i18n_gen" core/locale/enUS.lua core/locale/options/enUS.lua
 note_stale_result $?
 
 if [ "$fail" -eq 0 ]; then

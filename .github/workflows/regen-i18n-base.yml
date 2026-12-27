@@ -116,7 +116,7 @@ jobs:
           # The overlays only move when the key set moved, so name them in the
           # commit message only when they actually did.
           message="chore(i18n): regenerate enUS base [skip ci]"
-          if ! git diff --quiet -- core/locale/ ':(exclude)core/locale/enUS.lua'; then
+          if ! git diff --quiet -- core/locale/ ':(exclude)core/locale/enUS.lua' ':(exclude)core/locale/options/enUS.lua'; then
             message="chore(i18n): regenerate enUS base + re-slot overlays [skip ci]"
           fi
 

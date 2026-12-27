@@ -19,9 +19,11 @@
 # went stale, and `-diff` would reduce that to "Binary files differ".
 
 # enUS base from tools/i18n/extract_strings.lua; the ten translation overlays
-# from tools/i18n/translate_delta.py. The locale-shaped pattern leaves
-# hand-written core/locale/locale.lua alone.
+# from tools/i18n/translate_delta.py (split across runtime core/locale/ and
+# deferred core/locale/options/). The locale-shaped patterns leave hand-written
+# core/locale/locale.lua and core/locale/options/apply.lua alone.
 core/locale/[a-z][a-z][A-Z][A-Z].lua linguist-generated=true
+core/locale/options/[a-z][a-z][A-Z][A-Z].lua linguist-generated=true
 
 # tools/generate_search_cache.lua
 */search_cache.lua linguist-generated=true
