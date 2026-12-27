@@ -3289,6 +3289,14 @@ do
                 previewOff = function() if _G.QUI_ToggleLustTimerPreview then _G.QUI_ToggleLustTimerPreview(false) end end,
             },
             {
+                key = "partyInterrupts", label = ns.L["Party Interrupts"], group = ns.L["Instance"], order = 1.5,
+                frame = "QUI_PartyInterrupts",
+                dbKey = "partyInterrupts", enabledField = "enabled",
+                refresh = function() ns.PartyInterrupts.Refresh() end,
+                previewOn  = function() ns.PartyInterrupts.Preview(true, "layout") end,
+                previewOff = function() ns.PartyInterrupts.Preview(false, "layout") end,
+            },
+            {
                 key = "brezCounter", label = ns.L["Brez Counter"], group = ns.L["Instance"], order = 1,
                 frame = "QUI_BrezCounter",
                 dbKey = "brzCounter", enabledField = "enabled",
@@ -3933,6 +3941,11 @@ C_Timer.After(1, function()
     HookRefreshForLayoutSync("QUI_RefreshNCDM")
     HookRefreshForLayoutSync("QUI_RefreshCDMBuffLayout")
     HookRefreshForLayoutSync("QUI_RefreshCustomTrackers")
+    if ns.PartyInterrupts then
+        hooksecurefunc(ns.PartyInterrupts, "Refresh", function()
+            if QUI_LayoutMode.isActive then DebouncedLayoutSync() end
+        end)
+    end
     HookRefreshForLayoutSync("QUI_RefreshBrezCounter")
     HookRefreshForLayoutSync("QUI_RefreshAtonementCounter")
     HookRefreshForLayoutSync("QUI_RefreshCombatTimer")
