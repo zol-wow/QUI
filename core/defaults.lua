@@ -4707,3 +4707,7 @@ local defaults = {
 }
 
 ns.defaults = defaults
+-- Precomputed structural hash of ns.defaults.profile (verified by tools/perf_tests/perf_02_defaults_test.lua).
+-- Regenerate after editing defaults.profile:
+--   lua -e 'local ns = dofile("tools/_addon_env.lua").LoadCore(); print(ns.Compatibility.ComputeDefaultsFingerprint(ns.defaults.profile))'
+ns.DEFAULTS_FINGERPRINT = "2026fbfb60511f6c"

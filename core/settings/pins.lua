@@ -992,6 +992,9 @@ function Pins:ClearProfileFeatureSource(categoryID, db, targetProfile)
 end
 
 function Pins:SyncProfileFeatureSources(db, categoryID, activeSpecID)
+    if ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending then
+        return false
+    end
     db = db or GetCurrentDB()
     local targetProfile = self:GetCurrentProfileName(db)
     local store = GetProfileFeatureStore(db, false)
@@ -1105,6 +1108,9 @@ function Pins:ApplyProfileFeaturePins(db, categories)
 end
 
 function Pins:HandleProfileFeatureSpecChanged(db)
+    if ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending then
+        return false
+    end
     db = db or GetCurrentDB()
     local currentSpecID = GetCurrentSpecID()
     local previousSpecID = self._profileFeatureSpecID
