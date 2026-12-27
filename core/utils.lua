@@ -931,6 +931,91 @@ function Helpers.IsEditModeActive()
     return false
 end
 
+-- Shared media lookups. Style passes ask LibSharedMedia for the same few names over and over, so an answer is kept until the
+-- library says something changed: packs register late, and a global override replaces every name of its type.
+local MediaCache = {}
+ns.MediaCache = MediaCache
+
+do
+    local MISS = {}
+    -- [mediaType][name] = path. With the library's default standing in for a name nobody registered, and without it.
+    local withDefault, withoutDefault = {}, {}
+    -- What the answers above came from. Nil when it cannot tell us about changes, then nothing is kept.
+    local source, sourceFetch
+
+    function MediaCache.Invalidate(mediaType)
+        if mediaType ~= nil then
+            withDefault[mediaType], withoutDefault[mediaType] = nil, nil
+            return
+        end
+        for key in pairs(withDefault) do withDefault[key] = nil end
+        for key in pairs(withoutDefault) do withoutDefault[key] = nil end
+    end
+
+    local function OnMediaChanged(_, mediaType)
+        MediaCache.Invalidate(mediaType)
+    end
+
+    -- Another addon may bring a newer copy of the library, which swaps its functions and may add names without a callback.
+    local function Track(lsm)
+        MediaCache.Invalidate()
+        source, sourceFetch = nil, nil
+        if not lsm.RegisterCallback then return false end
+        lsm.RegisterCallback(MediaCache, "LibSharedMedia_Registered", OnMediaChanged)
+        lsm.RegisterCallback(MediaCache, "LibSharedMedia_SetGlobal", OnMediaChanged)
+        source, sourceFetch = lsm, lsm.Fetch
+        return true
+    end
+
+    local function IsPath(name)
+        return name:find("[/\\]") ~= nil
+    end
+
+    local function Fetch(mediaType, name, noDefault)
+        if type(mediaType) ~= "string" then return nil end
+        if issecretvalue and issecretvalue(name) then name = nil end -- @secret-policy: reject-secret-value (nothing to look up, so the default)
+        local lsm = ns.LSM
+        if not (lsm and lsm.Fetch) then
+            return type(name) == "string" and IsPath(name) and name or nil
+        end
+        if type(name) ~= "string" then return lsm:Fetch(mediaType, name, noDefault) end
+
+        local tracked = (lsm == source and lsm.Fetch == sourceFetch) or Track(lsm)
+        local byType = noDefault and withoutDefault or withDefault
+        local names = byType[mediaType]
+        local path = names and names[name]
+        if path ~= nil then
+            if path == MISS then return nil end
+            return path
+        end
+
+        -- A path is its own answer, unless somebody registered media under a name with a slash in it.
+        if IsPath(name) and not (lsm.IsValid and lsm:IsValid(mediaType, name)) then
+            path = name
+        else
+            path = lsm:Fetch(mediaType, name, noDefault)
+        end
+        -- A type without a default may still get one, and nothing tells us when it does.
+        if tracked and (path ~= nil or noDefault or (lsm.GetDefault and lsm:GetDefault(mediaType) ~= nil)) then
+            if not names then
+                names = {}
+                byType[mediaType] = names
+            end
+            names[name] = path == nil and MISS or path
+        end
+        return path
+    end
+
+    Helpers.FetchMedia = Fetch
+
+    -- Takes the same call as the library, so a file can hold `ns.MediaCache or ns.LSM` in the library's place.
+    function MediaCache:Fetch(mediaType, name, noDefault)
+        return Fetch(mediaType, name, noDefault)
+    end
+
+    if LSM and LSM.Fetch then Track(LSM) end
+end
+
 local DEFAULT_FONT = "Fonts\\FRIZQT__.TTF"
 local DEFAULT_FONT_NAME = "Friz Quadrata TT"
 local DEFAULT_OUTLINE = "OUTLINE"
@@ -938,10 +1023,7 @@ local DEFAULT_OUTLINE = "OUTLINE"
 function Helpers.GetGeneralFont()
     local profile = Helpers.GetProfile()
     if profile and profile.general then
-        local fontName = profile.general.font or DEFAULT_FONT_NAME
-        if LSM then
-            return LSM:Fetch("font", fontName) or DEFAULT_FONT
-        end
+        return Helpers.FetchMedia("font", profile.general.font or DEFAULT_FONT_NAME) or DEFAULT_FONT
     end
     return DEFAULT_FONT
 end
@@ -1079,7 +1161,11 @@ local function ResolveFontPath(fontNameOrPath)
     return fontPath
 end
 
+local fontStamp = 0
+
 local function SnapshotAppliedFont(fontString, state)
+    fontStamp = fontStamp + 1
+    state.stamp = fontStamp
     if fontString.GetFont then
         local curPath, curSize, curFlags = fontString:GetFont()
         if issecretvalue and (issecretvalue(curPath) or issecretvalue(curSize) or issecretvalue(curFlags)) then
@@ -1151,20 +1237,28 @@ function Helpers.InvalidateFontCache(fontString)
     end
 end
 
-function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
-    if not fontString then return end
-    flags = flags or ""
-
-    local state = appliedFontState[fontString]
-    if state
+local function IsFontApplied(fontString, state, fontNameOrPath, size, flags)
+    return state ~= nil
         and (not LSM or (lsmTracksRev and state.lsmRev == lsmFontRev))
         and state.input == fontNameOrPath
         and state.reqSize == size
         and state.flags == flags
         and MatchesAppliedFont(fontString, state)
-    then
-        return
-    end
+end
+
+-- For a caller that puts its own style on top of the font: a number that changes with every font the string is given.
+-- Nil when ApplyFontWithFallback would have something to do, as it does after a failed SetFont.
+function Helpers.GetAppliedFontStamp(fontString, fontNameOrPath, size, flags)
+    local state = appliedFontState[fontString]
+    return IsFontApplied(fontString, state, fontNameOrPath, size, flags or "") and state.stamp or nil
+end
+
+function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
+    if not fontString then return end
+    flags = flags or ""
+
+    local state = appliedFontState[fontString]
+    if IsFontApplied(fontString, state, fontNameOrPath, size, flags) then return end
 
     if not fontString.SetFont then return end
 

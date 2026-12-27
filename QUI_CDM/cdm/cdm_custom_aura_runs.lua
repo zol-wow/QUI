@@ -194,7 +194,7 @@ local function Profile(rowConfig, settings, entry)
     local ncdm = ns.Addon and ns.Addon.db and ns.Addon.db.profile and ns.Addon.db.profile.ncdm
     local borderColor = rowConfig.borderColor
     local durationFont, stackFont
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
     if LSM and type(rowConfig.durationFont) == "string" and rowConfig.durationFont ~= "" then
         durationFont = LSM:Fetch("font", rowConfig.durationFont)
     end

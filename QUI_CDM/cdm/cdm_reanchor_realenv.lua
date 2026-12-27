@@ -183,7 +183,7 @@ local function _StyleStackText(frame, rowConfig, baseFont, outline)
         return
     end
     local font = baseFont
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
     if LSM and rowConfig.stackFont and rowConfig.stackFont ~= "" then
         font = LSM:Fetch("font", rowConfig.stackFont) or font
     end
@@ -264,7 +264,7 @@ local function _BarReskinWork(live, settings)
         bar:SetPoint("BOTTOMRIGHT", live, "BOTTOMRIGHT", -1, 1)
     end
 
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
     if bar.SetStatusBarTexture and LSM and LSM.Fetch then
         local tex = LSM:Fetch("statusbar", settings.texture or "Quazii v5")
             or LSM:Fetch("statusbar", "Quazii v5")
@@ -408,7 +408,7 @@ function CDMReanchorRealEnv.BuildEnv(ctx)
         end
         if generalFont then
             local durationFont = generalFont
-            local LSM = ns.LSM
+            local LSM = ns.MediaCache or ns.LSM
             if LSM and rowConfig.durationFont and rowConfig.durationFont ~= "" then
                 durationFont = LSM:Fetch("font", rowConfig.durationFont) or durationFont
             end

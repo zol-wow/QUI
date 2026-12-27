@@ -594,19 +594,25 @@ function BagWindow.PrepareLiveButtons()
     end
 end
 
-local function CollectSlots()
+-- The shown cells stay in use between refreshes (repaint.placed), so the look at whether the layout changed fills its own.
+local shownCells, probeCells = {}, {}
+
+local function CollectSlots(cells)
     local rec = ViewedRecord()
-    local out = {}
+    local count = 0
     for _, bagID in ipairs(PLAYER_BAG_ORDER) do
         if not IsBagHidden(bagID) then
             local bag = rec and rec.bags and rec.bags[bagID]
             local size = bag and bag.size or 0
             for slot = 1, size do
-                out[#out + 1] = { bagID = bagID, slot = slot, entry = bag.slots and bag.slots[slot] }
+                count = count + 1
+                local cell = Bags.GridLayout.ClaimCell(cells, count)
+                cell.bagID, cell.slot, cell.entry = bagID, slot, bag.slots and bag.slots[slot]
             end
         end
     end
-    return out
+    Bags.GridLayout.TrimCells(cells, count)
+    return cells
 end
 
 local function SearchResultFor(cell)
@@ -682,7 +688,8 @@ function BagWindow.Refresh()
     local s = GetSettings()
     local appearance = Bags.Chassis.ClampAppearance((s and s.appearance) or nil)
 
-    local slots = CollectSlots()
+    repaint.placed = nil -- its cells are refilled below, so until this refresh is through there is nothing to redress
+    local slots = CollectSlots(shownCells)
     local live = (viewedCharacter == nil)
     local core = Helpers.GetCore()
     local snappedSize, snappedGap = appearance.iconSize, appearance.spacing
@@ -997,7 +1004,7 @@ RunScheduledRepaint = function()
     if bagSet or dressAll then
         local s = GetSettings()
         local appearance = Bags.Chassis.ClampAppearance((s and s.appearance) or nil)
-        local slots = CollectSlots()
+        local slots = CollectSlots(probeCells)
         if live and Bags.NewItems then
             for _, cell in ipairs(slots) do
                 if cell.entry then

@@ -128,7 +128,7 @@ local function GetFrameUnit(frame)
 end
 
 local function GetFontPath(size)
-    local sm = ns.LSM
+    local sm = ns.MediaCache or ns.LSM
     local fontName = "Quazii"
     local profile = ns.Helpers and ns.Helpers.GetProfile and ns.Helpers.GetProfile()
     local general = profile and profile.general
@@ -138,7 +138,7 @@ local function GetFontPath(size)
 end
 
 local function GetStatusBarTexturePath()
-    local sm = ns.LSM
+    local sm = ns.MediaCache or ns.LSM
     local textureName = "Quazii v5"
     local profile = ns.Helpers and ns.Helpers.GetProfile and ns.Helpers.GetProfile()
     local general = profile and profile.general

@@ -43,16 +43,9 @@ function Chrome.PreviewHealthAlpha(health, pct, dispellable)
     return pct >= threshold and alpha or 1
 end
 
-local _fontPathCache, _texturePathCache = {}, {}
-
 local function FontPath(general)
-    local name = (general and general.font) or "Quazii"
-    local cached = _fontPathCache[name]
-    if cached then return cached end
-    local LSM = ns.LSM
-    local path = (LSM and LSM:Fetch("font", name)) or "Fonts\\FRIZQT__.TTF"
-    _fontPathCache[name] = path
-    return path
+    local LSM = ns.MediaCache or ns.LSM
+    return (LSM and LSM:Fetch("font", (general and general.font) or "Quazii")) or "Fonts\\FRIZQT__.TTF"
 end
 
 local function FontOutline(general)
@@ -61,21 +54,8 @@ end
 
 local function TexturePath(textureName, general)
     local name = textureName or (general and general.texture) or "Quazii v5"
-    local cached = _texturePathCache[name]
-    if cached then return cached end
-    local LSM = ns.LSM
-    local path = LSM and LSM:Fetch("statusbar", name, true)
-    if not path and name:find("[/\\]") then
-        path = name
-    end
-    path = path or "Interface\\Buttons\\WHITE8X8"
-    _texturePathCache[name] = path
-    return path
-end
-
-function Chrome.InvalidateAssetCache()
-    for k in pairs(_fontPathCache) do _fontPathCache[k] = nil end
-    for k in pairs(_texturePathCache) do _texturePathCache[k] = nil end
+    local LSM = ns.MediaCache or ns.LSM
+    return (LSM and LSM:Fetch("statusbar", name, true)) or "Interface\\Buttons\\WHITE8X8"
 end
 
 local _backdropCache = {}
@@ -922,7 +902,7 @@ function Chrome.Apply(frame, vdb, state)
     local general = vdb.general
     local QUICore = ns.Addon
     local Helpers = ns.Helpers
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
 
         local borderPx = general and general.borderSize or 1
         local borderSize = borderPx > 0 and (QUICore.Pixels and QUICore:Pixels(borderPx, frame) or borderPx) or 0
@@ -1465,7 +1445,6 @@ Chrome.EnsureBackdrop        = EnsureBackdrop
 Chrome.SetBackdropFillColor  = SetBackdropFillColor
 Chrome.ApplyOverlayBar       = ApplyOverlayBar
 Chrome.BackdropCache         = _backdropCache
-Chrome.FontPathCache         = _fontPathCache
 ns.QUI_GroupFrameApplyOverlayBar = ApplyOverlayBar
 
 return Chrome

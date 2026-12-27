@@ -4,7 +4,7 @@ local SetGroupCandidateFilters = ns.AuraSkin and ns.AuraSkin.SetGroupCandidateFi
     or function(container, key, filters) container:SetAuraGroupCandidateFilters(key, filters) end
 local Helpers = ns.Helpers
 local QUICore = ns.Addon
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 
 local function CJKFont(fs, p, s, f)
     if ns.Helpers and ns.Helpers.ApplyFontWithFallback then

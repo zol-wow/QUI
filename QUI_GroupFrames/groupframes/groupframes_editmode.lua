@@ -439,9 +439,8 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     local powerHeight = showPower and (powerSettings.powerBarHeight or 4) or 0
     local separatorHeight = showPower and px or 0
 
-    local LSM = ns.LSM
     local textureName = general and general.texture or "Quazii v5"
-    local texturePath = LSM:Fetch("statusbar", textureName) or "Interface\\TargetingFrame\\UI-StatusBar"
+    local texturePath = Helpers.FetchMedia("statusbar", textureName) or "Interface\\TargetingFrame\\UI-StatusBar"
 
     local healthBar = RecycledBar(frame)
     frame.healthBar = healthBar
@@ -499,7 +498,7 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
     textFrame:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.TEXT)
 
     local fontName = general and general.font or "Quazii"
-    local fontPath = LSM:Fetch("font", fontName) or "Fonts\\FRIZQT__.TTF"
+    local fontPath = Helpers.FetchMedia("font", fontName) or "Fonts\\FRIZQT__.TTF"
     local fontOutline = general and general.fontOutline or "OUTLINE"
 
     local ANCHOR_MAP = ns.QUI_GroupFrameTextAnchorMap
@@ -554,7 +553,7 @@ local function CreateTestFrame(parent, index, totalCount, classToken, name, role
         local levelText = RecycledFontString(textFrame, "OVERLAY")
         local levelFontPath = fontPath
         if type(nameSettings.levelFont) == "string" and nameSettings.levelFont ~= "" then
-            levelFontPath = LSM:Fetch("font", nameSettings.levelFont, true) or fontPath
+            levelFontPath = Helpers.FetchMedia("font", nameSettings.levelFont, true) or fontPath
         end
         Helpers.ApplyFontWithFallback(levelText, levelFontPath, nameSettings.levelFontSize or 12, fontOutline)
         levelText:SetPoint(levelAnchorInfo.leftPoint, frame, levelAnchorInfo.leftPoint, levelPadX, levelOffsetY)
@@ -1421,7 +1420,7 @@ local function CreateGroupMover(moverType)
     border:EnableMouse(false)
     mover.border = border
 
-    local fontPath = ns.LSM:Fetch("font", "Quazii") or "Fonts\\FRIZQT__.TTF"
+    local fontPath = Helpers.FetchMedia("font", "Quazii") or "Fonts\\FRIZQT__.TTF"
     local posText = border:CreateFontString(nil, "OVERLAY")
     CJKFont(posText, fontPath, 10, "OUTLINE")
     posText:SetPoint("CENTER", mover, "CENTER", 0, 0)

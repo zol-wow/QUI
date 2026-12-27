@@ -831,6 +831,8 @@ local function RenderFooter()
     win:SetFooterHeight(footerH)
 end
 
+local gridCells = {}
+
 function BankWindow.Refresh()
     if not win or not win:IsShown() then return end
     local s = GetSettings()
@@ -911,23 +913,25 @@ function BankWindow.Refresh()
     local selectedBagID = GetSelectedBagID()
     HideAllGridButtons()
     local cols = appearance.bankColumns or appearance.columns
-    local pending = {}
+    local cells, count = gridCells, 0
+    local first, last
     local gridW, gridH
     if selectedBagID == "all" then
-        local cells = {}
         for _, entry in ipairs(tabs) do
             if not entry.purchase and not entry.all then
                 local t = GetTabRecord(entry.bagID)
                 local size = t and t.size or 0
                 for slot = 1, size do
-                    cells[#cells + 1] = { bagID = entry.bagID, slot = slot,
-                        entry = t.slots and t.slots[slot] or nil }
+                    count = count + 1
+                    local cell = Bags.GridLayout.ClaimCell(cells, count)
+                    cell.bagID, cell.slot, cell.entry = entry.bagID, slot, t.slots and t.slots[slot] or nil
                 end
             end
         end
-        local first, last = 1, #cells
+        Bags.GridLayout.TrimCells(cells, count)
+        first, last = 1, count
         if UsesPlayerBags() then
-            local pageCount = math.max(1, math.ceil(#cells / PAGE_SIZE))
+            local pageCount = math.max(1, math.ceil(count / PAGE_SIZE))
             if focusItemID then
                 for index, cell in ipairs(cells) do
                     if cell.entry and cell.entry.itemID == focusItemID then
@@ -937,7 +941,7 @@ function BankWindow.Refresh()
                 end
             end
             page = math.min(page, pageCount)
-            first, last = (page - 1) * PAGE_SIZE + 1, math.min(page * PAGE_SIZE, #cells)
+            first, last = (page - 1) * PAGE_SIZE + 1, math.min(page * PAGE_SIZE, count)
             win._pageText:SetText(page .. "/" .. pageCount)
             win._pageText:Show()
             win._pagePrev:SetEnabled(page > 1)
@@ -950,10 +954,8 @@ function BankWindow.Refresh()
             columns = cols * 2, iconSize = snappedSize, spacing = snappedGap,
         })
         for index = first, last do
-            local i, c = index - first + 1, cells[index]
-            pending[#pending + 1] = { bagID = c.bagID, slot = c.slot,
-                entry = c.entry,
-                x = layout[i].x, y = layout[i].y - gridTop }
+            local cell, at = cells[index], layout[index - first + 1]
+            cell.x, cell.y = at.x, at.y - gridTop
         end
         gridW, gridH = layout.width, layout.height
     else
@@ -964,10 +966,12 @@ function BankWindow.Refresh()
             columns = cols, iconSize = snappedSize, spacing = snappedGap,
         })
         for slot = 1, size do
-            pending[#pending + 1] = { bagID = selectedBagID, slot = slot,
-                entry = slots[slot],
-                x = layout[slot].x, y = layout[slot].y - gridTop }
+            local cell, at = Bags.GridLayout.ClaimCell(cells, slot), layout[slot]
+            cell.bagID, cell.slot, cell.entry = selectedBagID, slot, slots[slot]
+            cell.x, cell.y = at.x, at.y - gridTop
         end
+        Bags.GridLayout.TrimCells(cells, size)
+        first, last = 1, size
         gridW, gridH = layout.width, layout.height
     end
 
@@ -977,8 +981,9 @@ function BankWindow.Refresh()
         xOff = (finalW - gridW) / 2
         if px and px > 0 then xOff = math.floor(xOff / px + 0.5) * px end
     end
-    for _, pl in ipairs(pending) do
-        PlaceGridButton(pl.bagID, pl.slot, pl.entry, pl.x + xOff, pl.y, snappedSize)
+    for index = first, last do
+        local cell = cells[index]
+        PlaceGridButton(cell.bagID, cell.slot, cell.entry, cell.x + xOff, cell.y, snappedSize)
     end
     win:SetContentSize(finalW, gridTop + gridH)
 

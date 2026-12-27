@@ -458,8 +458,8 @@ function GetFontSettings()
     local core = GetCore()
     if core and core.db and core.db.profile and core.db.profile.general then
         local general = core.db.profile.general
-        if general.font and LSM then
-            fontPath = LSM:Fetch("font", general.font) or fontPath
+        if general.font then
+            fontPath = Helpers.FetchMedia("font", general.font) or fontPath
         end
         outline = general.fontOutline or outline
     end

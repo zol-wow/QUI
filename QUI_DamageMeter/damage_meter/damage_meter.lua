@@ -1426,7 +1426,7 @@ QUI_DamageMeter.ComputeBarFill = ComputeBarFill
 local BAR_POOL_SIZE = 40
 local BAR_TEXTURE   = "Interface\\Buttons\\WHITE8X8"
 
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 
 local function ResolveBarTexture(name)
     if name and LSM and LSM.Fetch then

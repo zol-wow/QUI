@@ -7,7 +7,6 @@ local function CJKFont(fs, p, s, f)
     end
 end
 local QUICore = ns.Addon
-local LSM = ns.LSM
 local Helpers = ns.Helpers
 local IsSecretValue = Helpers.IsSecretValue
 local MissingRaidBuffs = ns.QUI_GroupFrameMissingRaidBuffs
@@ -1090,10 +1089,7 @@ UpdateDisplay = function()
 
                 local countFontSize = countSettings.fontSize or 10
                 local countFontName = countSettings.font or "Quazii"
-                local countFontPath = STANDARD_TEXT_FONT
-                if LSM then
-                    countFontPath = LSM:Fetch("font", countFontName) or STANDARD_TEXT_FONT
-                end
+                local countFontPath = Helpers.FetchMedia("font", countFontName) or STANDARD_TEXT_FONT
                 CJKFont(icon.countText, countFontPath, countFontSize, "OUTLINE")
 
                 local countColor = countSettings.color or { 1, 1, 1, 1 }
