@@ -197,8 +197,17 @@ local function BuildPage(content)
         if not M.forever and #buildList == 0 then hint = hint .. "  " .. ns.L["No saved builds available."] end
         summary:SetText(hint .. "\n" .. (message or ns.L["No recent changes."]))
     end
-    panel:HookScript("OnShow", function() M.Refresh = Refresh; Refresh() end)
-    panel:HookScript("OnHide", function() if M.Refresh == Refresh then M.Refresh = nil end end)
+    panel:HookScript("OnShow", function()
+        M.Refresh = Refresh
+        if M.SyncDynamicEvents then M.SyncDynamicEvents() end
+        Refresh()
+    end)
+    panel:HookScript("OnHide", function()
+        if M.Refresh == Refresh then
+            M.Refresh = nil
+            if M.SyncDynamicEvents then M.SyncDynamicEvents() end
+        end
+    end)
     if panel:IsVisible() then M.Refresh = Refresh end
     Refresh()
     return layout.finish()

@@ -926,11 +926,21 @@ function QUI_RaidBuffs:RefreshColors()
     ApplySkin()
 end
 
+local StartRangeCheck, StopRangeCheck
+local StartWeaponEnchantPolling, StopWeaponEnchantPolling, SyncWeaponEnchantPolling
+
 function QUI_RaidBuffs:Refresh()
     if mainFrame then
         ApplyIconBorderSettings()
         ApplySkin()
     end
+    local settings = GetSettings()
+    if settings and settings.enabled and IsInGroup() and not InCombatLockdown() then
+        if StartRangeCheck then StartRangeCheck() end
+    elseif StopRangeCheck then
+        StopRangeCheck()
+    end
+    if SyncWeaponEnchantPolling then SyncWeaponEnchantPolling() end
     UpdateDisplay()
 end
 
@@ -943,6 +953,8 @@ UpdateDisplay = function()
     local inCombat = InCombatLockdown()
     if not settings.enabled then
         lastLayoutKey = nil
+        if StopRangeCheck then StopRangeCheck() end
+        if StopWeaponEnchantPolling then StopWeaponEnchantPolling() end
         if mainFrame then
             if inCombat then mainFrame:SetAlpha(0) else mainFrame:Hide() end
         end
@@ -1202,17 +1214,15 @@ end
 
 local function ThrottledUpdate()
     local pf = ns.QUI_PerfFlags
-    if pf and pf.disabled and pf.disabled.raidbuffs then return end
+    if pf and pf.disabled and pf.disabled.raidbuffs then return false end
     local now = GetTime()
-    if now - lastUpdate < UPDATE_THROTTLE then return end
+    if now - lastUpdate < UPDATE_THROTTLE then return false end
     lastUpdate = now
     UpdateDisplay()
+    return true
 end
 
 local eventFrame = CreateFrame("Frame")
-
-local StartRangeCheck, StopRangeCheck
-local StartWeaponEnchantPolling
 
 local function OnEvent(self, event, ...)
     local settings = GetSettings()
@@ -1223,11 +1233,24 @@ local function OnEvent(self, event, ...)
         self:UnregisterEvent("ADDON_LOADED")
     end
 
-    if event == "ADDON_LOADED" or event == "GROUP_ROSTER_UPDATE" then
+    if event == "PLAYER_REGEN_DISABLED" then
+        if StopRangeCheck then StopRangeCheck() end
+        if StopWeaponEnchantPolling then StopWeaponEnchantPolling() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
         if settings and settings.enabled and IsInGroup() then
+            if StartRangeCheck then StartRangeCheck() end
+        elseif StopRangeCheck then
+            StopRangeCheck()
+        end
+        if SyncWeaponEnchantPolling then SyncWeaponEnchantPolling(false) end
+    elseif event == "ADDON_LOADED" or event == "GROUP_ROSTER_UPDATE" then
+        if settings and settings.enabled and IsInGroup() and not InCombatLockdown() then
             if StartRangeCheck then StartRangeCheck() end
         else
             if StopRangeCheck then StopRangeCheck() end
+        end
+        if event == "ADDON_LOADED" and SyncWeaponEnchantPolling then
+            SyncWeaponEnchantPolling()
         end
     end
 
@@ -1236,7 +1259,6 @@ local function OnEvent(self, event, ...)
     if event == "ADDON_LOADED" then
         CreateMainFrame()
         ApplySkin()
-        StartWeaponEnchantPolling()
         C_Timer.After(2, UpdateDisplay)
     elseif event == "GROUP_ROSTER_UPDATE" then
         ThrottledUpdate()
@@ -1335,6 +1357,8 @@ end
 
 local lastMHEnchantID, lastOHEnchantID
 local weaponEnchantTicker
+local weaponEnchantEventFrame
+local WEAPON_ENCHANT_POLL_INTERVAL = 2.0
 
 local function PlayerNeedsWeaponEnchantPolling()
     local playerClass = GetPlayerClass()
@@ -1347,29 +1371,91 @@ local function PlayerNeedsWeaponEnchantPolling()
     return false
 end
 
+local function CheckWeaponEnchantChange()
+    local settings = GetSettings()
+    if not settings or not settings.enabled or settings.showSelfBuffs == false or InCombatLockdown() then
+        StopWeaponEnchantPolling()
+        return
+    end
+    local hMH, _, _, mID, hOH, _, _, oID = GetWeaponEnchantInfo()
+    local curMH = hMH and mID or nil
+    local curOH = hOH and oID or nil
+    if curMH ~= lastMHEnchantID or curOH ~= lastOHEnchantID then
+        if ThrottledUpdate() then
+            lastMHEnchantID = curMH
+            lastOHEnchantID = curOH
+        end
+    end
+end
+
+StopWeaponEnchantPolling = function()
+    if weaponEnchantTicker then
+        weaponEnchantTicker:Cancel()
+        weaponEnchantTicker = nil
+    end
+    if weaponEnchantEventFrame and weaponEnchantEventFrame.UnregisterAllEvents then
+        weaponEnchantEventFrame:UnregisterAllEvents()
+    end
+end
+
 StartWeaponEnchantPolling = function()
+    local settings = GetSettings()
+    if not settings or not settings.enabled or settings.showSelfBuffs == false or InCombatLockdown() then
+        StopWeaponEnchantPolling()
+        return
+    end
+    if not PlayerNeedsWeaponEnchantPolling() then
+        StopWeaponEnchantPolling()
+        return
+    end
+    if not weaponEnchantEventFrame then
+        weaponEnchantEventFrame = CreateFrame("Frame")
+        weaponEnchantEventFrame:SetScript("OnEvent", function(_, _, unit)
+            if issecretvalue and issecretvalue(unit) then
+                return -- @secret-policy: reject-secret-value
+            end
+            if unit == nil or unit == "player" then
+                CheckWeaponEnchantChange()
+            end
+        end)
+    end
+    if weaponEnchantEventFrame.RegisterUnitEvent then
+        weaponEnchantEventFrame:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
+    elseif weaponEnchantEventFrame.RegisterEvent then
+        weaponEnchantEventFrame:RegisterEvent("UNIT_INVENTORY_CHANGED")
+    end
     if weaponEnchantTicker then return end
-    if not PlayerNeedsWeaponEnchantPolling() then return end
     local hasMH, _, _, mhID, hasOH, _, _, ohID = GetWeaponEnchantInfo()
     lastMHEnchantID = hasMH and mhID or nil
     lastOHEnchantID = hasOH and ohID or nil
-    weaponEnchantTicker = C_Timer.NewTicker(0.5, function()
-        local settings = GetSettings()
-        if not settings or not settings.enabled then return end
-        local hMH, _, _, mID, hOH, _, _, oID = GetWeaponEnchantInfo()
-        local curMH = hMH and mID or nil
-        local curOH = hOH and oID or nil
-        if curMH ~= lastMHEnchantID or curOH ~= lastOHEnchantID then
-            lastMHEnchantID = curMH
-            lastOHEnchantID = curOH
-            ThrottledUpdate()
-        end
-    end)
+    weaponEnchantTicker = C_Timer.NewTicker(WEAPON_ENCHANT_POLL_INTERVAL, CheckWeaponEnchantChange)
+end
+
+SyncWeaponEnchantPolling = function(forceInCombat)
+    local settings = GetSettings()
+    local combat
+    if forceInCombat == nil then
+        combat = InCombatLockdown()
+    else
+        combat = forceInCombat
+    end
+    if settings and settings.enabled and settings.showSelfBuffs ~= false
+        and not combat and PlayerNeedsWeaponEnchantPolling() then
+        StartWeaponEnchantPolling()
+    else
+        StopWeaponEnchantPolling()
+    end
 end
 
 function QUI_RaidBuffs:Toggle()
     local settings = GetSettings()
     settings.enabled = not settings.enabled
+    if settings.enabled and IsInGroup() and not InCombatLockdown() then
+        if StartRangeCheck then StartRangeCheck() end
+    elseif StopRangeCheck then
+        StopRangeCheck()
+    end
+    SyncWeaponEnchantPolling()
     UpdateDisplay()
 end
 

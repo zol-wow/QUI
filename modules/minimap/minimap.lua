@@ -822,6 +822,11 @@ local function UpdateCoords()
     coordsText:SetFormattedText(settings.coordPrecision, 100.77, 100.77)
     local width = coordsText:GetUnboundedStringWidth()
     coordsFrame:SetWidth(width + 5)
+    -- Invalidate cached coordinates so the next position update overwrites the width probe text.
+    local cs = Minimap_Module._coordsState
+    if cs then
+        cs.rawX, cs.rawY, cs.formatted, cs.precision, cs.unavailable = nil, nil, nil, nil, false
+    end
 end
 
 local function UpdateCoordsPosition()
@@ -844,15 +849,46 @@ local function UpdateCoordsPosition()
         QUICore:SafeSetFont(coordsText, fontPath, coordsConfig.fontSize, flags)
     end
 
-    local uiMapID = C_Map.GetBestMapForUnit("player")
+    local cs = Minimap_Module._coordsState
+    if not cs then
+        cs = {}
+        Minimap_Module._coordsState = cs
+    end
+
+    local uiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
     if uiMapID then
         local pos = C_Map.GetPlayerMapPosition(uiMapID, "player")
-        if pos then
-            coordsText:SetFormattedText(settings.coordPrecision, pos.x * 100, pos.y * 100)
-            return
+        if pos and pos.x and pos.y then
+            local precision = settings.coordPrecision or "%.1f, %.1f"
+            if not cs.unavailable and cs.precision == precision and cs.rawX == pos.x and cs.rawY == pos.y then
+                return true
+            end
+            local px100 = pos.x * 100
+            local py100 = pos.y * 100
+            local formatted = string.format(precision, px100, py100)
+            if not cs.unavailable and cs.precision == precision and cs.formatted == formatted then
+                cs.rawX = pos.x
+                cs.rawY = pos.y
+                return true
+            end
+            cs.unavailable = false
+            cs.precision = precision
+            cs.rawX = pos.x
+            cs.rawY = pos.y
+            cs.formatted = formatted
+            coordsText:SetFormattedText(precision, px100, py100)
+            return true
         end
     end
+
+    if cs.unavailable then return false end
+    cs.unavailable = true
+    cs.rawX = nil
+    cs.rawY = nil
+    cs.formatted = nil
+    cs.precision = nil
     coordsText:SetText("0,0")
+    return false
 end
 
 local UpdateZoneTextDisplay
@@ -3427,12 +3463,45 @@ local function SetupAutoZoom()
     end
 end
 
-local function StartUpdateTickers()
+function Minimap_Module._SyncCoordsTicker(skipImmediate)
+    local settings = GetSettings()
+    if coordsTicker then coordsTicker:Cancel(); coordsTicker = nil end
+    if externalHudActive then return end
+    if not settings or settings.enabled == false or not settings.showCoords then return end
+
+    if not skipImmediate then
+        UpdateCoordsPosition()
+    end
+
+    local INSTANCE_COORDS_MAX_RETRIES = 3
+    local nilRetries = 0
+    local coordInterval = settings.coordUpdateInterval or 1
+    coordsTicker = C_Timer.NewTicker(coordInterval, function()
+        local s = GetSettings()
+        if not s or s.enabled == false or not s.showCoords or externalHudActive then
+            if coordsTicker then coordsTicker:Cancel(); coordsTicker = nil end
+            return
+        end
+        local hasPos = UpdateCoordsPosition()
+        if hasPos then
+            nilRetries = 0
+        elseif hasPos == false and IsInInstance and IsInInstance() then
+            nilRetries = nilRetries + 1
+            if nilRetries >= INSTANCE_COORDS_MAX_RETRIES and coordsTicker then
+                coordsTicker:Cancel()
+                coordsTicker = nil
+            end
+        else
+            nilRetries = 0
+        end
+    end)
+end
+
+local function StartUpdateTickers(skipImmediateCoords)
     local settings = GetSettings()
     if not settings then return end
 
     if clockTicker then clockTicker:Cancel(); clockTicker = nil end
-    if coordsTicker then coordsTicker:Cancel(); coordsTicker = nil end
 
     if settings.showClock then
         UpdateClockTime()
@@ -3446,16 +3515,7 @@ local function StartUpdateTickers()
         scheduleClockTick()
     end
 
-    if settings.showCoords then
-        local coordInterval = settings.coordUpdateInterval or 1
-        coordsTicker = C_Timer.NewTicker(coordInterval, function()
-            local s = GetSettings()
-            if s then
-                UpdateCoordsPosition()
-            end
-        end)
-    end
-
+    Minimap_Module._SyncCoordsTicker(skipImmediateCoords)
 end
 
 function Minimap_Module:Initialize()
@@ -3529,19 +3589,27 @@ function Minimap_Module:Initialize()
         externalHudTicker = C_Timer.NewTicker(5, CheckExternalHud)
     end
 
-    StartUpdateTickers()
+    StartUpdateTickers(true)
 
     if MinimapBackdrop then
         MinimapBackdrop:Hide()
     end
-    if MinimapNorthTag then
-        MinimapNorthTag:SetParent(CreateFrame("Frame"))
-    end
-    if MinimapBorder then
-        MinimapBorder:SetParent(CreateFrame("Frame"))
-    end
-    if MinimapBorderTop then
-        MinimapBorderTop:SetParent(CreateFrame("Frame"))
+    if MinimapNorthTag or MinimapBorder or MinimapBorderTop then
+        local hiddenParent = Minimap_Module._hiddenBlizzParent
+        if not hiddenParent then
+            hiddenParent = CreateFrame("Frame")
+            hiddenParent:Hide()
+            Minimap_Module._hiddenBlizzParent = hiddenParent
+        end
+        if MinimapNorthTag then
+            MinimapNorthTag:SetParent(hiddenParent)
+        end
+        if MinimapBorder then
+            MinimapBorder:SetParent(hiddenParent)
+        end
+        if MinimapBorderTop then
+            MinimapBorderTop:SetParent(hiddenParent)
+        end
     end
 
     if Minimap.SetBackdrop then
@@ -3611,8 +3679,6 @@ function Minimap_Module:Refresh()
 
     BeginQUIControlledMinimapUpdate(0.75)
 
-    StartUpdateTickers()
-
     Minimap:SetFrameStrata("LOW")
     Minimap:SetFrameLevel(2)
     Minimap:SetFixedFrameStrata(true)
@@ -3626,6 +3692,7 @@ function Minimap_Module:Refresh()
     UpdateClockTime()
     UpdateCoords()
     UpdateCoordsPosition()
+    StartUpdateTickers(true)
     UpdateZoneText()
     UpdateDatatextPanel()
     UpdateButtonVisibility()
@@ -3744,11 +3811,13 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         or event == "PLAYER_DIFFICULTY_CHANGED"
         or event == "UPDATE_INSTANCE_INFO" then
         RefreshMinimapButtonsAfterTransition()
-        if not Minimap_Module._settleReapplyDone then
+        if not Minimap_Module._settleReapplyDone and not InCombatLockdown() then
             Minimap_Module._settleReapplyDone = true
             C_Timer.After(0, function()
                 if Minimap_Module.Refresh then Minimap_Module:Refresh() end
             end)
+        elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+            Minimap_Module._SyncCoordsTicker()
         end
     elseif event == "VARIABLES_LOADED" then
         local settings = GetSettings()

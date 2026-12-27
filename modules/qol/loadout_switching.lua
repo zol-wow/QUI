@@ -10,6 +10,8 @@ local gearFailed = ns.L["Equipment swap failed. Check Equipment Manager."]
 local unconfirmed = ns.L["Switch unconfirmed. Check Talents and Equipment Manager before trying again."]
 local unavailable = ns.L["Current activity or specialization unavailable."]
 
+local SyncDynamicEvents
+
 local function Notify(message, chat)
     status = message
     if chat then ns.Addon:Print(message) end
@@ -17,6 +19,7 @@ local function Notify(message, chat)
 end
 
 function M.Status()
+    if SyncDynamicEvents then SyncDynamicEvents() end
     return status, pending ~= nil
 end
 
@@ -31,7 +34,10 @@ local function Finish(message, chat)
             C_Timer.After(TIMEOUT, function()
                 if committing ~= task then return end
                 task.expired = true
-                if not task.updated and not task.failure then committing = nil end
+                if not task.updated and not task.failure then
+                    committing = nil
+                    if SyncDynamicEvents then SyncDynamicEvents() end
+                end
             end)
         elseif M.forever and task.stage == "talents" and task.groupSent then
             local ignore = { spec = task.spec }
@@ -41,6 +47,7 @@ local function Finish(message, chat)
         if task.switched then message = ns.L["Talents switched."] .. " " .. message end
         message = task.label .. " — " .. message
     end
+    if SyncDynamicEvents then SyncDynamicEvents() end
     Notify(message, chat)
 end
 
@@ -55,6 +62,7 @@ end
 function M.Edited()
     observed = M.Context()
     reloading, login = not observed, nil
+    if SyncDynamicEvents then SyncDynamicEvents() end
     if pending then M.Cancel() else Notify(nil) end
 end
 
@@ -80,6 +88,7 @@ local function SettleCommit()
         or H.SafeValue(InCombatLockdown()) ~= false then return end
     if task.failure then
         committing = nil
+        if SyncDynamicEvents then SyncDynamicEvents() end
         local reverted = M.RollbackTalents(task)
         if pending == task then return Finish(reverted and task.failure or unconfirmed, true) end
         if not reverted then Notify(unconfirmed, true) end
@@ -88,10 +97,14 @@ local function SettleCommit()
     local verified = M.VerifyTalents(task)
     task.updated = nil
     if verified == false then
-        if task.expired and pending ~= task then committing = nil end
+        if task.expired and pending ~= task then
+            committing = nil
+            if SyncDynamicEvents then SyncDynamicEvents() end
+        end
         return
     end
     committing = nil
+    if SyncDynamicEvents then SyncDynamicEvents() end
     if verified then
         task.switched, task.stage = true, nil
     elseif pending == task then
@@ -237,6 +250,7 @@ local function Request(context, spec, activity, auto, atLogin)
         autoTalents = settings.autoTalents, preferred = settings.preferredGroups[activity],
         gear = gear, build = build, talents = talents, login = atLogin,
     }
+    if SyncDynamicEvents then SyncDynamicEvents() end
     Advance(pending, context)
 end
 
@@ -261,12 +275,16 @@ end
 Evaluate = function()
     SettleCommit()
     local context = M.Context()
-    if committing and context and context.spec ~= committing.spec then committing = nil end
+    if committing and context and context.spec ~= committing.spec then
+        committing = nil
+        if SyncDynamicEvents then SyncDynamicEvents() end
+    end
     if pending and Valid(pending, context) then
         Advance(pending, context)
         return
     end
     if pending then Finish(changed, true) end
+    if SyncDynamicEvents then SyncDynamicEvents() end
     if not context or not enteredWorld then
         if M.Refresh then M.Refresh() end
         return
@@ -304,28 +322,87 @@ local function Schedule()
     end)
 end
 
-local frame = CreateFrame("Frame")
-frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-frame:RegisterEvent("PLAYER_DIFFICULTY_CHANGED")
-frame:RegisterEvent("CHALLENGE_MODE_START")
-frame:RegisterEvent("CHALLENGE_MODE_RESET")
-frame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-frame:RegisterEvent("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:RegisterEvent("EQUIPMENT_SWAP_PENDING")
-frame:RegisterEvent("EQUIPMENT_SWAP_FINISHED")
-frame:RegisterEvent("EQUIPMENT_SETS_CHANGED")
-frame:RegisterEvent("PLAYER_TALENT_UPDATE")
+local DYNAMIC_EVENTS = {
+    "ZONE_CHANGED_NEW_AREA",
+    "PLAYER_DIFFICULTY_CHANGED",
+    "CHALLENGE_MODE_START",
+    "CHALLENGE_MODE_RESET",
+    "PLAYER_SPECIALIZATION_CHANGED",
+    "PLAYER_REGEN_ENABLED",
+    "EQUIPMENT_SWAP_PENDING",
+    "EQUIPMENT_SWAP_FINISHED",
+    "EQUIPMENT_SETS_CHANGED",
+    "PLAYER_TALENT_UPDATE",
+}
 if M.forever then
-    frame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+    DYNAMIC_EVENTS[#DYNAMIC_EVENTS + 1] = "ACTIVE_TALENT_GROUP_CHANGED"
 else
-    frame:RegisterEvent("TRAIT_CONFIG_UPDATED")
-    frame:RegisterEvent("TRAIT_CONFIG_LIST_UPDATED")
-    frame:RegisterEvent("ACTIVE_COMBAT_CONFIG_CHANGED")
-    frame:RegisterEvent("CONFIG_COMMIT_FAILED")
+    DYNAMIC_EVENTS[#DYNAMIC_EVENTS + 1] = "TRAIT_CONFIG_UPDATED"
+    DYNAMIC_EVENTS[#DYNAMIC_EVENTS + 1] = "TRAIT_CONFIG_LIST_UPDATED"
+    DYNAMIC_EVENTS[#DYNAMIC_EVENTS + 1] = "ACTIVE_COMBAT_CONFIG_CHANGED"
+    DYNAMIC_EVENTS[#DYNAMIC_EVENTS + 1] = "CONFIG_COMMIT_FAILED"
 end
+
+local frame = CreateFrame("Frame")
+local dynamicEventsRegistered = false
+
+local function HasConfiguredAssignments(settings)
+    if not settings then return false end
+    local wantGear = settings.autoGear == true
+    local wantTalents = settings.autoTalents == true
+    if not wantGear and not wantTalents then return false end
+
+    if wantTalents and M.forever and type(settings.preferredGroups) == "table" then
+        for _, grp in pairs(settings.preferredGroups) do
+            if grp ~= nil and grp ~= false and grp ~= "" then
+                return true
+            end
+        end
+    end
+    if type(settings.rules) == "table" then
+        for _, rule in pairs(settings.rules) do
+            if type(rule) == "table" then
+                if wantGear and rule.gear ~= nil and rule.gear ~= "" then
+                    return true
+                end
+                if wantTalents and rule.build ~= nil and rule.build ~= "" then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function ShouldWatchDynamicEvents()
+    if pending or committing or M.Refresh then return true end
+    return HasConfiguredAssignments(M.Settings())
+end
+
+SyncDynamicEvents = function()
+    local want = ShouldWatchDynamicEvents()
+    if want == dynamicEventsRegistered then return end
+    dynamicEventsRegistered = want
+    if want then
+        for i = 1, #DYNAMIC_EVENTS do
+            frame:RegisterEvent(DYNAMIC_EVENTS[i])
+        end
+    elseif frame.UnregisterEvent then
+        for i = 1, #DYNAMIC_EVENTS do
+            frame:UnregisterEvent(DYNAMIC_EVENTS[i])
+        end
+    end
+end
+M.SyncDynamicEvents = SyncDynamicEvents
+
+-- Keep only minimal bootstrap hooks active when no auto-switch or pending
+-- loadout work exists; dynamic events subscribe on demand.
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
+SyncDynamicEvents()
+
 frame:SetScript("OnEvent", function(_, event, first, second)
+    SyncDynamicEvents()
     local task = pending
     local waitingForData = login or reloading or (task and task.stage == "data")
     if event == "PLAYER_ENTERING_WORLD" then
