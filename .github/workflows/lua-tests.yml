@@ -82,6 +82,14 @@ jobs:
           lua tests/api-docs/extract_test.lua
           lua tools/lua_defs_gen_test.lua
           python3 tools/test_toc_game_versions.py
+      - name: Performance regression tests
+        run: |
+          if ls tools/perf_tests/*_test.lua >/dev/null 2>&1; then
+            for t in tools/perf_tests/*_test.lua; do
+              echo "Running $t"
+              lua "$t"
+            done
+          fi
       # Same split as the search cache above: regen-i18n-base.yml auto-commits
       # the locale base on beta and alpha, so gate everywhere except those two.
       # The old version of this gate ran unconditionally and flickered red then

@@ -17,21 +17,26 @@ ns.LSM = LSM
 Helpers.AssetPath = "Interface\\AddOns\\" .. ADDON_NAME .. "\\assets\\"
 
 local issecretvalue = _G.issecretvalue
+local hasanysecretvalues = _G.hasanysecretvalues
 local canaccesstable = _G.canaccesstable
 
-function Helpers.IsSecretValue(value)
-    return issecretvalue and issecretvalue(value) or false
-end
-
-function Helpers.HasSecretValue(...)
-    if not issecretvalue then return false end
-    for i = 1, select("#", ...) do
-        if issecretvalue(select(i, ...)) then
-            return true
-        end
-    end
+local function ReturnFalse()
     return false
 end
+
+Helpers.IsSecretValue = issecretvalue or ReturnFalse
+
+local function HasSecretValueFallback(a, b, c, d, e, ...)
+    if issecretvalue(a) or issecretvalue(b) or issecretvalue(c) or issecretvalue(d) or issecretvalue(e) then
+        return true -- @secret-policy: report-secret-detected (vararg secret predicate)
+    end
+    if select("#", ...) == 0 then
+        return false
+    end
+    return HasSecretValueFallback(...)
+end
+
+Helpers.HasSecretValue = hasanysecretvalues or (issecretvalue and HasSecretValueFallback or ReturnFalse)
 
 function Helpers.CanAccessTable(tbl)
     return not canaccesstable or canaccesstable(tbl)
@@ -906,59 +911,209 @@ local FONT_ALPHABET_FILES = {
     { name = "russian",            cjk = false },
 }
 
-local function AlphabetValue(name)
+do
     local enum = _G.Enum and _G.Enum.FontAlphabet
+    local enumByLower
     if type(enum) == "table" then
+        enumByLower = {}
         for k, v in pairs(enum) do
-            if type(k) == "string" and k:lower() == name then return v end
+            if type(k) == "string" then
+                enumByLower[k:lower()] = v
+            end
         end
     end
-    return name
+    for i = 1, #FONT_ALPHABET_FILES do
+        local entry = FONT_ALPHABET_FILES[i]
+        entry.alphabet = (enumByLower and enumByLower[entry.name]) or entry.name
+    end
 end
 
 local fontFamilyCache = {}
+local fontFamilyByKey = {}
+local usedFamilyNames = {}
+local nextFamilyDisambig = 0
 
 function Helpers.GetFontFamilyObject(fontPath, size, flags)
-    if type(fontPath) ~= "string" or type(size) ~= "number" or size <= 0 then
+    if type(fontPath) ~= "string" or type(size) ~= "number" or size <= 0 or size ~= size then
         return nil
     end
     flags = flags or ""
     if not _G.CreateFontFamily then return nil end
 
+    local bySize = fontFamilyCache[fontPath]
+    local byFlags = bySize and bySize[size]
+    if byFlags then
+        local cached = byFlags[flags]
+        if cached then return cached end
+    end
+
     local key = fontPath .. "|" .. size .. "|" .. flags
-    local cached = fontFamilyCache[key]
-    if cached then return cached end
+    local family = fontFamilyByKey[key]
+    if not family then
+        local familyName = "QUIFB_" .. key:gsub("[^%w]", "_")
+        if usedFamilyNames[familyName] then
+            nextFamilyDisambig = nextFamilyDisambig + 1
+            familyName = familyName .. "_" .. nextFamilyDisambig
+        end
+        local members = {}
+        for i = 1, #FONT_ALPHABET_FILES do
+            local entry = FONT_ALPHABET_FILES[i]
+            members[i] = {
+                alphabet = entry.alphabet,
+                file = entry.cjk or fontPath,
+                height = size,
+                flags = flags,
+            }
+        end
 
-    local members = {}
-    for i = 1, #FONT_ALPHABET_FILES do
-        local entry = FONT_ALPHABET_FILES[i]
-        members[i] = {
-            alphabet = AlphabetValue(entry.name),
-            file = entry.cjk or fontPath,
-            height = size,
-            flags = flags,
-        }
+        local ok, created = pcall(_G.CreateFontFamily, familyName, members)
+        if not ok or not created then
+            return nil
+        end
+        family = created
+        usedFamilyNames[familyName] = true
+        fontFamilyByKey[key] = family
     end
-
-    local familyName = "QUIFB_" .. key:gsub("[^%w]", "_")
-    local ok, family = pcall(_G.CreateFontFamily, familyName, members)
-    if not ok or not family then
-        return nil
+    if not bySize then
+        bySize = {}
+        fontFamilyCache[fontPath] = bySize
     end
-    fontFamilyCache[key] = family
+    if not byFlags then
+        byFlags = {}
+        bySize[size] = byFlags
+    end
+    byFlags[flags] = family
     return family
 end
 
-function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
-    if not fontString or not fontString.SetFont then return end
-    flags = flags or ""
+local appliedFontState = setmetatable({}, { __mode = "k" })
 
+local lsmFontRev = 1
+local lsmTracksRev = false
+if LSM and LSM.RegisterCallback then
+    local lsmCallbackOwner = {}
+    local function OnLSMFontChanged(_, mediatype)
+        if mediatype == "font" then
+            lsmFontRev = lsmFontRev + 1
+        end
+    end
+    LSM.RegisterCallback(lsmCallbackOwner, "LibSharedMedia_Registered", OnLSMFontChanged)
+    LSM.RegisterCallback(lsmCallbackOwner, "LibSharedMedia_SetGlobal", OnLSMFontChanged)
+    lsmTracksRev = true
+end
+
+local function ResolveFontPath(fontNameOrPath)
     local fontPath = fontNameOrPath
     if LSM and type(fontNameOrPath) == "string" then
-        local fetched = LSM:Fetch("font", fontNameOrPath, true)
-        if fetched then fontPath = fetched end
+        local globalOverride = LSM.GetGlobal and LSM:GetGlobal("font")
+        if globalOverride ~= nil then
+            local fetched = LSM:Fetch("font", fontNameOrPath, true)
+            if fetched then fontPath = fetched end
+        elseif LSM.HashTable then
+            local fontTable = LSM:HashTable("font")
+            local mapped = fontTable and fontTable[fontNameOrPath]
+            if mapped and mapped ~= "" then
+                fontPath = mapped
+            end
+        else
+            local fetched = LSM:Fetch("font", fontNameOrPath, true)
+            if fetched then fontPath = fetched end
+        end
     end
     if type(fontPath) ~= "string" then fontPath = DEFAULT_FONT end
+    return fontPath
+end
+
+local function SnapshotAppliedFont(fontString, state)
+    if fontString.GetFont then
+        local curPath, curSize, curFlags = fontString:GetFont()
+        if issecretvalue and (issecretvalue(curPath) or issecretvalue(curSize) or issecretvalue(curFlags)) then
+            state.snapshotState = "secret" -- @secret-policy: reject-secret-value (prevent blind cache hit later)
+            state.appliedPath = nil
+            state.appliedSize = nil
+            state.appliedFlags = nil
+            return
+        end
+        state.snapshotState = "ok"
+        state.appliedPath = curPath
+        state.appliedSize = curSize
+        state.appliedFlags = curFlags or ""
+        return
+    end
+    state.snapshotState = "none"
+    state.appliedPath = nil
+    state.appliedSize = nil
+    state.appliedFlags = nil
+end
+
+local function MatchesAppliedFont(fontString, state)
+    if state.snapshotState == "secret" then
+        return false
+    end
+
+    local fam = state.family
+    if fam then
+        if not (_G.CreateFontFamily and fontString.GetFontObject and fontString:GetFontObject() == fam) then
+            return false
+        end
+    else
+        if _G.CreateFontFamily and type(state.size) == "number" and state.size > 0 and fontString.SetFontObject then
+            return false
+        end
+        if fontString.GetFontObject and fontString:GetFontObject() ~= nil then
+            return false
+        end
+        if state.snapshotState ~= "ok" then
+            return false
+        end
+    end
+
+    if state.snapshotState == "ok" then
+        if not fontString.GetFont then
+            return false
+        end
+        local curPath, curSize, curFlags = fontString:GetFont()
+        if issecretvalue and (issecretvalue(curPath) or issecretvalue(curSize) or issecretvalue(curFlags)) then
+            return false -- @secret-policy: reject-secret-value (cannot verify drift on secret font metrics)
+        end
+        if curPath ~= state.appliedPath
+            or curSize ~= state.appliedSize
+            or (curFlags or "") ~= state.appliedFlags
+        then
+            return false
+        end
+    end
+    return true
+end
+
+function Helpers.InvalidateFontCache(fontString)
+    if fontString then
+        appliedFontState[fontString] = nil
+    else
+        for k in pairs(appliedFontState) do
+            appliedFontState[k] = nil
+        end
+    end
+end
+
+function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
+    if not fontString then return end
+    flags = flags or ""
+
+    local state = appliedFontState[fontString]
+    if state
+        and (not LSM or (lsmTracksRev and state.lsmRev == lsmFontRev))
+        and state.input == fontNameOrPath
+        and state.reqSize == size
+        and state.flags == flags
+        and MatchesAppliedFont(fontString, state)
+    then
+        return
+    end
+
+    if not fontString.SetFont then return end
+
+    local fontPath = ResolveFontPath(fontNameOrPath)
 
     local family
     if type(size) == "number" and size > 0 then
@@ -966,6 +1121,19 @@ function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
     end
 
     if family and fontString.SetFontObject then
+        if state
+            and state.family == family
+            and state.path == fontPath
+            and state.size == size
+            and state.flags == flags
+            and MatchesAppliedFont(fontString, state)
+        then
+            state.input = fontNameOrPath
+            state.reqSize = size
+            state.lsmRev = lsmFontRev
+            return
+        end
+
         local jh = fontString.GetJustifyH and fontString:GetJustifyH()
         local jv = fontString.GetJustifyV and fontString:GetJustifyV()
         local r, g, b, a
@@ -974,12 +1142,56 @@ function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
         if pcall(fontString.SetFontObject, fontString, family) then
             if jh and fontString.SetJustifyH then fontString:SetJustifyH(jh) end
             if jv and fontString.SetJustifyV then fontString:SetJustifyV(jv) end
-            if r and fontString.SetTextColor then fontString:SetTextColor(r, g, b, a) end
+            if ((issecretvalue and issecretvalue(r)) or r) and fontString.SetTextColor then
+                fontString:SetTextColor(r, g, b, a)
+            end
+            if not state then
+                state = {}
+                appliedFontState[fontString] = state
+            end
+            state.input = fontNameOrPath
+            state.reqSize = size
+            state.lsmRev = lsmFontRev
+            state.path = fontPath
+            state.size = size
+            state.flags = flags
+            state.family = family
+            SnapshotAppliedFont(fontString, state)
             return
         end
     end
 
-    fontString:SetFont(fontPath, size or 12, flags)
+    local appliedSize = size or 12
+    if state
+        and state.family == nil
+        and state.path == fontPath
+        and state.size == appliedSize
+        and state.flags == flags
+        and MatchesAppliedFont(fontString, state)
+    then
+        state.input = fontNameOrPath
+        state.reqSize = size
+        state.lsmRev = lsmFontRev
+        return
+    end
+
+    local ok = fontString:SetFont(fontPath, appliedSize, flags)
+    if ok ~= false then
+        if not state then
+            state = {}
+            appliedFontState[fontString] = state
+        end
+        state.input = fontNameOrPath
+        state.reqSize = size
+        state.lsmRev = lsmFontRev
+        state.path = fontPath
+        state.size = appliedSize
+        state.flags = flags
+        state.family = nil
+        SnapshotAppliedFont(fontString, state)
+    else
+        appliedFontState[fontString] = nil
+    end
 end
 
 function Helpers.GetLocaleGlyphFallback()
@@ -1010,19 +1222,27 @@ function Helpers.GetSkinAccentColor()
     return sr, sg, sb, sa
 end
 
+local borderKeysCache = {
+    [""] = {
+        source = "borderColorSource",
+        color  = "borderColor",
+        hide   = "hideBorder",
+    },
+}
+
 local function GetBorderKeys(prefix)
-    if not prefix or prefix == "" then
-        return {
-            source = "borderColorSource",
-            color  = "borderColor",
-            hide   = "hideBorder",
-        }
+    local key = (prefix and prefix ~= "") and prefix or ""
+    local cached = borderKeysCache[key]
+    if cached then
+        return cached
     end
-    return {
-        source = prefix .. "BorderColorSource",
-        color  = prefix .. "BorderColor",
-        hide   = prefix .. "HideBorder",
+    cached = {
+        source = key .. "BorderColorSource",
+        color  = key .. "BorderColor",
+        hide   = key .. "HideBorder",
     }
+    borderKeysCache[key] = cached
+    return cached
 end
 
 Helpers.GetBorderKeys = GetBorderKeys

@@ -179,6 +179,9 @@ run_lua_tests "tooling tests" \
     tests/api-docs/extract_test.lua tools/lua_defs_gen_test.lua \
     tools/test_i18n_locale.lua tools/test_i18n_extract.lua \
     tools/test_i18n_format.lua || fail=1
+if [ -d tools/perf_tests ]; then
+    run_lua_tests "perf regression tests" tools/perf_tests/*_test.lua || fail=1
+fi
 
 # The ten locale overlays have no staleness gate — translation is intentionally
 # not rerun in CI — which leaves format drift between the
