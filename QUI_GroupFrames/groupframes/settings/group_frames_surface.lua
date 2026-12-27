@@ -603,6 +603,9 @@ local function BuildInlinePreview(parent)
         scenarioButton:SetShown(options.single)
         scenarioButton:ClearAllPoints()
         scenarioButton:SetPoint("LEFT", State.contextMode == "raid" and sizeButton or label, "RIGHT", 10, 0)
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(header)
+        end
         parent:SetHeight(options.single and 190 or 285)
         if _G.QUI_BuildGroupFramePreview then _G.QUI_BuildGroupFramePreview(host, State.contextMode) end
         panel.Layout()

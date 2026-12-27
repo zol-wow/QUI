@@ -230,6 +230,9 @@ local function CreateLootWindow()
     end)
     frame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
     end)
 
     frame.closeBtn = SkinBase.CreateCloseButton(frame, {
@@ -566,6 +569,9 @@ local function RepositionAllRolls()
     for _, frame in pairs(activeRolls) do
         if frame:IsShown() then
             AnchorRollFrame(frame, growDirection, spacing, index)
+            if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                ns.UIKit.RefreshRoundedSurfaces(frame)
+            end
             index = index + 1
         end
     end
@@ -707,6 +713,30 @@ local function RestoreActiveRolls()
     end
 end
 
+local function RefreshVisibleRollFrames(immediate)
+    local uikit = ns.UIKit
+    local fn = uikit and (immediate and uikit.RefreshRoundedSurfaces or uikit.ScheduleRefreshRoundedSurfaces)
+    if not fn then return end
+    for _, frame in pairs(activeRolls) do
+        if frame and frame:IsShown() then
+            fn(frame)
+        end
+    end
+    for _, frame in pairs(rollPreviewFramePool) do
+        if frame and frame:IsShown() then
+            fn(frame)
+        end
+    end
+end
+
+local function RefreshVisibleRollFramesScheduled()
+    RefreshVisibleRollFrames(false)
+end
+
+local function RefreshVisibleRollFramesImmediate()
+    RefreshVisibleRollFrames(true)
+end
+
 local function CreateRollAnchor()
     local anchor = CreateFrame("Frame", "QUI_LootRollAnchor", UIParent, "BackdropTemplate")
     anchor:SetSize(ROLL_FRAME_WIDTH, 1)
@@ -715,6 +745,14 @@ local function CreateRollAnchor()
     anchor:EnableMouse(false)
 
     anchor:Hide()
+
+    if type(_G.hooksecurefunc) == "function" then
+        hooksecurefunc(anchor, "SetPoint", RefreshVisibleRollFramesScheduled)
+        hooksecurefunc(anchor, "StopMovingOrSizing", RefreshVisibleRollFramesScheduled)
+    end
+    if ns.UIKit and ns.UIKit.RegisterRoundedRefreshListener then
+        ns.UIKit.RegisterRoundedRefreshListener(anchor, RefreshVisibleRollFramesImmediate)
+    end
 
     return anchor
 end
@@ -1370,6 +1408,9 @@ function Loot:ShowRollPreview()
                     rollAnchor:ClearAllPoints()
                     rollAnchor:SetPoint(point, UIParent, relPoint, x, y + ROLL_FRAME_HEIGHT)
                 end
+                if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                    ns.UIKit.RefreshRoundedSurfaces(self)
+                end
                 local previewCount = Loot._previewMaxFrames or 4
                 for j = 2, previewCount do
                     if rollPreviewFramePool[j] then
@@ -1378,6 +1419,9 @@ function Loot:ShowRollPreview()
                             rollPreviewFramePool[j]:SetPoint("BOTTOM", rollAnchor, "TOP", 0, ((j-1) * (ROLL_FRAME_HEIGHT + spacing)))
                         else
                             rollPreviewFramePool[j]:SetPoint("TOP", rollAnchor, "BOTTOM", 0, -((j-1) * (ROLL_FRAME_HEIGHT + spacing)))
+                        end
+                        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                            ns.UIKit.RefreshRoundedSurfaces(rollPreviewFramePool[j])
                         end
                     end
                 end

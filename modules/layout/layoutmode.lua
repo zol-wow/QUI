@@ -1032,6 +1032,42 @@ ComputeAnchoredRectFromChain = function(key, seen)
     return cx - w / 2, cx + w / 2, cy + h / 2, cy - h / 2
 end
 
+local function ScheduleAnchoredDescendantsRoundedRefresh(rootKey)
+    local uikit = ns.UIKit
+    if not (uikit and uikit.ScheduleRefreshRoundedSurfaces and rootKey) then return end
+    local fa = GetFrameAnchoring()
+    if not fa then return end
+    local visited = { [rootKey] = true }
+    local queue = { rootKey }
+    local head = 1
+    while head <= #queue do
+        local parentKey = queue[head]
+        head = head + 1
+        for childKey, childSettings in pairs(fa) do
+            if not visited[childKey] and type(childSettings) == "table"
+                and childSettings.parent == parentKey then
+                visited[childKey] = true
+                queue[#queue + 1] = childKey
+                local childHandle = QUI_LayoutMode._handles and QUI_LayoutMode._handles[childKey]
+                local childDef = QUI_LayoutMode._elements and QUI_LayoutMode._elements[childKey]
+                local childFrame = (childHandle and childHandle._isChildOverlay and childHandle._parentFrame)
+                    or (childDef and childDef.getFrame and childDef.getFrame())
+                if childFrame then
+                    if type(childFrame) == "table" and not childFrame.GetObjectType then
+                        for i = 1, #childFrame do
+                            if childFrame[i] then
+                                uikit.ScheduleRefreshRoundedSurfaces(childFrame[i])
+                            end
+                        end
+                    else
+                        uikit.ScheduleRefreshRoundedSurfaces(childFrame)
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function ReapplyAnchoredDescendants(rootKey)
     local fa = GetFrameAnchoring()
     if not fa then return end
@@ -1050,6 +1086,12 @@ local function ReapplyAnchoredDescendants(rootKey)
                     if _G.QUI_ForceReapplyFrameAnchor then
                         _G.QUI_ForceReapplyFrameAnchor(childKey)
                     end
+                end
+                local childHandle = QUI_LayoutMode._handles and QUI_LayoutMode._handles[childKey]
+                local childFrame = (childHandle and childHandle._isChildOverlay and childHandle._parentFrame)
+                    or (def and def.getFrame and def.getFrame())
+                if childFrame and ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(childFrame)
                 end
                 if SyncHandle then SyncHandle(childKey) end
             end
@@ -1988,6 +2030,13 @@ AddHandleScripts = function(handle, def)
                     end
                 end
                 SavePendingPosition(k, "CENTER", "CENTER", gox, goy, gAnchorKey, gAnchorPtSelf, gAnchorPtTarget)
+                local gDef = QUI_LayoutMode._elements[k]
+                local gFrame = (data.handle and data.handle._isChildOverlay and data.handle._parentFrame)
+                    or (gDef and gDef.getFrame and gDef.getFrame())
+                if gFrame and ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(gFrame)
+                end
+                ScheduleAnchoredDescendantsRoundedRefresh(k)
             end
             self._anchorGroupHandles = nil
             self._anchorGroupKeys = nil
@@ -2016,12 +2065,20 @@ AddHandleScripts = function(handle, def)
                         ns.SafeCallMethod("best-effort-style", targetFrame, "ClearAllPoints")
                         ns.SafeCallMethod("best-effort-style", targetFrame, "SetPoint", "CENTER", UIParent, "CENTER", frameOx, frameOy)
                     end
+                    if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                        ns.UIKit.ScheduleRefreshRoundedSurfaces(targetFrame)
+                    end
+                    ScheduleAnchoredDescendantsRoundedRefresh(key)
                 end
                 if def2.onLiveMove then
                     ns.SafeCall("bulkhead", def2.onLiveMove, key)
                 end
             end
         else
+            if self._parentFrame and ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                ns.UIKit.ScheduleRefreshRoundedSurfaces(self._parentFrame)
+            end
+            ScheduleAnchoredDescendantsRoundedRefresh(self._barKey)
             local def2 = QUI_LayoutMode._elements[self._barKey]
             if def2 and def2.onLiveMove then
                 ns.SafeCall("bulkhead", def2.onLiveMove, self._barKey)
@@ -2547,6 +2604,10 @@ function QUI_LayoutMode:NudgeMover(key, dx, dy, deferPersist)
 
     if handle._isChildOverlay then
         SetHandleFromOffsets(handle, ox, oy)
+        if handle._parentFrame and ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(handle._parentFrame)
+        end
+        ScheduleAnchoredDescendantsRoundedRefresh(key)
     else
         handle:ClearAllPoints()
         handle:SetPoint("CENTER", UIParent, "CENTER", ox, oy)
@@ -2565,8 +2626,12 @@ function QUI_LayoutMode:NudgeMover(key, dx, dy, deferPersist)
                     ns.SafeCallMethod("best-effort-style", frame, "ClearAllPoints")
                     ns.SafeCallMethod("best-effort-style", frame, "SetPoint", "CENTER", UIParent, "CENTER", ox, oy)
                 end
+                if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(frame)
+                end
             end
         end
+        ScheduleAnchoredDescendantsRoundedRefresh(key)
     end
 
     if deferPersist then
@@ -3789,13 +3854,21 @@ function QUI_LayoutMode:ResetToCenter(key)
     SavePendingPosition(key, "CENTER", "CENTER", 0, 0)
 
     SetHandleFromOffsets(handle, 0, 0)
-    if not handle._isChildOverlay then
+    if handle._isChildOverlay then
+        if handle._parentFrame and ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(handle._parentFrame)
+        end
+    else
         local frame = def.getFrame and def.getFrame()
         if frame then
             ns.SafeCallMethod("best-effort-style", frame, "ClearAllPoints")
             ns.SafeCallMethod("best-effort-style", frame, "SetPoint", "CENTER", UIParent, "CENTER", 0, 0)
+            if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                ns.UIKit.ScheduleRefreshRoundedSurfaces(frame)
+            end
         end
     end
+    ScheduleAnchoredDescendantsRoundedRefresh(key)
 
     if handle._coords then
         handle._coords:SetText(ns.L["X: 0  Y: 0"])

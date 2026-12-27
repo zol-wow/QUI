@@ -51,6 +51,8 @@ function Shared.RefreshContentExtent(frame, parent, delta)
         section._contentHeight = parent:GetHeight()
         parent._contentHeight = parent:GetHeight()
         section:SetExpanded(true)
+    elseif ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+        ns.UIKit.ScheduleRefreshRoundedSurfaces(parent)
     end
 end
 
@@ -389,6 +391,9 @@ function Shared.MakeLayout(content, U, startY, options)
             cy = cy - s:GetHeight() - 4
         end
         content:SetHeight(math.abs(cy) - (#sections == 0 and trailingGap or 4) + BOTTOM_PAD)
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(content)
+        end
     end
     function L.finish()
         content:SetHeight(math.abs(CurrentY()) - trailingGap + BOTTOM_PAD)

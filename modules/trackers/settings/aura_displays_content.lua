@@ -440,7 +440,12 @@ do
             dialog:EnableMouse(true)
             dialog:RegisterForDrag("LeftButton")
             dialog:SetScript("OnDragStart", dialog.StartMoving)
-            dialog:SetScript("OnDragStop", dialog.StopMovingOrSizing)
+            dialog:SetScript("OnDragStop", function(self)
+                self:StopMovingOrSizing()
+                if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                    ns.UIKit.RefreshRoundedSurfaces(self)
+                end
+            end)
             dialog:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8",
                 edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
             dialog:SetBackdropColor(0.06, 0.06, 0.06, 0.97)
@@ -720,7 +725,12 @@ do
             popup:EnableMouse(true)
             popup:RegisterForDrag("LeftButton")
             popup:SetScript("OnDragStart", popup.StartMoving)
-            popup:SetScript("OnDragStop", popup.StopMovingOrSizing)
+            popup:SetScript("OnDragStop", function(self)
+                self:StopMovingOrSizing()
+                if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                    ns.UIKit.RefreshRoundedSurfaces(self)
+                end
+            end)
             popup:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8",
                 edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
             popup:SetBackdropColor(0.06, 0.06, 0.06, 0.97)

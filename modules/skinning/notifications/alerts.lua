@@ -928,11 +928,20 @@ local function GetAlertAnchorRelativeFrame(relativeAlert)
     return relativeAlert
 end
 
+local function ScheduleAlertRoundedRefresh(frame, immediate)
+    local uikit = ns.UIKit
+    local fn = uikit and (immediate and uikit.RefreshRoundedSurfaces or uikit.ScheduleRefreshRoundedSurfaces)
+    if frame and fn then
+        fn(frame)
+    end
+end
+
 local function AdjustQueuedAnchors(self, relativeAlert)
     relativeAlert = GetAlertAnchorRelativeFrame(relativeAlert)
     for alert in self.alertFramePool:EnumerateActive() do
         alert:ClearAllPoints()
         alert:SetPoint(POSITION, relativeAlert, ANCHOR_POINT, 0, Y_OFFSET)
+        ScheduleAlertRoundedRefresh(alert)
         relativeAlert = alert
     end
     return relativeAlert
@@ -944,6 +953,7 @@ local function AdjustSimpleAnchors(self, relativeAlert)
     if alert:IsShown() then
         alert:ClearAllPoints()
         alert:SetPoint(POSITION, relativeAlert, ANCHOR_POINT, 0, Y_OFFSET)
+        ScheduleAlertRoundedRefresh(alert)
         return alert
     end
     return relativeAlert
@@ -955,6 +965,7 @@ local function AdjustAnchorFrameAnchors(self, relativeAnchor)
     if anchor:IsShown() then
         anchor:ClearAllPoints()
         anchor:SetPoint(POSITION, relativeAnchor, ANCHOR_POINT, 0, Y_OFFSET)
+        ScheduleAlertRoundedRefresh(anchor)
         return anchor
     end
     return relativeAnchor
@@ -980,6 +991,27 @@ local function ReplaceSubSystemAnchors(alertFrameSubSystem)
     end
 end
 
+local function RefreshVisibleAlerts(immediate)
+    if AlertFrame and AlertFrame.alertFrameSubSystems then
+        for _, subSystem in ipairs(AlertFrame.alertFrameSubSystems) do
+            if not IsTalkingHeadSubSystem(subSystem) then
+                if subSystem.alertFramePool and subSystem.alertFramePool.EnumerateActive then
+                    for alert in subSystem.alertFramePool:EnumerateActive() do
+                        ScheduleAlertRoundedRefresh(alert, immediate)
+                    end
+                elseif subSystem.alertFrame then
+                    ScheduleAlertRoundedRefresh(subSystem.alertFrame, immediate)
+                elseif subSystem.anchorFrame then
+                    ScheduleAlertRoundedRefresh(subSystem.anchorFrame, immediate)
+                end
+            end
+        end
+    end
+    if GroupLootContainer then
+        ScheduleAlertRoundedRefresh(GroupLootContainer, immediate)
+    end
+end
+
 local function PostAlertMove()
     if not alertHolder then return end
 
@@ -990,6 +1022,7 @@ local function PostAlertMove()
         GroupLootContainer:ClearAllPoints()
         GroupLootContainer:SetPoint(POSITION, alertHolder, ANCHOR_POINT, 0, Y_OFFSET)
     end
+    RefreshVisibleAlerts(false)
 end
 
 local alertHolderHooked = false
@@ -1025,6 +1058,13 @@ local function CreateAlertMover()
         alertMover:SetScript("OnDragStop", function(self)
             alertHolder:StopMovingOrSizing()
         end)
+        if type(_G.hooksecurefunc) == "function" then
+            hooksecurefunc(alertHolder, "SetPoint", function() RefreshVisibleAlerts(false) end)
+            hooksecurefunc(alertHolder, "StopMovingOrSizing", function() RefreshVisibleAlerts(false) end)
+        end
+        if ns.UIKit and ns.UIKit.RegisterRoundedRefreshListener then
+            ns.UIKit.RegisterRoundedRefreshListener(alertHolder, function() RefreshVisibleAlerts(true) end)
+        end
     end
 
     for _, alertFrameSubSystem in ipairs(AlertFrame.alertFrameSubSystems) do
@@ -1069,6 +1109,7 @@ local function AnchorEventToastToHolder()
     if EventToastManagerFrame and toastHolder then
         EventToastManagerFrame:ClearAllPoints()
         EventToastManagerFrame:SetPoint("TOP", toastHolder, "TOP")
+        ScheduleAlertRoundedRefresh(EventToastManagerFrame, false)
     end
 end
 
@@ -1125,6 +1166,13 @@ local function CreateEventToastMover()
             toastHolder:StopMovingOrSizing()
             AnchorEventToastToHolder()
         end)
+        if type(_G.hooksecurefunc) == "function" then
+            hooksecurefunc(toastHolder, "SetPoint", function() ScheduleAlertRoundedRefresh(EventToastManagerFrame, false) end)
+            hooksecurefunc(toastHolder, "StopMovingOrSizing", function() ScheduleAlertRoundedRefresh(EventToastManagerFrame, false) end)
+        end
+        if ns.UIKit and ns.UIKit.RegisterRoundedRefreshListener then
+            ns.UIKit.RegisterRoundedRefreshListener(toastHolder, function() ScheduleAlertRoundedRefresh(EventToastManagerFrame, true) end)
+        end
     end
 
     if not HookEventToastFrame() then
@@ -1147,6 +1195,7 @@ local function AnchorBNetToastToHolder()
     if BNToastFrame and bnetToastHolder then
         BNToastFrame:ClearAllPoints()
         BNToastFrame:SetPoint("TOP", bnetToastHolder, "TOP")
+        ScheduleAlertRoundedRefresh(BNToastFrame, false)
     end
 end
 
@@ -1203,6 +1252,13 @@ local function CreateBNetToastMover()
             bnetToastHolder:StopMovingOrSizing()
             AnchorBNetToastToHolder()
         end)
+        if type(_G.hooksecurefunc) == "function" then
+            hooksecurefunc(bnetToastHolder, "SetPoint", function() ScheduleAlertRoundedRefresh(BNToastFrame, false) end)
+            hooksecurefunc(bnetToastHolder, "StopMovingOrSizing", function() ScheduleAlertRoundedRefresh(BNToastFrame, false) end)
+        end
+        if ns.UIKit and ns.UIKit.RegisterRoundedRefreshListener then
+            ns.UIKit.RegisterRoundedRefreshListener(bnetToastHolder, function() ScheduleAlertRoundedRefresh(BNToastFrame, true) end)
+        end
     end
 
     if not HookBNetToastFrame() then

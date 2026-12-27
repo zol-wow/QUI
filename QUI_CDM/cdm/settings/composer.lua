@@ -520,11 +520,15 @@ local function SetSimpleBackdrop(frame, bgR, bgG, bgB, bgA, borderR, borderG, bo
         frame._bg = surface.background
         local border = {}
         function border:SetColorTexture(r, g, b, a)
-            surface:SetColors({r, g, b, a or 1}, {surface.background:GetVertexColor()})
+            if surface.SetBorderColor then
+                surface:SetBorderColor(r, g, b, a)
+            else
+                surface:SetColors({r, g, b, a}, {surface.background:GetVertexColor()})
+            end
         end
         frame._border = {border}
         frame.SetBackdropColor = function(self, r, g, b, a)
-            self._bg:SetColorTexture(r, g, b, a or 1)
+            self._bg:SetColorTexture(r, g, b, a)
         end
         frame.SetBackdropBorderColor = function(_, r, g, b, a)
             border:SetColorTexture(r, g, b, a)
@@ -1352,7 +1356,12 @@ local function BuildOverridePanel(parent)
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    panel:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    panel:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
+    end)
 
     local closeBtn = SkinBase.CreateCloseButton(panel, {
         size = 20,
@@ -3813,7 +3822,12 @@ local function ShowNewContainerPopup(onCreated)
     popup:SetMovable(true)
     popup:RegisterForDrag("LeftButton")
     popup:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    popup:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    popup:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
+    end)
 
     local title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     if SkinBase and SkinBase.SkinFontString then SkinBase.SkinFontString(title, { fontOnly = true, font = GetChromeFont(), outline = "" }) end
@@ -3940,6 +3954,9 @@ local function ShowNewContainerPopup(onCreated)
     })
 
     newContainerPopup = popup
+    if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+        ns.UIKit.ScheduleRefreshRoundedSurfaces(popup)
+    end
     popup:Show()
 end
 

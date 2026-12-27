@@ -608,7 +608,12 @@ local function Build()
     header:SetScript("OnDragStart", function()
         if not host then win:StartMoving() end
     end)
-    header:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
+    header:SetScript("OnDragStop", function()
+        win:StopMovingOrSizing()
+        if UIKit and UIKit.RefreshRoundedSurfaces then
+            UIKit.RefreshRoundedSurfaces(win)
+        end
+    end)
 
     win._title = Text(header, 14)
     win._title:SetPoint("LEFT", 12, 0)
