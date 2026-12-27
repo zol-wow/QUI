@@ -5,7 +5,14 @@ local GUI, Shared = QUI.GUI, ns.QUI_Options
 local selected, activeTab = nil, "general"
 
 function O.Refresh()
-    if ns.SpellReminders then ns.SpellReminders.Refresh() end
+    if not ns.SpellReminders then return end
+    ns.SpellReminders.Refresh()
+    -- Layout Mode skips disabled reminders, so one that was just enabled still
+    -- has to pick up its saved visibility.
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.EnforceGameplayVisibility then
+        ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+    end
 end
 
 function O.Card(layout, title)
@@ -287,13 +294,62 @@ function O.RenderTab(key, host, config, rebuild, route)
     return result
 end
 
+local function EnsureSpellRemindersLoaded(onLoaded, profileGated)
+    if ns.SpellReminders or _G.QUI_SEARCH_HARVEST then return true end
+    local loader = ns.AddonLoader
+    if loader and type(loader.EnsureLoaded) == "function"
+        and type(loader.IsModuleAddonEnabled) == "function"
+        and loader.IsModuleAddonEnabled("QUI_Reminders") then
+        local ok, reason = loader:EnsureLoaded("QUI_Reminders")
+        if ok then return true end
+        if reason == "combat" and type(loader.QueueDeferredLoad) == "function" then
+            loader:QueueDeferredLoad("QUI_Reminders", onLoaded, profileGated == true)
+        end
+        return false, reason
+    end
+    return false, "disabled"
+end
+
+local function FindSubPageHost(content)
+    local cur = content
+    local depth = 0
+    while type(cur) == "table" and depth < 16 do
+        if type(rawget(cur, "_quiInvalidateSubPage")) == "function" then
+            return cur
+        end
+        local getParent = cur.GetParent
+        cur = type(getParent) == "function" and getParent(cur) or nil
+        depth = depth + 1
+    end
+    return content
+end
+
 function O.Build(content)
+    local subPageHost = FindSubPageHost(content)
+    local invalidate = type(subPageHost) == "table" and rawget(subPageHost, "_quiInvalidateSubPage")
+    if type(invalidate) ~= "function" then invalidate = nil end
+    local _, loadReason = EnsureSpellRemindersLoaded(function()
+        if invalidate then
+            invalidate(true)
+        end
+        if O.Refresh then O.Refresh() end
+    end)
     local R = ns.SpellReminders
     O.rebuild, O.activeBody, O.scrollToTop = nil, nil, nil
     local searchContext = PageSearchContext(nil)
     local L = O.Layout(content)
     if not R then
-        L.intro(ns.L["The Reminders module is not loaded. Turn it on under Module Addons, then come back here."])
+        if subPageHost then
+            subPageHost._quiDoNotCache = true
+            if loadReason == "combat" then
+                subPageHost._quiCombatPendingSubPage = true
+            end
+        end
+        if loadReason == "combat" then
+            L.intro(ns.L["Unavailable during combat."])
+        else
+            L.intro(ns.L["The Reminders module is not loaded. Turn it on under Module Addons, then come back here."])
+        end
         return L.finish()
     end
     local db = R.Store()
@@ -510,6 +566,13 @@ end
 ns.Settings.Registry:RegisterFeature(ns.Settings.Schema.Feature({
     id = "spellRemindersPage", category = "gameplay", nav = { tileId = "reminders", subPageIndex = 2 },
     keywords = { "Power Infusion", "PIHelper", "Innervate", "BeKindRemind", "whisper", "reminder", "TTS" },
+    apply = function()
+        local db = ns.Helpers and ns.Helpers.GetModuleDB and ns.Helpers.GetModuleDB("spellReminders")
+        if db and db.enabled == true then
+            EnsureSpellRemindersLoaded(O.Refresh, true)
+        end
+        O.Refresh()
+    end,
     getNavigationContextLabel = ContextLabel,
     getNavigationContexts = NavigationContexts,
     getNavigationRoot = NavigationRoot,
@@ -550,7 +613,18 @@ ns.Settings.Registry:RegisterFeature(ns.Settings.Schema.Feature({
         isEnabled = function() local db = ns.Helpers.GetModuleDB("spellReminders"); return db and db.enabled or false end,
         setEnabled = function(value)
             local db = ns.Helpers.GetModuleDB("spellReminders")
+            if value and not db then
+                -- A partial import leaves the section out until the module loads.
+                local core = ns.Helpers.GetCore()
+                if core and core.db and core.db.profile then
+                    db = { reminders = {} }
+                    core.db.profile.spellReminders = db
+                end
+            end
             if db then db.enabled = value end
+            if value then
+                EnsureSpellRemindersLoaded(O.Refresh, true)
+            end
             O.Refresh()
         end,
     },

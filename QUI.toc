@@ -186,10 +186,10 @@ modules\ui\uihider.lua
 
 
 # == modules/layout/layout.xml ==
-modules\layout\layoutmode.lua
-modules\layout\layoutmode_ui.lua
-modules\layout\layoutmode_settings.lua
-modules\layout\layoutmode_utils.lua
+# Lightweight Layout Mode registration stub (~20 KB) loads eagerly at login;
+# full layoutmode*.lua (~318 KB) loads on demand via QUI_Options.toc and
+# hydrates ns.QUI_LayoutMode in-place on first open.
+modules\layout\layoutmode_stub.lua
 modules\layout\anchoring.lua
 
 
@@ -202,8 +202,9 @@ modules\integrations\abilitytimeline.lua
 # == merged QUI_UI bundle (skinning, datatexts, minimap, infobar, qol, alts,
 #    combat, dungeon, trackers, utility). Order is load-bearing — preserved
 #    verbatim from the former QUI_UI.toc; [Bootstrap] tags dropped (meaningless
-#    in the non-LOD main addon). The alts roster files at the tail compile at
-#    login and build their window on first open. The former QUI_UI bootstrap
+#    in the non-LOD main addon). Only alts.lua and alts_trigger.lua load eagerly;
+#    the Alts roster data and views (~123 KB) load on demand via QUI_Options.toc.
+#    The former QUI_UI bootstrap
 #    namespace-proxy is intentionally OMITTED: these files now share the main
 #    addon's ns directly (it IS QUI._ns), so a proxy would self-reference. ==
 # base.lua and dispatcher.lua load first so every skinning module routes
@@ -307,14 +308,3 @@ modules\dungeon\party_interrupt_view.lua
 modules\dungeon\party_interrupts.lua
 modules\alts\alts.lua
 modules\alts\alts_trigger.lua
-modules\alts\roster_data.lua
-modules\alts\views\shared.lua
-modules\alts\views\window.lua
-modules\alts\views\filter_popup.lua
-modules\alts\views\roster.lua
-modules\alts\views\professions.lua
-modules\alts\views\reputations.lua
-modules\alts\views\weeklies.lua
-modules\alts\views\currencies.lua
-modules\alts\views\equipment.lua
-modules\alts\views\search.lua

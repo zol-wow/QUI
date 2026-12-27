@@ -1990,3 +1990,53 @@ function Helpers.EnsureDefaults(tbl, defaults)
         end
     end
 end
+
+-- Lists of tables (damageMeter.native.windows) are user-managed: an entry that
+-- is gone was deleted, so defaults must not bring it back.
+local function IsEntryList(defaults)
+    for k, v in pairs(defaults) do
+        if type(k) == "number" and type(v) == "table" then return true end
+    end
+    return false
+end
+
+-- Recursive EnsureDefaults for saved settings. Arrays are never padded.
+function Helpers.SeedMissingDefaults(target, defaults)
+    local wasEmpty = next(target) == nil
+    for k, default in pairs(defaults) do
+        local current = target[k]
+        if type(k) ~= "number" then
+            if current == nil then
+                if wasEmpty or type(default) ~= "table" or not IsEntryList(default) then
+                    target[k] = Helpers.DeepCopy(default)
+                end
+            elseif type(current) == "table" and type(default) == "table" then
+                Helpers.SeedMissingDefaults(current, default)
+            end
+        end
+    end
+end
+
+function Helpers.IsBagExcludedFromJunkSell(bagID)
+    if not C_Container then return false end
+    if bagID == 0 then
+        return C_Container.GetBackpackSellJunkDisabled
+            and C_Container.GetBackpackSellJunkDisabled() and true or false
+    end
+    if bagID >= 1 and bagID <= 5 then
+        local flag = Enum and Enum.BagSlotFlags and Enum.BagSlotFlags.ExcludeJunkSell
+        return flag and C_Container.GetBagSlotFlag
+            and C_Container.GetBagSlotFlag(bagID, flag) and true or false
+    end
+    return false
+end
+
+function Helpers.IsJunkItem(liveInfo, bagID, exclusions)
+    if not liveInfo then return false end
+    local poorQuality = (Enum and Enum.ItemQuality and Enum.ItemQuality.Poor) or 0
+    if liveInfo.quality ~= poorQuality then return false end
+    if liveInfo.hasNoValue then return false end
+    if exclusions and liveInfo.itemID and exclusions[liveInfo.itemID] then return false end
+    if Helpers.IsBagExcludedFromJunkSell(bagID) then return false end
+    return true
+end

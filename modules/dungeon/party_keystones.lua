@@ -481,6 +481,17 @@ local function UpdateAll()
     UpdateAllKeystones()
 end
 
+local UpdateVisibility
+
+local function IsKeyTrackerGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = (GetCore and GetCore()) or ns.Addon
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.partyKeystones == true
+end
+
 local function RefreshKeyTracker()
     if InCombatLockdown() then return end
     PositionKeyTracker()
@@ -496,7 +507,11 @@ local function RefreshKeyTracker()
     UpdateAllButtonFonts()
     ApplySkinColors()
     if IsEnabled() then
-        UpdateAllKeystones()
+        if not (_G.QUI_IsLayoutModeActive and _G.QUI_IsLayoutModeActive()) then
+            UpdateVisibility()
+        else
+            UpdateAllKeystones()
+        end
     else
         KeyTrackerFrame:Hide()
     end
@@ -534,9 +549,9 @@ local function RequestKeystones()
     end
 end
 
-local function UpdateVisibility()
+UpdateVisibility = function()
     if InCombatLockdown() then return end
-    if not IsEnabled() then
+    if not IsEnabled() or IsKeyTrackerGameplayHidden() then
         KeyTrackerFrame:Hide()
         return
     end
@@ -622,7 +637,6 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_REGEN_ENABLED" or event == "UI_SCALE_CHANGED" then
         if _G.QUI_IsLayoutModeActive and _G.QUI_IsLayoutModeActive() then return end
         RefreshKeyTracker()
-        UpdateVisibility()
     elseif event == "GROUP_ROSTER_UPDATE" or event == "GROUP_JOINED" then
         C_Timer.After(GROUP_CHANGE_DELAY, function()
             if not InCombatLockdown() then

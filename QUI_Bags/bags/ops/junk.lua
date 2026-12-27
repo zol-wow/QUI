@@ -16,6 +16,9 @@ local Junk = {}
 Bags.Junk = Junk
 
 function Junk.IsBagExcluded(bagID)
+    if Helpers and Helpers.IsBagExcludedFromJunkSell then
+        return Helpers.IsBagExcludedFromJunkSell(bagID)
+    end
     if bagID == 0 then
         return C_Container.GetBackpackSellJunkDisabled() and true or false
     end
@@ -26,6 +29,9 @@ function Junk.IsBagExcluded(bagID)
 end
 
 function Junk.IsJunk(liveInfo, bagID, exclusions)
+    if Helpers and Helpers.IsJunkItem then
+        return Helpers.IsJunkItem(liveInfo, bagID, exclusions)
+    end
     if not liveInfo then return false end
     if liveInfo.quality ~= 0 then return false end
     if liveInfo.hasNoValue then return false end

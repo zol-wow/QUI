@@ -12,7 +12,18 @@ end
 local Helpers = ns.Helpers
 local UIKit = ns.UIKit
 
-local QUI_LayoutMode = {}
+local QUI_LayoutMode = (type(ns.QUI_LayoutMode) == "table" and ns.QUI_LayoutMode._isStub)
+    and ns.QUI_LayoutMode or {}
+local _hydratedFromStub = QUI_LayoutMode._isStub == true
+local _stubStartupInstalled = _hydratedFromStub and QUI_LayoutMode._startupFrameInstalled == true
+local _stubHydrate = _hydratedFromStub and {
+    elements = QUI_LayoutMode._elements,
+    enterCallbacks = QUI_LayoutMode._enterCallbacks,
+    exitCallbacks = QUI_LayoutMode._exitCallbacks,
+    gameplayHidden = QUI_LayoutMode._gameplayHidden,
+    gameplayHiddenWasShown = QUI_LayoutMode._gameplayHiddenWasShown,
+    deferredHides = QUI_LayoutMode._deferredGameplayHides,
+} or nil
 ns.QUI_LayoutMode = QUI_LayoutMode
 
 local ACCENT_R, ACCENT_G, ACCENT_B = 0.376, 0.647, 0.980
@@ -72,55 +83,84 @@ local function GetHiddenHandlesDB()
     return db.layoutMode.hiddenHandles
 end
 
-local InCombatLockdown = InCombatLockdown
+QUI_LayoutMode._gameplayHidden = (_stubHydrate and _stubHydrate.gameplayHidden) or {}
+QUI_LayoutMode._gameplayHiddenWasShown = (_stubHydrate and _stubHydrate.gameplayHiddenWasShown) or {}
+QUI_LayoutMode._deferredGameplayHides = _stubHydrate and _stubHydrate.deferredHides or nil
+QUI_LayoutMode._lazyInit = {}
 
-QUI_LayoutMode._gameplayHidden = {}
+function QUI_LayoutMode:_EnsureBuiltInsRegistered()
+    local init = self._lazyInit
+    if not init then return end
+    if init.setupBackwardCompat then init.setupBackwardCompat() end
+    if init.registerProfileCallbacks then init.registerProfileCallbacks() end
+    if init.registerDisplayElements then init.registerDisplayElements() end
+    if init.registerQoLElements then init.registerQoLElements() end
+    if init.installLateRefreshHooks then init.installLateRefreshHooks() end
+end
 
-function QUI_LayoutMode:EnforceGameplayVisibility()
+local function ReconcileElementVisibility(self, key, def, hidden, force)
+    if def.noHandle or (def.isEnabled and not def.isEnabled()) then return end
+    local shouldHide = hidden[key] == true
+    local wasHiddenByUs = self._gameplayHidden[key]
+
+    if shouldHide and (force or not wasHiddenByUs) then
+        if InCombatLockdown() then
+            self._deferredGameplayHides = self._deferredGameplayHides or {}
+            self._deferredGameplayHides[key] = true
+        elseif def.setGameplayHidden then
+            local ok, res = ns.SafeCall("bulkhead", def.setGameplayHidden, true)
+            if ok and res ~= false then
+                self._gameplayHidden[key] = true
+            end
+        else
+            local frame = def.getFrame and def.getFrame()
+            if frame then
+                local ok = ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 0)
+                ns.SafeCallMethod("best-effort-style", frame, "EnableMouse", false)
+                if ok then
+                    self._gameplayHidden[key] = true
+                end
+            end
+        end
+    elseif not shouldHide and wasHiddenByUs then
+        if InCombatLockdown() then
+            self._deferredGameplayHides = self._deferredGameplayHides or {}
+            self._deferredGameplayHides[key] = true
+        elseif def.setGameplayHidden then
+            local ok, res = ns.SafeCall("bulkhead", def.setGameplayHidden, false)
+            if ok and res ~= false then
+                self._gameplayHidden[key] = nil
+                self._gameplayHiddenWasShown[key] = nil
+            end
+        else
+            local frame = def.getFrame and def.getFrame()
+            if frame then
+                local ok = ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 1)
+                ns.SafeCallMethod("best-effort-style", frame, "EnableMouse", true)
+                if ok then
+                    self._gameplayHidden[key] = nil
+                    self._gameplayHiddenWasShown[key] = nil
+                end
+            else
+                self._gameplayHidden[key] = nil
+                self._gameplayHiddenWasShown[key] = nil
+            end
+        end
+    end
+end
+
+function QUI_LayoutMode:EnforceGameplayVisibility(force)
     if self.isActive then return end
+    if _hydratedFromStub then
+        self:_EnsureBuiltInsRegistered()
+    end
     local hidden = GetHiddenHandlesDB()
     if not hidden then return end
 
     for _, key in ipairs(self._elementOrder) do
         local def = self._elements[key]
         if not def then break end
-
-        if def.noHandle then
-        elseif def.isEnabled and not def.isEnabled() then
-        else
-            local shouldHide = hidden[key] == true
-            local wasHiddenByUs = self._gameplayHidden[key]
-
-            if shouldHide and not wasHiddenByUs then
-                if def.setGameplayHidden then
-                    self._gameplayHidden[key] = true
-                    ns.SafeCall("bulkhead", def.setGameplayHidden, true)
-                else
-                    local frame = def.getFrame and def.getFrame()
-                    if frame then
-                        if InCombatLockdown() then
-                            self._deferredGameplayHides = self._deferredGameplayHides or {}
-                            self._deferredGameplayHides[key] = true
-                        else
-                            self._gameplayHidden[key] = true
-                            ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 0)
-                            ns.SafeCallMethod("best-effort-style", frame, "EnableMouse", false)
-                        end
-                    end
-                end
-            elseif not shouldHide and wasHiddenByUs then
-                self._gameplayHidden[key] = nil
-                if def.setGameplayHidden then
-                    ns.SafeCall("bulkhead", def.setGameplayHidden, false)
-                else
-                    local frame = def.getFrame and def.getFrame()
-                    if frame then
-                        ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 1)
-                        ns.SafeCallMethod("best-effort-style", frame, "EnableMouse", true)
-                    end
-                end
-            end
-        end
+        ReconcileElementVisibility(self, key, def, hidden, force)
     end
 end
 
@@ -156,6 +196,16 @@ function QUI_LayoutMode:RegisterElement(def)
             self._handles[def.key] = handle
             SyncHandle(def.key)
             handle:Show()
+        end
+    end
+
+    -- As in the stub: an element can arrive after the last visibility pass (Spell
+    -- Reminders wait for aura restrictions to lift), so apply its saved hide here,
+    -- or lift the one an earlier profile left on it.
+    if _hydratedFromStub and not self.isActive then
+        local hidden = GetHiddenHandlesDB()
+        if hidden and (hidden[def.key] == true or self._gameplayHidden[def.key]) then
+            ns.SafeCall("bulkhead", ReconcileElementVisibility, self, def.key, def, hidden)
         end
     end
 end
@@ -261,9 +311,40 @@ function QUI_LayoutMode:SetElementEnabled(key, enabled)
     if not def or not def.setEnabled then return end
 
     def.setEnabled(enabled)
+    def = self._elements[key] or def
+
+    if enabled and def.isEnabled and not def.isEnabled() then
+        return
+    end
 
     if enabled then
-        self:ClearHiddenState(key)
+        local hidden = GetHiddenHandlesDB()
+        if hidden then hidden[key] = nil end
+        if self._gameplayHidden[key] then
+            if InCombatLockdown() then
+                self._deferredGameplayHides = self._deferredGameplayHides or {}
+                self._deferredGameplayHides[key] = true
+            elseif def.setGameplayHidden then
+                local ok, res = ns.SafeCall("bulkhead", def.setGameplayHidden, false)
+                if ok and res ~= false then
+                    self._gameplayHidden[key] = nil
+                    self._gameplayHiddenWasShown[key] = nil
+                end
+            else
+                local frame = def.getFrame and def.getFrame()
+                if frame then
+                    local ok = ns.SafeCallMethod("best-effort-style", frame, "SetAlpha", 1)
+                    ns.SafeCallMethod("best-effort-style", frame, "EnableMouse", true)
+                    if ok then
+                        self._gameplayHidden[key] = nil
+                        self._gameplayHiddenWasShown[key] = nil
+                    end
+                else
+                    self._gameplayHidden[key] = nil
+                    self._gameplayHiddenWasShown[key] = nil
+                end
+            end
+        end
     end
 
     if not self.isActive then return end
@@ -309,6 +390,8 @@ function QUI_LayoutMode:SetElementEnabled(key, enabled)
                     end
                 end
             end)
+        else
+            SyncHandle(key)
         end
     else
         if def.onClose then ns.SafeCall("bulkhead", def.onClose) end
@@ -344,6 +427,28 @@ function QUI_LayoutMode:RegisterExitCallback(callback)
     end
 end
 
+if _stubHydrate then
+    if type(_stubHydrate.elements) == "table" then
+        for key, def in pairs(_stubHydrate.elements) do
+            if type(def) == "table" and def.key then
+                QUI_LayoutMode._elements[key] = def
+            end
+        end
+        QUI_LayoutMode:_RebuildOrder()
+    end
+    if type(_stubHydrate.enterCallbacks) == "table" then
+        for i = 1, #_stubHydrate.enterCallbacks do
+            QUI_LayoutMode:RegisterEnterCallback(_stubHydrate.enterCallbacks[i])
+        end
+    end
+    if type(_stubHydrate.exitCallbacks) == "table" then
+        for i = 1, #_stubHydrate.exitCallbacks do
+            QUI_LayoutMode:RegisterExitCallback(_stubHydrate.exitCallbacks[i])
+        end
+    end
+    _stubHydrate = nil
+end
+
 function QUI_LayoutMode:Toggle()
     if self.isActive then
         self:Close()
@@ -362,6 +467,10 @@ function QUI_LayoutMode:Open()
     local QUI = _G.QUI
     if QUI and type(QUI.EnsureOptionsLoaded) == "function" then
         QUI:EnsureOptionsLoaded()
+    end
+
+    if _hydratedFromStub then
+        self:_EnsureBuiltInsRegistered()
     end
 
     RefreshAccentColor()
@@ -718,7 +827,7 @@ function QUI_LayoutMode:Close(skipSaveCheck)
         end
     end
 
-    self:EnforceGameplayVisibility()
+    self:EnforceGameplayVisibility(true)
 
     for _, cb in ipairs(self._exitCallbacks) do
         ns.SafeCall("bulkhead", cb)
@@ -2670,18 +2779,27 @@ local function OnProfileChanged()
     end
 end
 
-C_Timer.After(1, function()
+local function RegisterProfileCallbacks()
+    if QUI_LayoutMode._profileCallbacksRegistered then return end
     local core = Helpers.GetCore()
-    if core and core.db then
+    if core and core.db and type(core.db.RegisterCallback) == "function" then
+        QUI_LayoutMode._profileCallbacksRegistered = true
         core.db.RegisterCallback(QUI_LayoutMode, "OnProfileChanged", OnProfileChanged)
         core.db.RegisterCallback(QUI_LayoutMode, "OnProfileCopied", OnProfileChanged)
         core.db.RegisterCallback(QUI_LayoutMode, "OnProfileReset", OnProfileChanged)
     end
-end)
+end
+QUI_LayoutMode._lazyInit.registerProfileCallbacks = RegisterProfileCallbacks
+
+if not _hydratedFromStub then
+    C_Timer.After(1, RegisterProfileCallbacks)
+end
 
 local function SetupBackwardCompat()
+    if QUI_LayoutMode._backwardCompatDone then return end
     local core = Helpers.GetCore()
     if not core then return end
+    QUI_LayoutMode._backwardCompatDone = true
 
     core._editModeEnterCallbacks = core._editModeEnterCallbacks or {}
     core._editModeExitCallbacks = core._editModeExitCallbacks or {}
@@ -2708,16 +2826,22 @@ local function SetupBackwardCompat()
     for _, cb in ipairs(core._editModeExitCallbacks) do
         QUI_LayoutMode:RegisterExitCallback(cb)
     end
+    core._editModeEnterCallbacks = {}
+    core._editModeExitCallbacks = {}
+end
+QUI_LayoutMode._lazyInit.setupBackwardCompat = SetupBackwardCompat
+
+if not _hydratedFromStub then
+    C_Timer.After(0, SetupBackwardCompat)
 end
 
-C_Timer.After(0, function()
-    SetupBackwardCompat()
-end)
-
 do
+    local displayElementsRegistered = false
     local function RegisterDisplayElements()
+        if displayElementsRegistered then return end
         local um = ns.QUI_LayoutMode
         if not um then return end
+        displayElementsRegistered = true
 
         local DISPLAY_ELEMENTS = {
             { key = "objectiveTracker", label = ns.L["Objective Tracker"], frame = "ObjectiveTrackerFrame", order = 2 },
@@ -2815,9 +2939,11 @@ do
             um:RegisterElement(regDef)
         end
 
-        if _G.BonusRollFrame and not _G.BonusRollFrame._QUI_AnchorHooked then
+        if ns._InstallBonusRollAnchorHook then
+            ns._InstallBonusRollAnchorHook()
+        elseif _G.BonusRollFrame and not ns._bonusRollAnchorHooked then
+            ns._bonusRollAnchorHooked = true
             local bonusRollFrame = _G.BonusRollFrame
-            bonusRollFrame._QUI_AnchorHooked = true
 
             local applyingBonusRollAnchor = false
             local pendingBonusRollAnchor = false
@@ -3199,13 +3325,19 @@ do
         um:SyncChatWindowElements()
     end
 
-    C_Timer.After(2, RegisterDisplayElements)
+    QUI_LayoutMode._lazyInit.registerDisplayElements = RegisterDisplayElements
+    if not _hydratedFromStub then
+        C_Timer.After(2, RegisterDisplayElements)
+    end
 end
 
 do
+    local qolElementsRegistered = false
     local function RegisterQoLElements()
+        if qolElementsRegistered then return end
         local um = ns.QUI_LayoutMode
         if not um then return end
+        qolElementsRegistered = true
 
         local Helpers = ns.Helpers
         local GetCore = Helpers.GetCore
@@ -3357,9 +3489,9 @@ do
                 key = "partyInterrupts", label = ns.L["Party Interrupts"], group = ns.L["Instance"], order = 1.5,
                 frame = "QUI_PartyInterrupts",
                 dbKey = "partyInterrupts", enabledField = "enabled",
-                refresh = function() ns.PartyInterrupts.Refresh() end,
-                previewOn  = function() ns.PartyInterrupts.Preview(true, "layout") end,
-                previewOff = function() ns.PartyInterrupts.Preview(false, "layout") end,
+                refresh = function() if ns.PartyInterrupts and ns.PartyInterrupts.Refresh then ns.PartyInterrupts.Refresh() end end,
+                previewOn  = function() if ns.PartyInterrupts and ns.PartyInterrupts.Preview then ns.PartyInterrupts.Preview(true, "layout") end end,
+                previewOff = function() if ns.PartyInterrupts and ns.PartyInterrupts.Preview then ns.PartyInterrupts.Preview(false, "layout") end end,
             },
             {
                 key = "brezCounter", label = ns.L["Brez Counter"], group = ns.L["Instance"], order = 1,
@@ -3485,7 +3617,14 @@ do
                 end,
                 enabledField = "consumableCheckEnabled",
                 previewOn  = function() if _G.QUI_ShowConsumables then _G.QUI_ShowConsumables() end end,
-                previewOff = function() if _G.QUI_HideConsumables then _G.QUI_HideConsumables() end end,
+                previewOff = function()
+                    local c = ns.QUI_Consumables
+                    if c and c.DismissPreview then
+                        c.DismissPreview()
+                    elseif _G.QUI_HideConsumables then
+                        _G.QUI_HideConsumables()
+                    end
+                end,
             },
             {
                 key = "missingRaidBuffs", label = ns.L["Missing Raid Buffs"], group = ns.L["Instance"], order = 5,
@@ -3616,8 +3755,9 @@ do
                 end,
                 setGameplayHidden = function(hide)
                     local f = info.frame and _G[info.frame]
-                    if not f then return end
-                    if hide then f:Hide() else f:Show() end
+                    if not f then return false end
+                    -- layoutmode_stub.lua owns the show/hide rules for built-in elements.
+                    return um:_ApplyFrameHideState(f, hide, "s", info.key)
                 end,
                 getFrame = info.getFrame or function()
                     if info.frame then
@@ -3635,9 +3775,177 @@ do
                 onClose = info.previewOff,
             })
         end
+
+        local canLoadReminders = true
+        if ns.AddonLoader then
+            if C_AddOns and C_AddOns.DoesAddOnExist and not C_AddOns.DoesAddOnExist("QUI_Reminders") then
+                canLoadReminders = false
+            elseif ns.AddonLoader.IsModuleAddonEnabled and not ns.AddonLoader.IsModuleAddonEnabled("QUI_Reminders") then
+                canLoadReminders = false
+            end
+        end
+        if not um._elements["remindersCallout"] and canLoadReminders then
+            local function GetProfileImportGen(prof)
+                local genByProf = ns._quiProfileImportGen
+                if type(genByProf) == "table" and type(prof) == "table" then
+                    return genByProf[prof] or 0
+                end
+                return 0
+            end
+            local function IsPendingRemindersSuperseded(snap)
+                if type(snap) ~= "table" or type(snap.profile) ~= "table" then return true end
+                if GetProfileImportGen(snap.profile) ~= snap.importGen then return true end
+                if snap.profile.reminders ~= snap.remindersTbl then return true end
+                if type(snap.remindersTbl) ~= "table" or snap.remindersTbl.enabled ~= true then return true end
+                if snap.layoutTbl ~= nil and snap.profile.layoutMode ~= snap.layoutTbl then return true end
+                if snap.hiddenTbl ~= nil
+                    and (type(snap.profile.layoutMode) ~= "table"
+                        or snap.profile.layoutMode.hiddenHandles ~= snap.hiddenTbl)
+                then
+                    return true
+                end
+                return false
+            end
+            local function RollbackPendingReminders(snap)
+                if IsPendingRemindersSuperseded(snap) then return end
+                snap.remindersTbl.enabled = snap.prevEnabled
+                if snap.prevHidden then
+                    if type(snap.profile.layoutMode) ~= "table" then
+                        snap.profile.layoutMode = {}
+                    end
+                    if type(snap.profile.layoutMode.hiddenHandles) ~= "table" then
+                        snap.profile.layoutMode.hiddenHandles = {}
+                    end
+                    snap.profile.layoutMode.hiddenHandles["remindersCallout"] = true
+                end
+            end
+            local function OnDeferredRemindersLoaded()
+                local snap = um._pendingRemindersEnable
+                um._pendingRemindersEnable = nil
+                if not snap then return end
+                if GetProfileDB() == snap.profile then
+                    if not IsPendingRemindersSuperseded(snap) then
+                        local lm = ns.QUI_LayoutMode
+                        if lm and type(lm.EnforceGameplayVisibility) == "function" then
+                            if ns.SafeCall then
+                                ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+                            else
+                                lm:EnforceGameplayVisibility(true)
+                            end
+                        end
+                        if ns.Reminders and ns.Reminders.Refresh then ns.Reminders.Refresh() end
+                    end
+                else
+                    RollbackPendingReminders(snap)
+                end
+            end
+            local function OnDeferredRemindersDropped()
+                local snap = um._pendingRemindersEnable
+                um._pendingRemindersEnable = nil
+                if snap then
+                    RollbackPendingReminders(snap)
+                end
+            end
+            um:RegisterElement({
+                key = "remindersCallout",
+                label = ns.L["Reminder Callout"],
+                group = ns.L["QoL"],
+                order = 9.5,
+                isOwned = true,
+                isEnabled = function()
+                    local db = ModuleDB("reminders")
+                    return db ~= nil and db.enabled == true
+                end,
+                setEnabled = function(val)
+                    local wantOn = val and true or false
+                    local profile = GetProfileDB()
+                    if wantOn and ns.AddonLoader and not ns.AddonLoader.IsModuleLoaded("QUI_Reminders") then
+                        if C_AddOns and C_AddOns.DoesAddOnExist and not C_AddOns.DoesAddOnExist("QUI_Reminders") then
+                            return
+                        end
+                        if ns.AddonLoader.IsModuleAddonEnabled and not ns.AddonLoader.IsModuleAddonEnabled("QUI_Reminders") then
+                            return
+                        end
+                        if InCombatLockdown and InCombatLockdown() then
+                            local existing = um._pendingRemindersEnable
+                            if existing and existing.profile ~= profile then
+                                um._pendingRemindersEnable = nil
+                                RollbackPendingReminders(existing)
+                                existing = nil
+                            elseif existing and IsPendingRemindersSuperseded(existing) then
+                                um._pendingRemindersEnable = nil
+                                existing = nil
+                            end
+                            if not existing and type(profile) == "table" then
+                                if type(profile.reminders) ~= "table" then
+                                    profile.reminders = {}
+                                end
+                                local prevEnabled = profile.reminders.enabled and true or false
+                                local layoutTbl = profile.layoutMode
+                                local hiddenTbl = type(layoutTbl) == "table" and layoutTbl.hiddenHandles or nil
+                                local prevHidden = type(hiddenTbl) == "table" and hiddenTbl["remindersCallout"] == true
+                                profile.reminders.enabled = true
+                                um._pendingRemindersEnable = {
+                                    profile = profile,
+                                    remindersTbl = profile.reminders,
+                                    layoutTbl = layoutTbl,
+                                    hiddenTbl = hiddenTbl,
+                                    prevEnabled = prevEnabled,
+                                    prevHidden = prevHidden,
+                                    importGen = GetProfileImportGen(profile),
+                                }
+                            end
+                            ns.AddonLoader:QueueDeferredLoad(
+                                "QUI_Reminders",
+                                OnDeferredRemindersLoaded,
+                                true,
+                                OnDeferredRemindersDropped
+                            )
+                            return
+                        end
+                        local prevEnabled
+                        if type(profile) == "table" then
+                            if type(profile.reminders) ~= "table" then
+                                profile.reminders = {}
+                            end
+                            prevEnabled = profile.reminders.enabled
+                            profile.reminders.enabled = true
+                        end
+                        local ok = ns.AddonLoader:EnsureLoaded("QUI_Reminders")
+                        if not ok then
+                            if type(profile) == "table" and type(profile.reminders) == "table" then
+                                profile.reminders.enabled = prevEnabled and true or false
+                            end
+                            return
+                        end
+                    elseif type(profile) == "table" then
+                        if not wantOn and um._pendingRemindersEnable and um._pendingRemindersEnable.profile == profile then
+                            um._pendingRemindersEnable = nil
+                        end
+                        if type(profile.reminders) ~= "table" then
+                            profile.reminders = {}
+                        end
+                        profile.reminders.enabled = wantOn
+                    end
+                    if ns.Reminders and ns.Reminders.Refresh then ns.Reminders.Refresh() end
+                end,
+                getFrame = function() return _G["QUI_RemindersCallout"] end,
+                onOpen = function()
+                    local C = ns.RemindersCallout
+                    if C and C.SetPreview then C.SetPreview(true) end
+                end,
+                onClose = function()
+                    local C = ns.RemindersCallout
+                    if C and C.SetPreview then C.SetPreview(false) end
+                end,
+            })
+        end
     end
 
-    C_Timer.After(2, RegisterQoLElements)
+    QUI_LayoutMode._lazyInit.registerQoLElements = RegisterQoLElements
+    if not _hydratedFromStub then
+        C_Timer.After(2, RegisterQoLElements)
+    end
 end
 
 function QUI_LayoutMode:ToggleHandlePreview(key)
@@ -3827,8 +4135,11 @@ function QUI_LayoutMode:IsHandleSolo(key)
 end
 
 function QUI_LayoutMode:ClearHiddenState(key)
+    if not key then return end
     local hidden = GetHiddenHandlesDB()
     if hidden then hidden[key] = nil end
+    self._gameplayHidden[key] = nil
+    self._gameplayHiddenWasShown[key] = nil
 end
 
 function QUI_LayoutMode:IsHandleShown(key)
@@ -4010,11 +4321,13 @@ HookRefreshForLayoutSync("QUI_RefreshUnitFrames")
 HookRefreshForLayoutSync("QUI_RefreshCastbar")
 HookRefreshForLayoutSync("QUI_RefreshCastbars")
 
-C_Timer.After(1, function()
+local function InstallLateRefreshHooks()
+    if QUI_LayoutMode._lateRefreshHooksInstalled then return end
+    QUI_LayoutMode._lateRefreshHooksInstalled = true
     HookRefreshForLayoutSync("QUI_RefreshNCDM")
     HookRefreshForLayoutSync("QUI_RefreshCDMBuffLayout")
     HookRefreshForLayoutSync("QUI_RefreshCustomTrackers")
-    if ns.PartyInterrupts then
+    if ns.PartyInterrupts and hooksecurefunc then
         hooksecurefunc(ns.PartyInterrupts, "Refresh", function()
             if QUI_LayoutMode.isActive then DebouncedLayoutSync() end
         end)
@@ -4024,21 +4337,30 @@ C_Timer.After(1, function()
     HookRefreshForLayoutSync("QUI_RefreshCombatTimer")
     HookRefreshForLayoutSync("QUI_RefreshXPTracker")
     HookRefreshForLayoutSync("QUI_RefreshBuffBorders")
-end)
+end
+QUI_LayoutMode._lazyInit.installLateRefreshHooks = InstallLateRefreshHooks
 
-do
+if _hydratedFromStub then
+    QUI_LayoutMode._isStub = nil
+    QUI_LayoutMode._startupFrameInstalled = nil
+    QUI_LayoutMode:_EnsureBuiltInsRegistered()
+else
+    C_Timer.After(1, InstallLateRefreshHooks)
+end
+
+if not _stubStartupInstalled then
     local startupFrame = CreateFrame("Frame")
     startupFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     startupFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
     startupFrame:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_ENTERING_WORLD" then
             C_Timer.After(3, function()
-                QUI_LayoutMode:EnforceGameplayVisibility()
+                QUI_LayoutMode:EnforceGameplayVisibility(true)
             end)
         elseif event == "PLAYER_REGEN_ENABLED" then
             if QUI_LayoutMode._deferredGameplayHides then
                 QUI_LayoutMode._deferredGameplayHides = nil
-                QUI_LayoutMode:EnforceGameplayVisibility()
+                QUI_LayoutMode:EnforceGameplayVisibility(true)
             end
         end
     end)

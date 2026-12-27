@@ -30,6 +30,14 @@ bootstrap.lua
 ..\QUI\core\locale\options\zhTW.lua
 ..\QUI\core\locale\options\apply.lua
 
+# Deferred Layout Mode UI (~318 KB kept off the login path).
+# Hydrates the eager ns.QUI_LayoutMode stub in-place and exposes
+# QUI_LayoutMode_{UI,Settings,Utils} ahead of framework/provider consumers.
+..\QUI\modules\layout\layoutmode.lua
+..\QUI\modules\layout\layoutmode_ui.lua
+..\QUI\modules\layout\layoutmode_settings.lua
+..\QUI\modules\layout\layoutmode_utils.lua
+
 # File list converted from the old options.xml include manifest.
 # Order is load-bearing. ..\QUI\ paths load files from the main addon
 # (parent-dir TOC entries are client-supported; Blizzard_PTRFeedbackGlue ships them).
@@ -153,6 +161,20 @@ aura_elements_editor.lua
 ..\QUI\modules\qol\settings\loadouts.lua
 ..\QUI_Bags\bags\settings\bags_providers.lua
 ..\QUI_Bags\bags\settings\bags.lua
+# Deferred Alts roster data + views (~123 KB kept off the login path).
+# Loaded before alts_providers.lua so FilterPopup/CurrenciesView/ReputationsView
+# are available to both the Options tabs and /alts (/quialts).
+..\QUI\modules\alts\roster_data.lua
+..\QUI\modules\alts\views\shared.lua
+..\QUI\modules\alts\views\window.lua
+..\QUI\modules\alts\views\filter_popup.lua
+..\QUI\modules\alts\views\roster.lua
+..\QUI\modules\alts\views\professions.lua
+..\QUI\modules\alts\views\reputations.lua
+..\QUI\modules\alts\views\weeklies.lua
+..\QUI\modules\alts\views\currencies.lua
+..\QUI\modules\alts\views\equipment.lua
+..\QUI\modules\alts\views\search.lua
 ..\QUI\modules\alts\settings\alts_providers.lua
 ..\QUI\modules\alts\settings\alts.lua
 ..\QUI_ResourceBars\resourcebars\settings\resource_bars.lua

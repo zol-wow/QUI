@@ -313,11 +313,20 @@ local function RefreshAvailability()
     _isAvailable = ok and (available == true)
 end
 
+local function IsGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = GetCore()
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.rotationAssistIcon == true
+end
+
 UpdateVisibility = function()
     if not iconFrame then return end
 
     local db = GetDB()
-    if not db or not db.enabled then
+    if not db or not db.enabled or IsGameplayHidden() then
         iconFrame:Hide()
         return
     end
@@ -496,6 +505,7 @@ RefreshIconFrame = function()
         iconFrame.keybindText:SetPoint(anchor, iconFrame, anchor, offsetX, offsetY)
     end
 
+    UpdateVisibility()
     lastSpellID = nil
     DoUpdate()
 end

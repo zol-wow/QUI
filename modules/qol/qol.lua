@@ -740,12 +740,9 @@ local function OnMerchantShow()
 
     if settings.sellJunk then
         local Junk = ns.Bags and ns.Bags.Junk
-        local exclusions
-        if Junk then
-            local bagsDB = Helpers.CreateDBGetter("bags")()
-            local junkCfg = bagsDB and bagsDB.behavior and bagsDB.behavior.junk
-            exclusions = junkCfg and junkCfg.exclusions
-        end
+        local bagsDB = Helpers.CreateDBGetter("bags")()
+        local junkCfg = bagsDB and bagsDB.behavior and bagsDB.behavior.junk
+        local exclusions = junkCfg and junkCfg.exclusions or nil
         for bag = 0, 5 do
             for slot = 1, C_Container.GetContainerNumSlots(bag) do
                 local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -753,8 +750,10 @@ local function OnMerchantShow()
                     local sell
                     if Junk then
                         sell = Junk.IsJunk(info, bag, exclusions)
+                    elseif Helpers and Helpers.IsJunkItem then
+                        sell = Helpers.IsJunkItem(info, bag, exclusions)
                     else
-                        sell = info.quality == Enum.ItemQuality.Poor
+                        sell = info.quality == Enum.ItemQuality.Poor and not info.hasNoValue
                     end
                     if sell then
                         C_Container.UseContainerItem(bag, slot)
