@@ -306,8 +306,13 @@ function E.NormalizeElement(e)
         e.showWhenMissing = e.showWhenMissing == true and E.SupportsMissingIndicator(e)
         if type(e.border) ~= "table" then e.border = { thickness = 2 } end
         if type(e.spells) == "table" then
+            local missing = type(e.healthTint) == "table" and e.healthTint.missing
             for i, spellID in ipairs(e.spells) do
-                e.spells[i] = E.ResolveTrackedSpellID(spellID)
+                local resolved = E.ResolveTrackedSpellID(spellID)
+                if resolved ~= spellID and type(missing) == "table" and missing[spellID] == true then
+                    missing[resolved], missing[spellID] = true, nil
+                end
+                e.spells[i] = resolved
             end
         end
         if type(e.onlyMineSpells) == "table" then
