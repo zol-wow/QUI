@@ -30,7 +30,7 @@ local State = {
     isPreviewMode = false,
 }
 
-local GetSettings = Helpers.CreateDBGetter("lustTimer")
+local GetSettings = Helpers.CreateDBGetter("lustTimer", true)
 
 local function BuildTimerSurface(frame, bindDuration)
     local border = frame:CreateTexture(nil, "BACKGROUND", nil, -2)

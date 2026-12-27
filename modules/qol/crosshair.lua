@@ -13,7 +13,7 @@ local eventFrame = CreateFrame("Frame")
 local eventRegistrationState = {}
 local UpdateEventRegistrations
 
-local GetSettings = Helpers.CreateDBGetter("crosshair")
+local GetSettings = Helpers.CreateDBGetter("crosshair", true)
 
 local IsOutOfMeleeRange = function() return ns.RangeUtils.IsOutOfMeleeRange() end
 local IsOutOfMidRange = function() return ns.RangeUtils.IsOutOfMidRange() end

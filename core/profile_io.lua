@@ -214,6 +214,14 @@ local function ValidateProfilePayloadDetailed(core, profileData)
         }
     end
 
+    local overrides = ns.Settings and ns.Settings.Overrides
+    if overrides and type(profileData) == "table" then
+        local valid, reason = overrides:Validate(profileData.conditionalOverrides)
+        if not valid then
+            return false, { summary = reason, errors = { { kind = "invalid_overrides", path = "profile.conditionalOverrides" } } }
+        end
+    end
+
     local defaults = core and core.db and core.db.defaults and core.db.defaults.profile
     if type(defaults) ~= "table" then
         return true, nil
@@ -1067,6 +1075,13 @@ local PROFILE_IMPORT_CATEGORIES = {
         recommended = false,
         topLevelKeys = { "addonAccentColor", "powerColors", "themePreset" },
         generalKeys = PROFILE_THEME_GENERAL_KEYS,
+    },
+    {
+        id = "overrides",
+        label = ns.L["Conditional Overrides"],
+        description = ns.L["Specialization groups, activity conditions and their setting and position changes."],
+        recommended = false,
+        topLevelKeys = { "conditionalOverrides" },
     },
     {
         id = "layout",
@@ -2063,6 +2078,7 @@ local function ApplyFullProfilePayload(core, importedProfile)
 
     SyncCustomTrackerBarsToCDM(core, profile)
 
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:Refresh(true) end
     if ns.Registry then
         ns.Registry:RefreshAll()
     elseif core.RefreshAll then
@@ -2146,6 +2162,12 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
     local selectedLabels = selectionData.labels
     local selectedSpecs = selectionData.specs
     local selectedCustomTrackerBarIndexes = selectionData.customTrackerBarIndexes
+
+    -- Profile-to-profile copies skip the string decoder and its validation.
+    if selectedLookup.overrides and ns.Settings and ns.Settings.Overrides then
+        local valid, reason = ns.Settings.Overrides:Validate(payloadOrErr.conditionalOverrides)
+        if not valid then return false, reason end
+    end
 
     local targetOK, activeProfileName, usingExplicitTarget = PrepareImportTargetProfile(core, targetProfileName)
     if not targetOK then
@@ -2261,6 +2283,7 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
         pins:HandleSelectiveImport(core.db, selectedSpecs)
     end
 
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:Refresh(true) end
     if ns.Registry then
         ns.Registry:RefreshByCategories(selectedCategoryIDs)
     elseif core.RefreshAll then
