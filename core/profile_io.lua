@@ -2039,6 +2039,31 @@ local function MergeImportedCustomTrackerGlobals(core, bundle, mappings)
     end
 end
 
+local function ReconcileGameplayVisibility(profile, bumpRemindersImportGen)
+    local p = profile
+    if type(p) ~= "table" then
+        local helpers = ns.Helpers
+        local core = helpers and helpers.GetCore and helpers.GetCore()
+        p = core and core.db and core.db.profile
+    end
+    if bumpRemindersImportGen and type(p) == "table" then
+        local genByProf = ns._quiProfileImportGen
+        if type(genByProf) ~= "table" then
+            genByProf = setmetatable({}, { __mode = "k" })
+            ns._quiProfileImportGen = genByProf
+        end
+        genByProf[p] = (genByProf[p] or 0) + 1
+    end
+    local lm = ns.QUI_LayoutMode
+    if lm and type(lm.EnforceGameplayVisibility) == "function" then
+        if ns.SafeCall then
+            ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+        else
+            lm:EnforceGameplayVisibility(true)
+        end
+    end
+end
+
 local function ApplyFullProfilePayload(core, importedProfile)
     local profile = core and core.db and core.db.profile
     if type(profile) ~= "table" or type(importedProfile) ~= "table" then
@@ -2088,11 +2113,17 @@ local function ApplyFullProfilePayload(core, importedProfile)
         ns.CDMContainers.ResnapshotForCurrentSpec()
     end
 
+    if ns.AddonLoader and type(ns.AddonLoader.EnsureEligibleLODLoaded) == "function" then
+        ns.AddonLoader:EnsureEligibleLODLoaded()
+    end
+
     if ns.Registry then
         ns.Registry:RefreshAll()
     elseif core.RefreshAll then
         core:RefreshAll()
     end
+
+    ReconcileGameplayVisibility(profile, true)
 
     return true, "Profile imported successfully."
 end
@@ -2301,11 +2332,31 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
         end
     end
 
+    if ns.AddonLoader and type(ns.AddonLoader.EnsureEligibleLODLoaded) == "function" then
+        ns.AddonLoader:EnsureEligibleLODLoaded()
+    end
+
     if ns.Registry then
         ns.Registry:RefreshByCategories(selectedCategoryIDs)
     elseif core.RefreshAll then
         core:RefreshAll()
     end
+
+    local affectsRemindersOrLayout = (selectedLookup.reminders == true) or (selectedLookup.layout == true)
+    if not affectsRemindersOrLayout then
+        for _, category in ipairs(selectedSpecs) do
+            if type(category) == "table" and type(category.topLevelKeys) == "table" then
+                for _, key in ipairs(category.topLevelKeys) do
+                    if key == "reminders" or key == "layoutMode" then
+                        affectsRemindersOrLayout = true
+                        break
+                    end
+                end
+            end
+            if affectsRemindersOrLayout then break end
+        end
+    end
+    ReconcileGameplayVisibility(profile, affectsRemindersOrLayout)
 
     if usingExplicitTarget then
         return true, ("Imported %s into profile '%s'."):format(table.concat(selectedLabels, ", "), activeProfileName)

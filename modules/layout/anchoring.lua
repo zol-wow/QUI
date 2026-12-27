@@ -141,16 +141,26 @@ local function GetBorderAdjustment(anchorPoint, borderSize)
     return adjX, adjY
 end
 
+QUI_Anchoring._anchorRegistrationRev = 0
+
+function QUI_Anchoring:GetAnchorRegistrationRevision()
+    return self._anchorRegistrationRev or 0
+end
+
 function QUI_Anchoring:RegisterAnchorTarget(name, frame, options)
     if not name or not frame then
         return false
     end
 
+    local prev = self.anchorTargets[name]
     options = options or {}
     self.anchorTargets[name] = {
         frame = frame,
         options = options
     }
+    if not prev or prev.frame ~= frame then
+        self._anchorRegistrationRev = (self._anchorRegistrationRev or 0) + 1
+    end
 
     local category = options.category
     if category then
@@ -1254,7 +1264,11 @@ ns.FRAME_ANCHOR_INFO = FRAME_ANCHOR_INFO
 _G.QUI_RegisterFrameResolver = function(key, info)
     if not key then return end
     if info.resolver then
+        local prevResolver = FRAME_RESOLVERS[key]
         FRAME_RESOLVERS[key] = info.resolver
+        if QUI_Anchoring and prevResolver ~= info.resolver then
+            QUI_Anchoring._anchorRegistrationRev = (QUI_Anchoring._anchorRegistrationRev or 0) + 1
+        end
     end
     if info.displayName then
         FRAME_ANCHOR_INFO[key] = {

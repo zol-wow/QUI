@@ -511,6 +511,17 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         _G.QUI_RefreshSpecProfilesTab()
     end
 
+    local function ReconcileLayoutGameplayVisibility()
+        local lm = ns.QUI_LayoutMode
+        if lm and type(lm.EnforceGameplayVisibility) == "function" then
+            if ns.SafeCall then
+                ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+            else
+                lm:EnforceGameplayVisibility(true)
+            end
+        end
+    end
+
     local refreshGroups = { "cooldowns", "frames", "castbars", "qol", "combat", "trackers", "data", "chat", "character", "utility", "ui", "anchoring", "bags" }
     C_Timer.After(0.2, function()
         if ns.Registry then
@@ -518,6 +529,7 @@ function QUICore:OnProfileChanged(event, db, profileKey)
                 ns.Registry:RefreshAll(group)
             end
         end
+        ReconcileLayoutGameplayVisibility()
         self:ShowProfileChangeNotification()
     end)
 
@@ -528,6 +540,7 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         if _G.QUI_RefreshStatusTrackingBarSkin then
             _G.QUI_RefreshStatusTrackingBarSkin()
         end
+        ReconcileLayoutGameplayVisibility()
     end)
 
     C_Timer.After(1.0, function()
@@ -549,12 +562,15 @@ function QUICore:OnProfileChanged(event, db, profileKey)
             end
 
             RepositionFramesAfterScale()
+            ReconcileLayoutGameplayVisibility()
         end)
     end
 
     if ns.AddonLoader then
         ns.AddonLoader:LoadEnabledLODModules()
     end
+
+    ReconcileLayoutGameplayVisibility()
 end
 
 function QUICore:ShowProfileChangeNotification()
@@ -743,6 +759,8 @@ function QUICore:CreateMinimapButton()
             elseif button == "RightButton" then
                 if _G.QUI_ToggleLayoutMode then
                     _G.QUI_ToggleLayoutMode()
+                elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+                    ns.QUI_LayoutMode:Toggle()
                 end
             end
         end,

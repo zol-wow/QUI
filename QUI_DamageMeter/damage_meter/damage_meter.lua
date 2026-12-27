@@ -2590,7 +2590,9 @@ function Window:Refresh()
     local ws = s and s.windows and s.windows[self.windowID]
     if self.SessionTimer then self.SessionTimer:SetShown(not (ws and ws.hideTimer)) end
     local visibility = s and s.visibility
-    if (ws and ws.hidden)
+    if self._gameplayHidden
+        or (s and s.enabled == false)
+        or (ws and ws.hidden)
         or visibility == "hidden"
         or (visibility == "inCombat" and not Data._inCombat) then
         self.frame:Hide()
@@ -2803,7 +2805,12 @@ local function RegisterWithLayoutMode(window)
                 return s and (QUI_DamageMeter.WindowManager:Get(windowID) ~= nil)
             end,
             setGameplayHidden = function(hide)
-                if hide then window:Hide() else window:Show() end
+                window._gameplayHidden = hide and true or nil
+                if hide then
+                    window:Hide()
+                else
+                    window:Refresh()
+                end
             end,
             setupOverlay = function(overlay, frame)
                 AttachWindowResizeOverlay(overlay, frame, window, windowID)

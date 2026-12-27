@@ -305,6 +305,9 @@ function QUI:SlashCommandOpen(input)
         if ns.BonusRoll then ns.BonusRoll.ShowPendingRoll() end
         return
     elseif input and input:match("^reminders%s+test%s*$") then
+        if not ns.Reminders and ns.AddonLoader and type(ns.AddonLoader.EnsureLoaded) == "function" then
+            ns.AddonLoader:EnsureLoaded("QUI_Reminders")
+        end
         if ns.Reminders and ns.Reminders.Test then
             local pick, reason = ns.Reminders.Test()
             if pick then
@@ -334,6 +337,8 @@ function QUI:SlashCommandOpen(input)
     elseif input and (input == "layout" or input == "unlock" or input == "editmode") then
         if _G.QUI_ToggleLayoutMode then
             _G.QUI_ToggleLayoutMode()
+        elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+            ns.QUI_LayoutMode:Toggle()
         else
             print("|cff60A5FAQUI:|r " .. ns.L["Layout Mode not loaded yet."])
         end

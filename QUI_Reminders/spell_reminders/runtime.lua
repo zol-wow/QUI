@@ -699,6 +699,9 @@ function R.Refresh()
         M.Normalize(config)
         initial[id] = R.hosts[id] == nil
         local host = R.hosts[id] or R.parked[id] or CreateHost(id)
+        -- Layout Mode may have dropped the hide while this host sat parked.
+        local tracked = R.parked[id] and ns.QUI_LayoutMode and ns.QUI_LayoutMode._gameplayHidden
+        if tracked then host.gameplayHidden = tracked[AnchorKey(id)] end
         R.parked[id] = nil
         R.hosts[id] = host
         R.states[id] = R.states[id] or {}

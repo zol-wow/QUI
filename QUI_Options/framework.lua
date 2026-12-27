@@ -7026,6 +7026,23 @@ function GUI:Show()
     end
     self.MainFrame:Show()
     self.MainFrame:Raise()
+    self:EnsureActiveSubPageReady(self.MainFrame)
+end
+
+function GUI:EnsureActiveSubPageReady(frame)
+    if not frame then return end
+    local searchShown = frame._searchResultsArea and frame._searchResultsArea.IsShown
+        and frame._searchResultsArea:IsShown() == true
+    local lastTile = not searchShown and frame._lastTileIndex and frame._tiles and frame._tiles[frame._lastTileIndex]
+    if lastTile and lastTile._built == true and lastTile._subPageSelect and lastTile._subPageBodies then
+        local activeIdx = lastTile._activeSubPageIndex or 1
+        local activeSub = lastTile._subPageBodies[activeIdx]
+        local stillCombatPending = activeSub and activeSub._quiCombatPendingSubPage == true
+            and InCombatLockdown and InCombatLockdown()
+        if not activeSub or (activeSub._quiUncachedSubPage == true and not stillCombatPending) then
+            lastTile._subPageSelect(activeIdx)
+        end
+    end
 end
 
 function GUI:Hide()
@@ -7996,6 +8013,7 @@ function GUI:SelectFeatureTile(frame, index, opts)
 
     EnsureSidebarTileVisible(frame, tile)
 
+    local wasBuilt = tile._built == true
     GUI:BuildTilePage(frame, tile, opts and opts.subPageIndex)
 
     local content = frame._tileContent
@@ -8016,7 +8034,18 @@ function GUI:SelectFeatureTile(frame, index, opts)
     if tile._primaryBtn then tile._primaryBtn:Show() end
 
     if opts and opts.subPageIndex and tile._subPageSelect then
-        tile._subPageSelect(opts.subPageIndex)
+        if wasBuilt or tile._activeSubPageIndex ~= opts.subPageIndex
+            or not (tile._subPageBodies and tile._subPageBodies[opts.subPageIndex]) then
+            tile._subPageSelect(opts.subPageIndex)
+        end
+    elseif tile._subPageSelect and tile._subPageBodies then
+        local activeIdx = tile._activeSubPageIndex or 1
+        local activeSub = tile._subPageBodies[activeIdx]
+        local stillCombatPending = activeSub and activeSub._quiCombatPendingSubPage == true
+            and InCombatLockdown and InCombatLockdown()
+        if not activeSub or (wasBuilt and activeSub._quiUncachedSubPage == true and not stillCombatPending) then
+            tile._subPageSelect(activeIdx)
+        end
     end
 
     if opts and type(opts.searchEntry) == "table" then
@@ -8179,9 +8208,14 @@ function GUI:AddSidebarSearchBar(frame)
         GUI:RenderSearchResults(frame._searchResultsArea.inner, results, text, navResults)
     end
     box.onClear = function()
+        local wasSearchShown = frame._searchResultsArea and frame._searchResultsArea.IsShown
+            and frame._searchResultsArea:IsShown() == true
         if frame._navigationSuggestions then frame._navigationSuggestions:Hide() end
         if frame._searchResultsArea then frame._searchResultsArea:Hide() end
         if frame._tileContent then frame._tileContent:Show() end
+        if wasSearchShown then
+            GUI:EnsureActiveSubPageReady(frame)
+        end
     end
 
     if box.editBox and box.editBox.HookScript then
@@ -8297,20 +8331,67 @@ function GUI:RenderSubPageTabs(tile, contentArea, subPages, onSelect, headerFram
             contentRoot:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
         end
 
+        local function CleanupSubPageEvents(root)
+            if not root then return end
+            if type(root.GetChildren) == "function" then
+                for _, child in ipairs({ root:GetChildren() }) do
+                    CleanupSubPageEvents(child)
+                end
+            end
+            if type(root.UnregisterAllEvents) == "function" then
+                root:UnregisterAllEvents()
+            end
+            if type(root.SetScript) == "function" then
+                root:SetScript("OnEvent", nil)
+                root:SetScript("OnShow", nil)
+            end
+        end
+
+        local function TeardownSubPageBody(sub)
+            if not sub then return end
+            CleanupSubPageEvents(sub)
+            if GUI.TeardownFrameTree then
+                GUI:TeardownFrameTree(sub, { includeRoot = true })
+            elseif type(sub.Hide) == "function" then
+                sub:Hide()
+            end
+        end
+
         local scrollFrame, contentBody
+        local function invalidateSubPage(rebuildIfActive)
+            local wasVisible = (not container.IsVisible) or container:IsVisible()
+            if tile._subPageBodies[i] == container then
+                tile._subPageBodies[i] = nil
+            end
+            TeardownSubPageBody(container)
+            if rebuildIfActive and wasVisible and tile._activeSubPageIndex == i then
+                select(i)
+            end
+        end
         if sp.noScroll then
             contentBody = contentRoot
+            contentBody._quiInvalidateSubPage = invalidateSubPage
             installRegisterSection(contentBody)
             RunOnSelect(sp, contentBody)
         elseif ns.QUI_Options and ns.QUI_Options.CreateScrollableContent then
             scrollFrame, contentBody = ns.QUI_Options.CreateScrollableContent(contentRoot)
+            contentBody._quiInvalidateSubPage = invalidateSubPage
             installRegisterSection(contentBody)
             RunOnSelect(sp, contentBody)
         else
             contentBody = contentRoot
+            contentBody._quiInvalidateSubPage = invalidateSubPage
             installRegisterSection(contentBody)
             RunOnSelect(sp, contentBody)
         end
+
+        if contentBody._quiDoNotCache == true then
+            container._quiUncachedSubPage = true
+        end
+        if contentBody._quiCombatPendingSubPage == true then
+            container._quiCombatPendingSubPage = true
+        end
+        container._quiTeardownSubPage = TeardownSubPageBody
 
         container._contentRoot = contentRoot
         container._scrollFrame = scrollFrame
@@ -8366,8 +8447,25 @@ function GUI:RenderSubPageTabs(tile, contentArea, subPages, onSelect, headerFram
             tile._crumb:SetText(crumbText)
         end
 
+        local inCombat = InCombatLockdown and InCombatLockdown()
         for index, sub in pairs(tile._subPageBodies) do
-            if index ~= i then sub:Hide() end
+            local keepPending = sub._quiCombatPendingSubPage == true and inCombat
+            if index ~= i then
+                sub:Hide()
+                if sub._quiUncachedSubPage == true and not keepPending then
+                    tile._subPageBodies[index] = nil
+                    if type(sub._quiTeardownSubPage) == "function" then
+                        sub._quiTeardownSubPage(sub)
+                    end
+                end
+            elseif sub._quiUncachedSubPage == true and not keepPending then
+                tile._subPageBodies[index] = nil
+                if type(sub._quiTeardownSubPage) == "function" then
+                    sub._quiTeardownSubPage(sub)
+                else
+                    sub:Hide()
+                end
+            end
         end
 
         BuildSubPageBody(i)

@@ -153,7 +153,11 @@ local function GetOrCreateEditModeButton()
     editModeButton:SetScript("OnClick", function()
         PlaySound(SOUNDKIT.IG_MAINMENU_OPTION)
         HideUIPanel(GameMenuFrame)
-        if _G.QUI_ToggleLayoutMode then _G.QUI_ToggleLayoutMode() end
+        if _G.QUI_ToggleLayoutMode then
+            _G.QUI_ToggleLayoutMode()
+        elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+            ns.QUI_LayoutMode:Toggle()
+        end
     end)
     editModeButton:Hide()
     return editModeButton

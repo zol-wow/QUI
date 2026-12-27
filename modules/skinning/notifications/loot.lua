@@ -277,6 +277,17 @@ local function ApplyLootFrameHeight(height)
     lootFrame:SetHeight(height)
 end
 
+local lootSessionOpen = false
+
+local function IsLootGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = (Helpers and Helpers.GetCore and Helpers.GetCore()) or ns.Addon or QUICore
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.lootFrame == true
+end
+
 local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
     local numItems = GetNumLootItems()
     if numItems == 0 and not refreshOnly then return end
@@ -288,6 +299,7 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
     if not db.loot or not db.loot.enabled then return end
 
     if db.general and db.general.fastAutoLoot then return end
+    lootSessionOpen = true
 
     if not refreshOnly and not InCombatLockdown() then
         if db.loot.lootUnderMouse then
@@ -361,7 +373,9 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
     lootFrame.scrollChild:SetHeight(numItems * (SLOT_HEIGHT + SLOT_SPACING))
     ApplyLootFrameHeight(math.min(height, math.max(100, UIParent:GetHeight() - 100)))
     if not refreshOnly then lootFrame.scrollFrame:SetVerticalScroll(0) end
-    lootFrame:Show()
+    if not IsLootGameplayHidden() then
+        lootFrame:Show()
+    end
 end
 
 local function OnLootSlotCleared(slot)
@@ -371,6 +385,7 @@ local function OnLootSlotCleared(slot)
 end
 
 local function OnLootClosed()
+    lootSessionOpen = false
     if lootFrame then
         lootFrame:Hide()
         for i = 1, #lootFrame.slots do
@@ -378,6 +393,18 @@ local function OnLootClosed()
                 lootFrame.slots[i]:Hide()
             end
         end
+    end
+end
+
+function Loot:ReconcileGameplayVisibility()
+    if not lootFrame or lootFrame._previewMode then return end
+    local db = GetDB()
+    if db.loot and db.loot.enabled and not (db.general and db.general.fastAutoLoot)
+        and lootSessionOpen and not IsLootGameplayHidden()
+    then
+        lootFrame:Show()
+    else
+        lootFrame:Hide()
     end
 end
 
@@ -1154,6 +1181,8 @@ function Loot:Initialize()
         elseif event == "LOOT_CLOSED" then
             if db.loot and db.loot.enabled then
                 OnLootClosed()
+            else
+                lootSessionOpen = false
             end
         elseif event == "START_LOOT_ROLL" then
             if db.lootRoll and db.lootRoll.enabled then
