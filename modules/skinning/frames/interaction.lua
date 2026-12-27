@@ -267,7 +267,7 @@ local function SkinBankContents(frame)
 end
 
 local function SkinBank()
-    if not IsSettingEnabled("skinBank") then return end
+    if not IsSettingEnabled("skinBank") then return false end
     local frame = _G.BankFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinBank) then return end
@@ -285,13 +285,20 @@ local function RefreshBank()
     SkinBankContents(frame)
 end
 _G.QUI_RefreshBankColors = RefreshBank
-if ns.Registry then
-    ns.Registry:Register("skinBank", {
-        refresh = RefreshBank,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local bankRefreshDef = {
+    refresh = RefreshBank,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinBank", bankRefreshDef, {
+        isLoaded = function()
+            return _G.BankFrame ~= nil and SkinBase.IsSkinned(_G.BankFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinBank", bankRefreshDef)
 end
 
 local function SkinMerchantIcon(button)
@@ -412,7 +419,7 @@ local function SkinMerchantContents(frame)
 end
 
 local function SkinMerchant()
-    if not IsSettingEnabled("skinMerchant") then return end
+    if not IsSettingEnabled("skinMerchant") then return false end
     local frame = _G.MerchantFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinMerchant) then return end
@@ -437,13 +444,20 @@ local function RefreshMerchant()
     SkinMerchantContents(frame)
 end
 _G.QUI_RefreshMerchantColors = RefreshMerchant
-if ns.Registry then
-    ns.Registry:Register("skinMerchant", {
-        refresh = RefreshMerchant,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local merchantRefreshDef = {
+    refresh = RefreshMerchant,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinMerchant", merchantRefreshDef, {
+        isLoaded = function()
+            return _G.MerchantFrame ~= nil and SkinBase.IsSkinned(_G.MerchantFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinMerchant", merchantRefreshDef)
 end
 
 local GOSSIP_CODE_REMAP = { ["000000"] = "ffffff", ["414141"] = "7b8489" }
@@ -536,7 +550,7 @@ local function SkinGossipContents(frame)
 end
 
 local function SkinGossip()
-    if not IsSettingEnabled("skinGossip") then return end
+    if not IsSettingEnabled("skinGossip") then return false end
     local frame = _G.GossipFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinGossip) then return end
@@ -572,13 +586,20 @@ local function RefreshGossip()
     RefreshBackdropColors(frame)
     SkinGossipContents(frame)
 end
-if ns.Registry then
-    ns.Registry:Register("skinGossip", {
-        refresh = RefreshGossip,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local gossipRefreshDef = {
+    refresh = RefreshGossip,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinGossip", gossipRefreshDef, {
+        isLoaded = function()
+            return _G.GossipFrame ~= nil and SkinBase.IsSkinned(_G.GossipFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinGossip", gossipRefreshDef)
 end
 
 local function IsQuestOwned(widget)
@@ -937,7 +958,7 @@ local function SkinQuestContents()
 end
 
 local function SkinQuest()
-    if not IsSettingEnabled("skinQuest") then return end
+    if not IsSettingEnabled("skinQuest") then return false end
     local frame = _G.QuestFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinQuest) then return end
@@ -978,13 +999,20 @@ local function RefreshQuest()
     RefreshBackdropColors(frame)
     SkinQuestContents()
 end
-if ns.Registry then
-    ns.Registry:Register("skinQuest", {
-        refresh = RefreshQuest,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local questRefreshDef = {
+    refresh = RefreshQuest,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinQuest", questRefreshDef, {
+        isLoaded = function()
+            return _G.QuestFrame ~= nil and SkinBase.IsSkinned(_G.QuestFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinQuest", questRefreshDef)
 end
 
 local function RefreshGuildBankTab(button)
@@ -1227,13 +1255,21 @@ local function RefreshGuildBank()
     if SkinBase.IsSkinned(frame) then SkinGuildBankContents(frame) end
 end
 _G.QUI_RefreshGuildBankColors = RefreshGuildBank
-if ns.Registry then
-    ns.Registry:Register("skinGuildBank", {
-        refresh = RefreshGuildBank,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local guildBankRefreshDef = {
+    refresh = RefreshGuildBank,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinGuildBank", guildBankRefreshDef, {
+        addons = "Blizzard_GuildBankUI",
+        isLoaded = function()
+            return _G.GuildBankFrame ~= nil and SkinBase.IsSkinned(_G.GuildBankFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinGuildBank", guildBankRefreshDef)
 end
 
 local function SkinTrainerRow(row)
@@ -1321,13 +1357,21 @@ local function RefreshTrainer()
     RefreshBackdropColors(frame)
     if SkinBase.IsSkinned(frame) then SkinTrainerContents(frame) end
 end
-if ns.Registry then
-    ns.Registry:Register("skinTrainer", {
-        refresh = RefreshTrainer,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local trainerRefreshDef = {
+    refresh = RefreshTrainer,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinTrainer", trainerRefreshDef, {
+        addons = "Blizzard_TrainerUI",
+        isLoaded = function()
+            return _G.ClassTrainerFrame ~= nil and SkinBase.IsSkinned(_G.ClassTrainerFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinTrainer", trainerRefreshDef)
 end
 
 local function SkinMacroContents(frame)
@@ -1391,31 +1435,52 @@ local function RefreshMacro()
     RefreshBackdropColors(frame)
     if SkinBase.IsSkinned(frame) then SkinMacroContents(frame) end
 end
-if ns.Registry then
-    ns.Registry:Register("skinMacro", {
-        refresh = RefreshMacro,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local macroRefreshDef = {
+    refresh = RefreshMacro,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinMacro", macroRefreshDef, {
+        addons = "Blizzard_MacroUI",
+        isLoaded = function()
+            return _G.MacroFrame ~= nil and SkinBase.IsSkinned(_G.MacroFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinMacro", macroRefreshDef)
 end
 
 local function SkinEquipmentIconSelector()
-    if not IsSettingEnabled("skinCharacterFrame") then return end
+    if not IsSettingEnabled("skinCharacterFrame") then return false end
     local frame = _G.GearManagerPopupFrame
     if not frame then return end
     if SkinBase.DeferUntilShown(frame, SkinEquipmentIconSelector) then return end
     SkinIconSelectorPopup(frame, "skinCharacterFrame")
 end
 
-SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
-    if ns.Client and ns.Client.isForever then HookMerchantStackSplit() end
-    SkinBank()
-    SkinMerchant()
-    SkinGossip()
-    SkinQuest()
-    SkinEquipmentIconSelector()
-end, 0)
+if ns.SkinDispatcher then
+    if ns.Client and ns.Client.isForever then
+        SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", HookMerchantStackSplit, 0, {
+            settingKey = { "skinMerchant", "skinStaticPopups" },
+        })
+    end
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinBank, 0, { settingKey = "skinBank" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinMerchant, 0, { settingKey = "skinMerchant" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinGossip, 0, { settingKey = "skinGossip" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinQuest, 0, { settingKey = "skinQuest" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinEquipmentIconSelector, 0, { settingKey = "skinCharacterFrame" })
+else
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        if ns.Client and ns.Client.isForever then HookMerchantStackSplit() end
+        SkinBank()
+        SkinMerchant()
+        SkinGossip()
+        SkinQuest()
+        SkinEquipmentIconSelector()
+    end, 0)
+end
 
 SkinBase.OnAddOnLoaded("Blizzard_GuildBankUI", SkinGuildBank, 0)
 SkinBase.OnAddOnLoaded("Blizzard_TrainerUI", SkinTrainer, 0)

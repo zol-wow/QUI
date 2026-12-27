@@ -666,7 +666,7 @@ local function HookMapControls(frame)
 end
 
 local function SkinWorldMap()
-    if not IsSettingEnabled("skinWorldMap") then return end
+    if not IsSettingEnabled("skinWorldMap") then return false end
     local frame = _G.WorldMapFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinWorldMap) then return end
@@ -701,13 +701,21 @@ local function RefreshWorldMap()
 end
 
 _G.QUI_RefreshWorldMapColors = RefreshWorldMap
-if ns.Registry then
-    ns.Registry:Register("skinWorldMap", {
-        refresh = RefreshWorldMap,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local worldMapRefreshDef = {
+    refresh = RefreshWorldMap,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinWorldMap", worldMapRefreshDef, {
+        addons = "Blizzard_WorldMap",
+        isLoaded = function()
+            return _G.WorldMapFrame ~= nil and SkinBase.IsSkinned(_G.WorldMapFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinWorldMap", worldMapRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_WorldMap", SkinWorldMap, 0)
@@ -755,22 +763,36 @@ local function RefreshFlightMap()
     StyleFlightMapTitle(frame)
     RaiseMapCanvas(frame)
 end
-if ns.Registry then
-    ns.Registry:Register("skinFlightMap", {
-        refresh = RefreshFlightMap,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local flightMapRefreshDef = {
+    refresh = RefreshFlightMap,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinFlightMap", flightMapRefreshDef, {
+        addons = "Blizzard_FlightMap",
+        isLoaded = function()
+            return (_G.FlightMapFrame ~= nil and SkinBase.IsSkinned(_G.FlightMapFrame))
+                or (_G.TaxiFrame ~= nil and SkinBase.IsSkinned(_G.TaxiFrame))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinFlightMap", flightMapRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_FlightMap", SkinFlightMap, 0)
 
-SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
-    if not IsSettingEnabled("skinFlightMap") then return end
+local function SkinTaxiFrame()
+    if not IsSettingEnabled("skinFlightMap") then return false end
     local frame = _G.TaxiFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinTaxiFrame) then
+        return
+    end
     SkinBase.SkinWindow(frame)
     StyleFlightMapTitle(frame)
     SkinBase.MarkSkinned(frame)
-end, 0)
+end
+
+SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", SkinTaxiFrame, 0, { settingKey = "skinFlightMap" })

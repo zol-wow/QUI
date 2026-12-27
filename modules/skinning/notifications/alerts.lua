@@ -1105,6 +1105,16 @@ local toastHolder = nil
 local toastMover = nil
 local eventToastHooked = false
 
+local bnetToastHolder = nil
+local bnetToastMover = nil
+local bnetToastHooked = false
+
+local toastRetryTicker = nil
+local toastRetryCount = 0
+local pendingEventToastHook = false
+local pendingBNetToastHook = false
+local bnetAddonRegistered = false
+
 local function AnchorEventToastToHolder()
     if EventToastManagerFrame and toastHolder then
         EventToastManagerFrame:ClearAllPoints()
@@ -1114,7 +1124,7 @@ local function AnchorEventToastToHolder()
 end
 
 local function HookEventToastFrame()
-    if eventToastHooked then return end
+    if eventToastHooked then return true end
     if not EventToastManagerFrame then return false end
 
     local redirecting = false
@@ -1131,6 +1141,83 @@ local function HookEventToastFrame()
     eventToastHooked = true
     AnchorEventToastToHolder()
     return true
+end
+
+local function AnchorBNetToastToHolder()
+    if BNToastFrame and bnetToastHolder then
+        BNToastFrame:ClearAllPoints()
+        BNToastFrame:SetPoint("TOP", bnetToastHolder, "TOP")
+        ScheduleAlertRoundedRefresh(BNToastFrame, false)
+    end
+end
+
+local function HookBNetToastFrame()
+    if bnetToastHooked then return true end
+    if not BNToastFrame then return false end
+
+    local redirecting = false
+    hooksecurefunc(BNToastFrame, "SetPoint", function()
+        if redirecting or not bnetToastHolder then return end
+        C_Timer.After(0, function()
+            if not bnetToastHolder then return end
+            redirecting = true
+            AnchorBNetToastToHolder()
+            redirecting = false
+        end)
+    end)
+
+    bnetToastHooked = true
+    AnchorBNetToastToHolder()
+    return true
+end
+
+local function CancelToastRetryTicker()
+    if toastRetryTicker then
+        toastRetryTicker:Cancel()
+        toastRetryTicker = nil
+    end
+    toastRetryCount = 0
+end
+
+local function TryHookPendingToasts()
+    if pendingEventToastHook and HookEventToastFrame() then
+        pendingEventToastHook = false
+    end
+    if pendingBNetToastHook and HookBNetToastFrame() then
+        pendingBNetToastHook = false
+    end
+    if not pendingEventToastHook and not pendingBNetToastHook then
+        CancelToastRetryTicker()
+        return true
+    end
+    return false
+end
+
+local function QueueToastHook(which)
+    if which == "event" then
+        if HookEventToastFrame() then return end
+        pendingEventToastHook = true
+    elseif which == "bnet" then
+        if HookBNetToastFrame() then return end
+        pendingBNetToastHook = true
+        if not bnetAddonRegistered and SkinBase and SkinBase.OnAddOnLoaded then
+            bnetAddonRegistered = true
+            SkinBase.OnAddOnLoaded("Blizzard_BNet", TryHookPendingToasts, 0)
+        end
+    end
+
+    if TryHookPendingToasts() then return end
+    if toastRetryTicker or not (C_Timer and C_Timer.NewTicker) then return end
+
+    toastRetryCount = 0
+    toastRetryTicker = C_Timer.NewTicker(0.5, function()
+        toastRetryCount = toastRetryCount + 1
+        if TryHookPendingToasts() or toastRetryCount >= 20 then
+            -- Stop polling at the retry cap, but preserve pending flags so a
+            -- late Blizzard_BNet ADDON_LOADED event can still complete hooking.
+            CancelToastRetryTicker()
+        end
+    end)
 end
 
 local function CreateEventToastMover()
@@ -1175,48 +1262,7 @@ local function CreateEventToastMover()
         end
     end
 
-    if not HookEventToastFrame() then
-        local retries = 0
-        local ticker
-        ticker = C_Timer.NewTicker(0.5, function()
-            retries = retries + 1
-            if HookEventToastFrame() or retries >= 20 then
-                ticker:Cancel()
-            end
-        end)
-    end
-end
-
-local bnetToastHolder = nil
-local bnetToastMover = nil
-local bnetToastHooked = false
-
-local function AnchorBNetToastToHolder()
-    if BNToastFrame and bnetToastHolder then
-        BNToastFrame:ClearAllPoints()
-        BNToastFrame:SetPoint("TOP", bnetToastHolder, "TOP")
-        ScheduleAlertRoundedRefresh(BNToastFrame, false)
-    end
-end
-
-local function HookBNetToastFrame()
-    if bnetToastHooked then return end
-    if not BNToastFrame then return false end
-
-    local redirecting = false
-    hooksecurefunc(BNToastFrame, "SetPoint", function()
-        if redirecting or not bnetToastHolder then return end
-        C_Timer.After(0, function()
-            if not bnetToastHolder then return end
-            redirecting = true
-            AnchorBNetToastToHolder()
-            redirecting = false
-        end)
-    end)
-
-    bnetToastHooked = true
-    AnchorBNetToastToHolder()
-    return true
+    QueueToastHook("event")
 end
 
 local function CreateBNetToastMover()
@@ -1261,16 +1307,7 @@ local function CreateBNetToastMover()
         end
     end
 
-    if not HookBNetToastFrame() then
-        local retries = 0
-        local ticker
-        ticker = C_Timer.NewTicker(0.5, function()
-            retries = retries + 1
-            if HookBNetToastFrame() or retries >= 20 then
-                ticker:Cancel()
-            end
-        end)
-    end
+    QueueToastHook("bnet")
 end
 
 local function RefreshAlertColors()

@@ -1331,9 +1331,10 @@ local function RefreshVanillaGroupFinder()
 end
 
 local function SkinInstanceFrames()
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
     local core = GetCore()
     local settings = core and core.db and core.db.profile and core.db.profile.general
-    if not settings or not settings.skinInstanceFrames then return end
+    if not settings or not settings.skinInstanceFrames then return false end
 
     SkinVanillaGroupFinder()
     if _G.PVEFrame and SkinBase.DeferUntilShown(_G.PVEFrame, SkinInstanceFrames) then return end
@@ -1554,13 +1555,27 @@ end
 
 _G.QUI_RefreshInstanceFramesColors = RefreshInstanceFramesColors
 
-if ns.Registry then
-    ns.Registry:Register("skinInstanceFrames", {
-        refresh = _G.QUI_RefreshInstanceFramesColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local instanceRefreshDef = {
+    refresh = _G.QUI_RefreshInstanceFramesColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinInstanceFrames", instanceRefreshDef, {
+        addons = {
+            "Blizzard_GroupFinder",
+            "Blizzard_PVPUI",
+            "Blizzard_GroupFinder_VanillaStyle",
+            "Blizzard_ChallengesUI",
+        },
+        isLoaded = function()
+            return (_G.PVEFrame ~= nil and SkinBase.IsSkinned(_G.PVEFrame))
+                or (_G.LFGParentFrame ~= nil and SkinBase.IsSkinned(_G.LFGParentFrame))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinInstanceFrames", instanceRefreshDef)
 end
 
 local pveHooked = false
@@ -1588,13 +1603,17 @@ end
 SkinBase.OnAddOnLoaded("Blizzard_GroupFinder", function()
     HookPVEFrame()
     SkinInstanceFrames()
-end, 0)
+end, 0, { settingKey = "skinInstanceFrames" })
 SkinBase.OnAddOnLoaded("Blizzard_PVPUI", SkinInstanceFrames, 0)
-SkinBase.OnAddOnLoaded("Blizzard_GroupFinder_VanillaStyle", SkinInstanceFrames, 0)
+SkinBase.OnAddOnLoaded("Blizzard_GroupFinder_VanillaStyle", SkinInstanceFrames, 0, { settingKey = "skinInstanceFrames" })
 SkinBase.OnAddOnLoaded("Blizzard_ChallengesUI", SkinInstanceFrames, 0)
 
 if ns.WhenLoggedIn then
     ns.WhenLoggedIn(function()
+        if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+        local core = GetCore()
+        local settings = core and core.db and core.db.profile and core.db.profile.general
+        if not settings or not settings.skinInstanceFrames then return end
         HookPVEFrame()
         RunAfterFirstFrame(function()
             SkinInstanceFrames()

@@ -4035,52 +4035,345 @@ function SkinBase.IsAddOnFullyLoaded(addonName)
     return loadedOrLoading == true
 end
 
-function SkinBase.DeferUntilShown(frame, callback)
+local deferredShownFrames = setmetatable({}, { __mode = "k" })
+
+function SkinBase.DeferUntilShown(frame, callback, opts)
+    local deferInCombat = opts and opts.deferInCombat == true
     local state = SkinBase.GetFrameData(frame, "deferredUntilShown")
+    local function flushPending()
+        if not frame:IsShown() then return end
+        -- Live disable: retain pending callbacks so re-enabling skinning
+        -- later still skins the frame on its next show (or live FlushDeferredShown).
+        if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+        local inCombat = InCombatLockdown and InCombatLockdown()
+        local list = {}
+        local order = state.order
+        local stillWaiting = false
+        for i = 1, #order do
+            local pending = order[i]
+            local cfg = state.pending[pending]
+            if cfg ~= nil then
+                if not (inCombat and cfg == "combat") then
+                    list[#list + 1] = { fn = pending, cfg = cfg }
+                else
+                    stillWaiting = true
+                    if SkinBase.DeferOutOfCombat then
+                        SkinBase.DeferOutOfCombat(state, flushPending)
+                    end
+                end
+            end
+        end
+        for i = 1, #list do
+            local item = list[i]
+            state.pending[item.fn] = nil
+            local res = item.fn()
+            if res == false then
+                state.pending[item.fn] = item.cfg
+                stillWaiting = true
+            end
+        end
+        if not stillWaiting and next(state.pending) == nil then
+            deferredShownFrames[frame] = nil
+        end
+    end
+
+    local entryFlag = deferInCombat and "combat" or true
     if frame:IsShown() then
+        if deferInCombat and InCombatLockdown and InCombatLockdown() then
+            if not state then
+                state = { pending = {}, order = {}, inOrder = {}, flush = flushPending }
+                SkinBase.SetFrameData(frame, "deferredUntilShown", state)
+                frame:HookScript("OnShow", flushPending)
+            end
+            if not state.inOrder[callback] then
+                state.inOrder[callback] = true
+                state.order[#state.order + 1] = callback
+            end
+            state.pending[callback] = entryFlag
+            deferredShownFrames[frame] = state.flush
+            if SkinBase.DeferOutOfCombat then
+                SkinBase.DeferOutOfCombat(state, state.flush)
+            end
+            return true
+        end
         if state then state.pending[callback] = nil end
         return false
     end
     if not state then
-        state = { pending = {} }
+        state = { pending = {}, order = {}, inOrder = {}, flush = flushPending }
         SkinBase.SetFrameData(frame, "deferredUntilShown", state)
-        frame:HookScript("OnShow", function()
-            if not frame:IsShown() then return end
-            for pending in pairs(state.pending) do
-                state.pending[pending] = nil
-                pending()
-            end
-        end)
+        frame:HookScript("OnShow", flushPending)
     end
-    state.pending[callback] = true
+    if not state.inOrder[callback] then
+        state.inOrder[callback] = true
+        state.order[#state.order + 1] = callback
+    end
+    state.pending[callback] = entryFlag
+    deferredShownFrames[frame] = state.flush
     return true
 end
 
-function SkinBase.OnAddOnLoaded(addonName, callback, delay)
-    delay = delay or 0
-    local function fire()
-        if ns.RunAfterFirstFrame then
-            ns.RunAfterFirstFrame(callback, delay)
-        elseif delay > 0 then
-            C_Timer.After(delay, callback)
-        else
+function SkinBase.FlushDeferredShown()
+    local snapshot = {}
+    for frame, flush in pairs(deferredShownFrames) do
+        if frame and frame.IsShown and frame:IsShown() and type(flush) == "function" then
+            snapshot[#snapshot + 1] = flush
+        end
+    end
+    for i = 1, #snapshot do
+        snapshot[i]()
+    end
+end
+
+do
+    local addonLoadedWatcher = nil
+    local addonLoadedListeners = {}
+    local addonLoadedListening = false
+
+    local combatDeferFrame = nil
+    local combatDeferPending = {}
+    local combatDeferOrder = {}
+    local combatDeferListening = false
+
+    local function GetActiveProfile()
+        local getCore = Helpers and Helpers.GetCore
+        if getCore then
+            local core = getCore()
+            if core and core.db and core.db.profile then
+                return core.db.profile
+            end
+        end
+        local qui = _G.QUI
+        return qui and qui.db and qui.db.profile
+    end
+
+    local function IsGeneralFlagEnabled(profile, key, defaultOn)
+        local general = profile and profile.general
+        if not general then
+            return defaultOn == true
+        end
+        local val = general[key]
+        if val == nil then
+            return defaultOn == true
+        end
+        return val and true or false
+    end
+
+    function SkinBase.EvaluateSettingGate(gate, profile)
+        if gate == nil then
+            return true
+        end
+        local gateType = type(gate)
+        if gateType == "function" then
+            return gate(profile) and true or false
+        elseif gateType == "string" then
+            return IsGeneralFlagEnabled(profile, gate, false)
+        elseif gateType == "table" then
+            if type(gate.key) == "string" then
+                return IsGeneralFlagEnabled(profile, gate.key, gate.defaultOn == true)
+            end
+            for i = 1, #gate do
+                if SkinBase.EvaluateSettingGate(gate[i], profile) then
+                    return true
+                end
+            end
+            return false
+        end
+        return true
+    end
+
+    local function IsStandaloneCallbackEnabled(opts)
+        if (not opts or opts.gateSkinning ~= false) and ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then
+            return false
+        end
+        if opts and opts.settingKey ~= nil then
+            local profile = GetActiveProfile()
+            if profile and not SkinBase.EvaluateSettingGate(opts.settingKey, profile) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function DispatchAddonCallback(callback, delay, opts)
+        if type(callback) ~= "function" then return end
+        if not IsStandaloneCallbackEnabled(opts) then return end
+
+        local schedule
+        local function run()
+            if not IsStandaloneCallbackEnabled(opts) then return end
+            if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+                SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+                return
+            end
             callback()
         end
-    end
-
-    if SkinBase.IsAddOnFullyLoaded(addonName) then
-        fire()
-        return
-    end
-
-    local watcher = CreateFrame("Frame")
-    watcher:RegisterEvent("ADDON_LOADED")
-    watcher:SetScript("OnEvent", function(self, _, name)
-        if name == addonName then
-            self:UnregisterEvent("ADDON_LOADED")
-            fire()
+        schedule = function()
+            if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+                SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+                return
+            end
+            delay = delay or 0
+            if ns.RunAfterFirstFrame then
+                ns.RunAfterFirstFrame(run, delay)
+            elseif delay > 0 then
+                C_Timer.After(delay, run)
+            else
+                run()
+            end
         end
-    end)
+        if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+            SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+            return
+        end
+        schedule()
+    end
+
+    local function EnsureAddonLoadedWatcher()
+        if addonLoadedWatcher then return addonLoadedWatcher end
+        addonLoadedWatcher = CreateFrame("Frame")
+        addonLoadedWatcher:SetScript("OnEvent", function(self, _, name)
+            local list = addonLoadedListeners[name]
+            if not list then return end
+            addonLoadedListeners[name] = nil
+            if next(addonLoadedListeners) == nil and addonLoadedListening then
+                self:UnregisterEvent("ADDON_LOADED")
+                addonLoadedListening = false
+            end
+            for i = 1, #list do
+                local entry = list[i]
+                DispatchAddonCallback(entry.callback, entry.delay, entry.opts)
+            end
+        end)
+        return addonLoadedWatcher
+    end
+
+    local function FlushCombatDeferQueue()
+        if InCombatLockdown and InCombatLockdown() then return end
+        if combatDeferFrame and combatDeferListening then
+            combatDeferFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
+            combatDeferListening = false
+        end
+        local order = combatDeferOrder
+        local pending = combatDeferPending
+        combatDeferOrder = {}
+        combatDeferPending = {}
+        for i = 1, #order do
+            local key = order[i]
+            local fn = pending[key]
+            if fn then
+                if InCombatLockdown and InCombatLockdown() then
+                    for j = i, #order do
+                        local remKey = order[j]
+                        local remFn = pending[remKey]
+                        if remFn then
+                            SkinBase.DeferOutOfCombat(remKey, remFn)
+                        end
+                    end
+                    return
+                end
+                if ns.SafeCall then
+                    ns.SafeCall("bulkhead", fn)
+                else
+                    fn()
+                end
+            end
+        end
+    end
+
+    function SkinBase.DeferOutOfCombat(key, callback)
+        if type(callback) ~= "function" then return end
+        if not (InCombatLockdown and InCombatLockdown()) then
+            callback()
+            return
+        end
+        local dedupKey = key ~= nil and key or callback
+        if not combatDeferPending[dedupKey] then
+            combatDeferOrder[#combatDeferOrder + 1] = dedupKey
+        end
+        combatDeferPending[dedupKey] = callback
+        if not combatDeferFrame then
+            combatDeferFrame = CreateFrame("Frame")
+            combatDeferFrame:SetScript("OnEvent", FlushCombatDeferQueue)
+        end
+        if not combatDeferListening then
+            combatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+            combatDeferListening = true
+        end
+    end
+
+    function SkinBase.OnAddOnLoaded(addonName, callback, delay, opts)
+        if type(addonName) ~= "string" or type(callback) ~= "function" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterAddonCallback) == "function" then
+            return dispatcher:RegisterAddonCallback(addonName, callback, delay, opts)
+        end
+
+        if SkinBase.IsAddOnFullyLoaded(addonName) then
+            DispatchAddonCallback(callback, delay, opts)
+            return
+        end
+
+        local list = addonLoadedListeners[addonName]
+        if not list then
+            list = {}
+            addonLoadedListeners[addonName] = list
+        end
+        list[#list + 1] = {
+            callback = callback,
+            delay = delay or 0,
+            opts = opts,
+        }
+
+        local watcher = EnsureAddonLoadedWatcher()
+        if not addonLoadedListening then
+            watcher:RegisterEvent("ADDON_LOADED")
+            addonLoadedListening = true
+        end
+    end
+
+    function SkinBase.RegisterSkinRefresh(name, def, opts)
+        if not name or type(def) ~= "table" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterLazyRefresh) == "function" then
+            return dispatcher:RegisterLazyRefresh(name, def, opts)
+        end
+        if ns.Registry and type(ns.Registry.Register) == "function" then
+            ns.Registry:Register(name, def)
+        end
+    end
+
+    function SkinBase.RegisterAddonSkinner(key, spec)
+        if type(key) ~= "string" or type(spec) ~= "table" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterAddonSkinner) == "function" then
+            return dispatcher:RegisterAddonSkinner(key, spec)
+        end
+        local addons = spec.addons
+        if type(addons) == "string" then
+            addons = { addons }
+        end
+        if type(addons) == "table" and type(spec.init) == "function" then
+            for i = 1, #addons do
+                SkinBase.OnAddOnLoaded(addons[i], function()
+                    spec.init(addons[i])
+                end, spec.delay or 0, {
+                    settingKey = spec.settingKey,
+                    deferInCombat = spec.deferInCombat,
+                    gateSkinning = spec.gateSkinning,
+                    combatKey = key .. ":" .. addons[i],
+                })
+            end
+        end
+        if type(spec.refresh) == "function" and ns.Registry then
+            ns.Registry:Register(spec.registryName or key, {
+                refresh = spec.refresh,
+                priority = spec.priority or 80,
+                group = spec.group or "skinning",
+                importCategories = spec.importCategories or { "skinning", "theme" },
+            })
+        end
+    end
 end
 
 local function HoverEnter(self)

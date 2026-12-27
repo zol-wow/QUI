@@ -1,0 +1,38 @@
+## Interface: 120107, 16001
+## Title: |cFF30D1FFQUI|r Skinning Panels
+## IconTexture: Interface\AddOns\QUI\assets\QUI
+## Notes: On-demand Blizzard UI panel skinners for QUI
+## Author: Zol and Drew
+## Version: 5.5.8-beta1
+## Category: User Interface
+## Group: QUI
+## RequiredDeps: QUI
+## LoadOnDemand: 1
+
+bootstrap.lua
+
+# Order is load-bearing. ..\QUI\ paths load panel skinners from the main addon
+# off the eager login compile path (~900 KB deferred until a skinnable panel
+# loads or opens; parent-dir TOC entries match QUI_Options.toc).
+# character_chrome must precede character_pane\character.lua and frames\character.lua;
+# interaction.lua must precede mail.lua.
+..\QUI\modules\skinning\frames\character_chrome.lua
+..\QUI\modules\skinning\character_pane\character.lua
+..\QUI\modules\skinning\character_pane\inspect.lua
+..\QUI\modules\skinning\gameplay\keystone.lua
+..\QUI\modules\skinning\frames\character.lua
+..\QUI\modules\skinning\frames\inspect.lua
+..\QUI\modules\skinning\frames\instanceframes.lua
+..\QUI\modules\skinning\frames\delves.lua
+..\QUI\modules\skinning\frames\pvpmatch.lua
+..\QUI\modules\skinning\frames\auctionhouse.lua
+..\QUI\modules\skinning\frames\craftingorders.lua
+..\QUI\modules\skinning\frames\professions.lua
+..\QUI\modules\skinning\frames\interaction.lua
+..\QUI\modules\skinning\frames\misc_frames.lua
+..\QUI\modules\skinning\frames\mail.lua
+..\QUI\modules\skinning\frames\social.lua
+..\QUI\modules\skinning\frames\journals.lua
+..\QUI\modules\skinning\frames\achievement.lua
+..\QUI\modules\skinning\frames\worldmap.lua
+..\QUI\modules\skinning\frames\weeklyrewards.lua
