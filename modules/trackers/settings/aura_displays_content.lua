@@ -1313,6 +1313,9 @@ function ns.QUI_AuraDisplaysOptions._BuildAlertsTab(host, ctx, display)
 
     for _, element in ipairs(elements) do
         if element.mode == "tracked" and type(element.spells) == "table" then
+            if type(element.auraSounds) == "table" and type(E.NormalizeAuraSounds) == "function" then
+                E.NormalizeAuraSounds(element)
+            end
             for _, spellID in ipairs(element.spells) do
                 if type(spellID) == "number" then
                     found = true

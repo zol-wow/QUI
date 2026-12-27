@@ -1596,6 +1596,10 @@ function Helpers.GetUnitDisplayName(unit, showLastName)
     return name
 end
 
+ local function SafeStringLength(s)
+     return #s
+ end
+
  function Helpers.TruncateUTF8(text, maxLength)
      if Helpers.IsSecretValue(text) then
          return text
@@ -1606,7 +1610,7 @@ end
      end
      if not maxLength or maxLength <= 0 then return text end
 
-     local lenOk, textLen = pcall(function() return #text end)
+     local lenOk, textLen = pcall(SafeStringLength, text)
      if not lenOk then
          return string.format("%." .. maxLength .. "s", text)
      end
