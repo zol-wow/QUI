@@ -80,14 +80,11 @@ end
 if not InCombatLockdown() then
     InstallMinimapLayoutNoop()
 else
-    local layoutRetryFrame = CreateFrame("Frame")
-    layoutRetryFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    layoutRetryFrame:SetScript("OnEvent", function(self)
-        if InstallMinimapLayoutNoop() then
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            self:SetScript("OnEvent", nil)
-        end
-    end)
+    ns.CombatQueue.Enqueue("Minimap.LayoutNoop", InstallMinimapLayoutNoop, "immediate")
+end
+
+function Minimap_Module._QueueCombatWork()
+    ns.CombatQueue.Enqueue("Minimap.CombatWork", Minimap_Module._FlushCombatWork, "deferred")
 end
 
 local function GetSettings()
@@ -535,6 +532,7 @@ end
 local function UpdateDatatextPanel()
     if InCombatLockdown() and not (inInitSafeWindow or ns._inInitSafeWindow) then
         pendingDatatextPanelUpdate = true
+        Minimap_Module._QueueCombatWork()
         return
     end
 
@@ -1082,6 +1080,7 @@ do
         if not button then return end
         if InCombatLockdown() then
             pendingMinimapRefresh = true
+            Minimap_Module._QueueCombatWork()
             return
         end
         local settings = GetSettings()
@@ -1375,6 +1374,7 @@ local function UpdateCustomMailButton()
             local function RefreshMailIndicator()
                 if InCombatLockdown() then
                     pendingMinimapRefresh = true
+                    Minimap_Module._QueueCombatWork()
                     return
                 end
                 UpdateCustomMailButton()
@@ -2058,6 +2058,7 @@ UpdateDungeonEyePosition = function()
 
         if InCombatLockdown() then
             pendingMinimapRefresh = true
+            Minimap_Module._QueueCombatWork()
             if not (btn.IsProtected and btn:IsProtected()) then
                 dungeonEyeApplyingOurState = true
                 ApplyDungeonEyeVisuals(btn, eyeSettings)
@@ -2090,6 +2091,7 @@ UpdateDungeonEyePosition = function()
     else
         if InCombatLockdown() then
             pendingMinimapRefresh = true
+            Minimap_Module._QueueCombatWork()
             return
         end
         RestoreDungeonEye()
@@ -3010,8 +3012,11 @@ local function SetupButtonDrawer()
 
     if InCombatLockdown() and not inInitSafeWindow then
         pendingDrawerSetup = true
+        Minimap_Module._QueueCombatWork()
         return
     end
+    -- Repeating the setup would hide a toggle the player has hovered since.
+    pendingDrawerSetup = false
 
     CreateDrawerFrame()
     CreateDrawerToggleButton()
@@ -3660,6 +3665,7 @@ end
 function Minimap_Module:Refresh()
     if InCombatLockdown() then
         pendingMinimapRefresh = true
+        Minimap_Module._QueueCombatWork()
         return
     end
     CountMinimapDebug("refresh")
@@ -3748,6 +3754,7 @@ local function RefreshMinimapButtonsAfterTransition()
 
     if InCombatLockdown() then
         pendingMinimapRefresh = true
+        Minimap_Module._QueueCombatWork()
         return
     end
 
@@ -3768,9 +3775,25 @@ local function RefreshMinimapButtonsAfterTransition()
     end)
 end
 
+function Minimap_Module._FlushCombatWork()
+    if pendingDrawerSetup then
+        pendingDrawerSetup = false
+        SetupButtonDrawer()
+    end
+    if pendingDatatextPanelUpdate then
+        pendingDatatextPanelUpdate = false
+        if not pendingMinimapRefresh then
+            UpdateDatatextPanel()
+        end
+    end
+    if pendingMinimapRefresh then
+        pendingMinimapRefresh = false
+        Minimap_Module:Refresh()
+    end
+end
+
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 eventFrame:RegisterEvent("PLAYER_DIFFICULTY_CHANGED")
@@ -3790,21 +3813,6 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
             if settings then
                 SetMinimapShape(settings.shape)
             end
-        end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingDrawerSetup then
-            pendingDrawerSetup = false
-            SetupButtonDrawer()
-        end
-        if pendingDatatextPanelUpdate then
-            pendingDatatextPanelUpdate = false
-            if not pendingMinimapRefresh then
-                UpdateDatatextPanel()
-            end
-        end
-        if pendingMinimapRefresh then
-            pendingMinimapRefresh = false
-            Minimap_Module:Refresh()
         end
     elseif event == "PLAYER_ENTERING_WORLD"
         or event == "ZONE_CHANGED_NEW_AREA"

@@ -171,12 +171,18 @@ if CompactUnitFrame_UpdateReadyCheck then
     hooksecurefunc("CompactUnitFrame_UpdateReadyCheck", SuppressIndicators)
 end
 
+local FinishAfterCombat
+local function QueueAfterCombat()
+    ns.CombatQueue.Enqueue("GroupFrames.Blizzard", FinishAfterCombat, "immediate")
+end
+
 local function BanishFrame(frame, scope)
     if not frame then return end
     local state = hiddenFrames[frame]
     if InCombatLockdown() then
         if state then SuppressAlpha(frame, state) end
         QUI_GFB.pendingHide = true
+        QueueAfterCombat()
         return
     end
 
@@ -304,6 +310,7 @@ function QUI_GFB:HideBlizzardFrames(onlyIfChanged)
     self.pendingRestore = false
     if InCombatLockdown() then
         self.pendingHide = true
+        QueueAfterCombat()
         return
     end
 
@@ -346,6 +353,7 @@ function QUI_GFB:RestoreBlizzardFrames()
     self.pendingHide = false
     if InCombatLockdown() then
         self.pendingRestore = true
+        QueueAfterCombat()
         return
     end
     self.pendingRestore = false
@@ -361,25 +369,24 @@ local function RefreshOwnership()
     end
 end
 
+FinishAfterCombat = function()
+    if QUI_GFB.pendingRestore then
+        QUI_GFB:RestoreBlizzardFrames()
+    elseif QUI_GFB.pendingHide then
+        RefreshOwnership()
+    end
+end
+
 local blizzardEventFrame = CreateFrame("Frame")
 blizzardEventFrame:RegisterEvent("ADDON_LOADED")
 blizzardEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 blizzardEventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 blizzardEventFrame:RegisterEvent("UPDATE_ACTIVE_BATTLEFIELD")
-blizzardEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_ENABLE")
 blizzardEventFrame:RegisterEvent("PARTY_MEMBER_DISABLE")
 blizzardEventFrame:SetScript("OnEvent", function(_, event, addonName)
     if event == "ADDON_LOADED" then
         if addonName == ADDON_NAME or addonName == "Blizzard_CompactRaidFrames" then
-            RefreshOwnership()
-        end
-        return
-    end
-    if event == "PLAYER_REGEN_ENABLED" then
-        if QUI_GFB.pendingRestore then
-            QUI_GFB:RestoreBlizzardFrames()
-        elseif QUI_GFB.pendingHide then
             RefreshOwnership()
         end
         return

@@ -4181,24 +4181,13 @@ Data._onCombatStart = function()
     WindowManager:AutoCurrentOnCombat()
 end
 
-local pendingCombatWrites = {}
-
 local function QueueOrRun(fn)
     if InCombatLockdown and InCombatLockdown() then
-        pendingCombatWrites[#pendingCombatWrites + 1] = fn
+        ns.CombatQueue.Enqueue(nil, fn, "deferred")
     else
         fn()
     end
 end
-
-local lockdownFrame = CreateFrame("Frame")
-lockdownFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-lockdownFrame:SetScript("OnEvent", function()
-    if #pendingCombatWrites == 0 then return end
-    local q = pendingCombatWrites
-    pendingCombatWrites = {}
-    for _, fn in ipairs(q) do fn() end
-end)
 QUI_DamageMeter._QueueOrRun = QueueOrRun
 
 local function ApplyBlizzardSuppression(enabled)

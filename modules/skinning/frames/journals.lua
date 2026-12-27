@@ -19,7 +19,16 @@ local BLACK_TEXT_STYLE = { color = { 0, 0, 0, 1 } }
 -- Keep visual styling live in combat. Only changes to protected frame
 -- geometry wait for combat end; native spell actions and handlers stay intact.
 local pendingPlayerSpellsStyles = {}
-local playerSpellsCombatFrame
+
+local function ApplyPendingPlayerSpellsStyles()
+    local pending = pendingPlayerSpellsStyles
+    pendingPlayerSpellsStyles = {}
+    if not IsSettingEnabled("skinSpellBook") then return end
+    for owner, queued in pairs(pending) do
+        for apply in pairs(queued) do apply(owner) end
+    end
+end
+
 local function DeferPlayerSpellsStyle(callback, frame)
     local callbacks = pendingPlayerSpellsStyles[frame]
     if not callbacks then
@@ -27,20 +36,7 @@ local function DeferPlayerSpellsStyle(callback, frame)
         pendingPlayerSpellsStyles[frame] = callbacks
     end
     callbacks[callback] = true
-    if not playerSpellsCombatFrame then
-        playerSpellsCombatFrame = CreateFrame("Frame")
-        playerSpellsCombatFrame:SetScript("OnEvent", function(self)
-            if InCombatLockdown() then return end
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            local pending = pendingPlayerSpellsStyles
-            pendingPlayerSpellsStyles = {}
-            if not IsSettingEnabled("skinSpellBook") then return end
-            for owner, queued in pairs(pending) do
-                for apply in pairs(queued) do apply(owner) end
-            end
-        end)
-    end
-    playerSpellsCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("PlayerSpellsSkin", ApplyPendingPlayerSpellsStyles, "deferred")
 end
 
 local function GetSpellBookFrame(frame)

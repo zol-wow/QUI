@@ -24,7 +24,10 @@ end
 local MAX_SLOTS = MAX_TOTEMS or 4
 local BASE_CROP = 0.08
 
-local pendingReconcile = false
+local ReconcileAfterCombat
+local function QueueReconcile()
+    ns.CombatQueue.Enqueue("TotemBar", ReconcileAfterCombat, "immediate", true)
+end
 
 local function SafeShowButton(btn)
     btn:SetAlpha(1)
@@ -108,7 +111,7 @@ local function SetTotemDismissSlot(btn, slot)
     if not btn or not slot then return end
     if InCombatLockdown() then
         if btn._secureTotemSlot ~= slot then
-            pendingReconcile = true
+            QueueReconcile()
         end
         return
     end
@@ -136,7 +139,7 @@ local function ShowContainer()
     container:SetAlpha(1)
     container.visible = true
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     container:EnableMouse(true)
@@ -146,7 +149,7 @@ local function HideContainer()
     container:SetAlpha(0)
     container.visible = false
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     container:EnableMouse(false)
@@ -257,7 +260,7 @@ end
 
 local function LayoutButtons()
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     local db = GetDB()
@@ -349,13 +352,13 @@ local function UpdateTotems()
                 end
             end
             if not ApplyCooldownFromStart(cd, durObj, startTime, duration, nil, nil) then
-                if not ClearCooldown(cd) then pendingReconcile = true end
+                if not ClearCooldown(cd) then QueueReconcile() end
             end
             StyleButton(btn)
             SafeShowButton(btn)
             hasActive = true
         else
-            if not ClearCooldown(btn.cooldown) then pendingReconcile = true end
+            if not ClearCooldown(btn.cooldown) then QueueReconcile() end
             SafeHideButton(btn)
         end
     end
@@ -449,7 +452,7 @@ local function StealEvents()
     end
     tf:SetAlpha(0)
     if InCombatLockdown() then
-        pendingReconcile = true
+        QueueReconcile()
         return
     end
     tf:EnableMouse(false)
@@ -476,7 +479,7 @@ local function RestoreEvents()
         end
         ns.SafeCallMethodIfPresent("defer-ooc", tf, "Update")
     else
-        pendingReconcile = true
+        QueueReconcile()
     end
     tf:Show()
 end
@@ -643,18 +646,15 @@ if ns.Registry then
     })
 end
 
+ReconcileAfterCombat = function()
+    if TotemBar.enabled then UpdateTotems() end
+end
+
 local initFrame = CreateFrame("Frame")
 initFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 initFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-initFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 initFrame:SetScript("OnEvent", function(self, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingReconcile and TotemBar.enabled then
-            pendingReconcile = false
-            UpdateTotems()
-        end
-        return
-    elseif event == "PLAYER_ENTERING_WORLD" then
+    if event == "PLAYER_ENTERING_WORLD" then
         if QUICore then
             QUICore.TotemBar = TotemBar
         end

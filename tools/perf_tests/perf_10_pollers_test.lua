@@ -21,10 +21,13 @@ local function makeEnv(overrides)
     return env
 end
 
-local function loadInEnv(path, env, ...)
+local function loadInEnv(path, env, addonName, ns)
+    if not ns.CombatQueue then
+        ns.testCombatQueue = dofile("tools/_combat_queue.lua")(ns, { env = env, createFrame = false })
+    end
     local chunk = assert(loadfile(path))
     setfenv(chunk, env)
-    return chunk(...)
+    return chunk(addonName, ns)
 end
 
 local function makeSafeCallNS(extra)
@@ -558,7 +561,8 @@ do
     assert(not watcher:IsShown(), "castbarHideWatcher must not spin OnUpdate during combat")
     assert(castbar:IsShown(), "castbar cannot be hidden during combat")
     inCombat = false
-    watcher.scripts.OnEvent(watcher, "PLAYER_REGEN_ENABLED")
+    ns.testCombatQueue.CombatEnd()
+    assert(not ns.testCombatQueue.Ticking(), "PLAYER_REGEN_ENABLED itself must requeue the suppression")
     flushAfter()
     assert(not castbar:IsShown(), "deferred combat suppression must hide castbar after PLAYER_REGEN_ENABLED")
     assert(not watcher:IsShown(), "castbarHideWatcher stays parked after post-combat suppression")
@@ -974,8 +978,9 @@ do
     -- Adding an actual gear assignment subscribes dynamic events.
     cfg.rules.raid = { gear = "RaidSet" }
     ns.Loadouts.Edited()
-    assert(ef.events.ZONE_CHANGED_NEW_AREA and ef.events.TRAIT_CONFIG_UPDATED and ef.events.PLAYER_REGEN_ENABLED,
+    assert(ef.events.ZONE_CHANGED_NEW_AREA and ef.events.TRAIT_CONFIG_UPDATED,
         "enabling autoGear with a configured assignment must subscribe dynamic loadout events")
+    assert(not ef.events.PLAYER_REGEN_ENABLED, "waiting for combat end is ns.CombatQueue's job")
 
     cfg.autoGear = false
     ns.Loadouts.Edited()
@@ -2807,7 +2812,7 @@ do
         mapSent15.scripts.OnShow(mapSent15)
         for _ = 1, 6 do coord15.scripts.OnUpdate(coord15, 0.016) end
         M15.variables.openPositions.WorldMapFrame = { point = "CENTER", x = 212, y = -60 }
-        M15.variables.pendingApply[map15] = M15.functions.GetEntryForFrameName("WorldMapFrame")
+        M15.functions.deferApply(map15, M15.functions.GetEntryForFrameName("WorldMapFrame"))
         moverDB15.frames.WorldMapFrame.enabled = false
         M15.functions.UpdateHandleState("WorldMapFrame")
         mapUnreadable15 = true
@@ -2823,15 +2828,12 @@ do
         moverDB15.frames.WorldMapFrame.enabled = true
         M15.functions.RefreshEntry("WorldMapFrame") -- sets deferApplyUntilVisibility=true
         -- Simulate PLAYER_REGEN_ENABLED draining pendingApply while IsShown() is still unreadable
-        local regenHandlers = 0
-        for _, f in ipairs(created15) do
-            if f.events and f.events.PLAYER_REGEN_ENABLED and f.scripts.OnEvent then
-                regenHandlers = regenHandlers + 1
-                f.scripts.OnEvent(f, "PLAYER_REGEN_ENABLED")
-            end
-        end
-        assert(regenHandlers >= 1 and M15.variables.pendingApply[map15] == nil,
-            "PLAYER_REGEN_ENABLED must actually fire attachEventFrame and drain pendingApply")
+        assert(ns15.CombatQueue.IsPending("BlizzardMover"), "deferApply must queue for combat end")
+        ns15.testCombatQueue.CombatEnd()
+        assert(M15.variables.pendingApply[map15] ~= nil, "panel upkeep stays out of the frame combat ends on")
+        ns15.testCombatQueue.FlushDeferred()
+        assert(M15.variables.pendingApply[map15] == nil,
+            "the frames after PLAYER_REGEN_ENABLED must drain pendingApply")
         mapUnreadable15 = false
         if resolvePath == "refresh" then
             M15.functions.RefreshEntry("WorldMapFrame")

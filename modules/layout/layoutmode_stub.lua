@@ -565,14 +565,18 @@ local function InstallBonusRollAnchorHook()
     ns._bonusRollAnchorHooked = true
 
     local applying = false
-    local pending = false
     local scheduled = false
+    local ScheduleBonusRollAnchor
+
+    local function QueueBonusRollAnchor()
+        ns.CombatQueue.Enqueue("LayoutMode.BonusRollAnchor", ScheduleBonusRollAnchor, "immediate")
+    end
 
     local function ApplyBonusRollAnchor()
         if applying then return end
         if ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive then return end
         if InCombatLockdown and InCombatLockdown() then
-            pending = true
+            QueueBonusRollAnchor()
             return
         end
         if not _G.QUI_ApplyFrameAnchor then return end
@@ -586,11 +590,11 @@ local function InstallBonusRollAnchorHook()
         ApplyBonusRollAnchor()
     end
 
-    local function ScheduleBonusRollAnchor()
+    ScheduleBonusRollAnchor = function()
         if applying then return end
         if ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive then return end
         if InCombatLockdown and InCombatLockdown() then
-            pending = true
+            QueueBonusRollAnchor()
             return
         end
         if scheduled then return end
@@ -610,17 +614,6 @@ local function InstallBonusRollAnchorHook()
     end
     if bonusRollFrame.HookScript then
         bonusRollFrame:HookScript("OnShow", ScheduleBonusRollAnchor)
-    end
-
-    if CreateFrame then
-        local combatFrame = CreateFrame("Frame")
-        combatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-        combatFrame:SetScript("OnEvent", function()
-            if pending then
-                pending = false
-                ScheduleBonusRollAnchor()
-            end
-        end)
     end
 
     ScheduleBonusRollAnchor()

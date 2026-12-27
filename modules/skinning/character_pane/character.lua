@@ -25,7 +25,6 @@ local function GetSkinBase()
     return ns.SkinBase
 end
 
-local pendingStatsPanelRefresh = false
 local ScheduleUpdate
 local ApplyCharacterPaneLayout
 
@@ -50,21 +49,11 @@ local function AnchorCharacterFrameBottomTabs(firstTabYOffset)
     end
 end
 
-local charCombatFrame = CreateFrame("Frame")
-charCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-charCombatFrame:SetScript("OnEvent", function()
-    if not CharacterFrame or not CharacterFrame:IsShown() then
-        pendingStatsPanelRefresh = false
-        return
+local function RefreshStatsAfterCombat()
+    if CharacterFrame and CharacterFrame:IsShown() then
+        ScheduleUpdate()
     end
-
-    if pendingStatsPanelRefresh then
-        pendingStatsPanelRefresh = false
-        if ScheduleUpdate then
-            C_Timer.After(0, ScheduleUpdate)
-        end
-    end
-end)
+end
 
 local function SetCharacterFrameScale(scale)
     if not CharacterFrame then return end
@@ -2356,7 +2345,7 @@ local function UpdateStatsPanel(panel, unit)
     end
 
     if InCombatLockdown() then
-        pendingStatsPanelRefresh = true
+        ns.CombatQueue.Enqueue("CharacterPane.Stats", RefreshStatsAfterCombat, "deferred")
     end
 
     if updatingStatsPanel then return end

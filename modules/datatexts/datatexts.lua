@@ -320,25 +320,19 @@ function Datatexts:AttachToSlot(slotFrame, datatextID, settings)
     return true
 end
 
-local combatDeferredTeardown
-local combatTeardownWatcher
-local function QueueCombatTeardown(frame)
-    combatDeferredTeardown = combatDeferredTeardown or {}
-    combatDeferredTeardown[#combatDeferredTeardown + 1] = frame
-    if not combatTeardownWatcher then
-        combatTeardownWatcher = CreateFrame("Frame")
-        combatTeardownWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-        combatTeardownWatcher:SetScript("OnEvent", function()
-            local list = combatDeferredTeardown
-            combatDeferredTeardown = nil
-            if not list then return end
-            for _, frame in ipairs(list) do
-                if not frame._quiDatatextActive then
-                    frame:Hide()
-                end
-            end
-        end)
+local combatDeferredTeardown = {}
+local function HideDetachedFrames()
+    for i, frame in ipairs(combatDeferredTeardown) do
+        combatDeferredTeardown[i] = nil
+        if not frame._quiDatatextActive then
+            frame:Hide()
+        end
     end
+end
+
+local function QueueCombatTeardown(frame)
+    combatDeferredTeardown[#combatDeferredTeardown + 1] = frame
+    ns.CombatQueue.Enqueue("Datatexts.Teardown", HideDetachedFrames, "immediate")
 end
 
 function Datatexts:DetachFromSlot(slotFrame)

@@ -803,9 +803,18 @@ local function ShouldProceedWithLoad(addonName)
     return false
 end
 
+local function ForgetQueuedLoad(combatKey)
+    pendingCombatKeys[combatKey] = nil
+    ns.CombatQueue.Cancel(combatKey)
+end
+
 function SkinDispatcher:SafeLoadAddOn(addonName, onReady, shouldLoadFn)
     if type(addonName) ~= "string" then return false end
+    local combatKey = "loadAddOn:" .. addonName
     if SkinBase.IsAddOnFullyLoaded(addonName) then
+        -- Somebody else loaded it while earlier callers still wait for theirs.
+        ForgetQueuedLoad(combatKey)
+        InvokePendingLoadCallbacks(addonName, true)
         if type(onReady) == "function" then SafeDispatch(onReady, true) end
         return true
     end
@@ -828,32 +837,23 @@ function SkinDispatcher:SafeLoadAddOn(addonName, onReady, shouldLoadFn)
         vlist[#vlist + 1] = shouldLoadFn
     end
 
-    local combatKey = "loadAddOn:" .. addonName
     local function doLoad()
         if InCombatLockdown and InCombatLockdown() then
             pendingCombatKeys[combatKey] = true
-            SkinBase.DeferOutOfCombat(combatKey, function()
-                pendingCombatKeys[combatKey] = nil
-                doLoad()
-            end)
+            SkinBase.DeferOutOfCombat(combatKey, doLoad)
             return
         end
-        if not IsMasterSkinningEnabled() or not ShouldProceedWithLoad(addonName) then
-            InvokePendingLoadCallbacks(addonName, false)
-            return
+        ForgetQueuedLoad(combatKey)
+        -- Loaded is loaded, whoever did it and whatever the validators say by now.
+        local ok = SkinBase.IsAddOnFullyLoaded(addonName)
+        if not ok and IsMasterSkinningEnabled() and ShouldProceedWithLoad(addonName) then
+            ok = C_AddOns and C_AddOns.LoadAddOn and C_AddOns.LoadAddOn(addonName)
         end
-        local ok = C_AddOns and C_AddOns.LoadAddOn and C_AddOns.LoadAddOn(addonName) or false
         InvokePendingLoadCallbacks(addonName, ok and true or false)
     end
 
     if InCombatLockdown and InCombatLockdown() then
-        if not pendingCombatKeys[combatKey] then
-            pendingCombatKeys[combatKey] = true
-            SkinBase.DeferOutOfCombat(combatKey, function()
-                pendingCombatKeys[combatKey] = nil
-                doLoad()
-            end)
-        end
+        if not pendingCombatKeys[combatKey] then doLoad() end
         return false
     end
 

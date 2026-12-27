@@ -1861,10 +1861,238 @@ end
 
 local _deferredHideHooked = setmetatable({}, { __mode = "k" })
 
+-- ns.CombatQueue: work that has to wait for combat lockdown to lift.
+--
+-- Every owner shares one frame that listens for PLAYER_REGEN_ENABLED only while
+-- something is queued.
+--   "immediate"  runs on PLAYER_REGEN_ENABLED itself, first in, first out. Use it
+--                for secure frames, protected layout and attributes.
+--   "deferred"   (default) runs on the following frames, about 2 ms per frame and
+--                at least one task per frame. Use it for cosmetics and upkeep.
+-- Work queued out of combat runs on the next frame. Pass afterNextCombat to hold
+-- it for the next combat end instead, e.g. to retry something that just failed.
+-- If combat resumes during a drain, the rest stays queued in order.
+do
+    local CombatQueue = {}
+    ns.CombatQueue = CombatQueue
+
+    local REGEN_EVENT = "PLAYER_REGEN_ENABLED"
+    local FRAME_BUDGET_MS = 2
+    local IMMEDIATE, DEFERRED, HELD = 1, 2, 3
+
+    -- One linked list per tier. Entries outlive a run, so re-queueing a known key
+    -- allocates nothing. Unset fields are false, not nil, so that a collection
+    -- cannot free their slots.
+    local heads, tails = { false, false, false }, { false, false, false }
+    local entries = setmetatable({}, { __mode = "k" })
+    local count, lastSeq = 0, 0
+    local frame
+    local registered, ticking, draining = false, false, false
+    local skipFrameTime
+    local OnUpdate
+
+    local function InLockdown()
+        if InCombatLockdown and InCombatLockdown() then return true end
+        return false
+    end
+
+    local function Append(list, entry)
+        local tail = tails[list]
+        lastSeq = lastSeq + 1
+        entry.list, entry.seq, entry.prev, entry.next = list, lastSeq, tail, false
+        if tail then tail.next = entry else heads[list] = entry end
+        tails[list] = entry
+    end
+
+    local function Unlink(entry)
+        local list, before, after = entry.list, entry.prev, entry.next
+        if before then before.next = after else heads[list] = after end
+        if after then after.prev = before else tails[list] = before end
+        entry.list, entry.prev, entry.next = false, false, false
+    end
+
+    local function Remove(entry)
+        local fn = entry.fn
+        Unlink(entry)
+        entry.fn = false
+        count = count - 1
+        return fn
+    end
+
+    local function RunTask(fn)
+        if ns.SafeCall then
+            ns.SafeCall("bulkhead", fn)
+        else
+            xpcall(fn, geterrorhandler and geterrorhandler() or print)
+        end
+    end
+
+    local function Sync()
+        local wantEvent = count > 0
+        if wantEvent ~= registered then
+            registered = wantEvent
+            if wantEvent then
+                frame:RegisterEvent(REGEN_EVENT)
+            else
+                frame:UnregisterEvent(REGEN_EVENT)
+            end
+        end
+        local wantTick = (heads[IMMEDIATE] or heads[DEFERRED]) and not InLockdown() or false
+        if wantTick ~= ticking then
+            ticking = wantTick
+            frame:SetScript("OnUpdate", wantTick and OnUpdate or nil)
+        end
+    end
+
+    -- The entry leaves the queue before its task runs, so the task may queue or
+    -- cancel anything, itself included. Work it queues is past `limit` and waits
+    -- for the next frame.
+    local function DrainImmediate(limit)
+        local ran = 0
+        local entry = heads[IMMEDIATE]
+        while entry and entry.seq <= limit and not InLockdown() do
+            RunTask(Remove(entry))
+            ran = ran + 1
+            entry = heads[IMMEDIATE]
+        end
+        return ran
+    end
+
+    local function BudgetSpent(startedAt)
+        if not startedAt then return true end
+        local elapsed = debugprofilestop() - startedAt
+        -- Negative: a task restarted the shared profiling clock.
+        return elapsed < 0 or elapsed >= FRAME_BUDGET_MS
+    end
+
+    OnUpdate = function()
+        if draining then return end
+        if skipFrameTime then
+            -- OnUpdate also fires on the frame that dispatched the event.
+            local sameFrame = GetTime and GetTime() == skipFrameTime
+            skipFrameTime = nil
+            if sameFrame then return end
+        end
+        draining = true
+        local startedAt = debugprofilestop and debugprofilestop()
+        local limit = lastSeq
+        local ran = DrainImmediate(limit)
+        local entry = heads[DEFERRED]
+        while entry and entry.seq <= limit and not InLockdown() do
+            if ran > 0 and BudgetSpent(startedAt) then break end
+            RunTask(Remove(entry))
+            ran = ran + 1
+            entry = heads[DEFERRED]
+        end
+        draining = false
+        Sync()
+    end
+
+    local function OnRegenEnabled()
+        if draining then return end
+        draining = true
+        local entry = heads[HELD]
+        while entry do
+            Unlink(entry)
+            Append(entry.tier, entry)
+            entry = heads[HELD]
+        end
+        DrainImmediate(lastSeq)
+        draining = false
+        skipFrameTime = GetTime and GetTime()
+        Sync()
+    end
+
+    local function EnsureFrame()
+        if frame then return end
+        frame = CreateFrame("Frame")
+        frame:SetScript("OnEvent", OnRegenEnabled)
+    end
+
+    -- A secret key can be neither compared nor used as an index, so the callback
+    -- stands in for it, as it does for a missing key.
+    local function KeyFor(key, fn)
+        if Helpers.IsSecretValue(key) or key == nil then return fn end
+        return key
+    end
+
+    local function QueuedEntry(key)
+        if Helpers.IsSecretValue(key) or key == nil then return nil end
+        local entry = entries[key]
+        return entry and entry.list and entry or nil
+    end
+
+    -- A second call with the same key replaces the callback and the hold: with
+    -- afterNextCombat the task now waits for the next combat end, without it a
+    -- held task is released. It can move a deferred task up to immediate, never
+    -- the other way round.
+    function CombatQueue.Enqueue(key, fn, priority, afterNextCombat)
+        if type(fn) ~= "function" then return false end
+        key = KeyFor(key, fn)
+        local entry = entries[key]
+        if not entry then
+            entry = { fn = false, tier = DEFERRED, list = false, seq = 0, prev = false, next = false }
+            entries[key] = entry
+        end
+        entry.fn = fn
+
+        local tier = priority == "immediate" and IMMEDIATE or DEFERRED
+        local list = entry.list
+        if list and entry.tier < tier then tier = entry.tier end
+        entry.tier = tier
+        -- In combat every tier already waits for the next combat end.
+        local target = afterNextCombat and not InLockdown() and HELD or tier
+        if list == target then return true end
+        if list then Unlink(entry) else count = count + 1 end
+        Append(target, entry)
+        if not draining then
+            EnsureFrame()
+            Sync()
+        end
+        return true
+    end
+
+    function CombatQueue.Cancel(key)
+        local entry = QueuedEntry(key)
+        if not entry then return false end
+        Remove(entry)
+        if not draining then Sync() end
+        return true
+    end
+
+    -- Returns true if fn ran now, false if it was queued. Running it now drops a
+    -- queued task with the same key.
+    function CombatQueue.RunOrQueue(key, fn, priority)
+        if type(fn) ~= "function" then return false end
+        if InLockdown() then
+            CombatQueue.Enqueue(key, fn, priority)
+            return false
+        end
+        CombatQueue.Cancel(KeyFor(key, fn))
+        RunTask(fn)
+        return true
+    end
+
+    function CombatQueue.IsPending(key)
+        return QueuedEntry(key) ~= nil
+    end
+
+    function CombatQueue.HasPending()
+        return count > 0
+    end
+
+    if ns.DebugRegister then
+        ns.DebugRegister(function()
+            EnsureFrame()
+            local registry = ns.QUI_PerfRegistry or {}
+            ns.QUI_PerfRegistry = registry
+            registry[#registry + 1] = { name = "CombatQueue", frame = frame }
+        end)
+    end
+end
+
 local _combatHideQueue = {}
-local _combatHideFrame
 local function FlushCombatHideQueue()
-    if InCombatLockdown() then return end
     for frame, shouldClearAlpha in pairs(_combatHideQueue) do
         if not (frame.IsForbidden and frame:IsForbidden()) then
             ns.SafeCallMethod("best-effort-style", frame, "Hide")
@@ -1872,15 +2100,10 @@ local function FlushCombatHideQueue()
         end
     end
     wipe(_combatHideQueue)
-    _combatHideFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
 end
 local function QueueCombatHide(frame, clearAlpha)
     _combatHideQueue[frame] = clearAlpha or false
-    if not _combatHideFrame then
-        _combatHideFrame = CreateFrame("Frame")
-        _combatHideFrame:SetScript("OnEvent", FlushCombatHideQueue)
-    end
-    _combatHideFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("Helpers.CombatHide", FlushCombatHideQueue, "immediate")
 end
 
 function Helpers.DeferredHideOnShow(frame, opts)
@@ -2114,11 +2337,34 @@ end
 local _backdropColorRecovery = Helpers.CreateStateTable()
 ns._backdropColorRecovery = _backdropColorRecovery
 
+function ns.RecoverBackdropColors()
+    for f in pairs(_backdropColorRecovery) do
+        _backdropColorRecovery[f] = nil
+        if f._quiBgR then
+            ns.SafeCallMethod("defer-ooc", f, "SetBackdropColor", f._quiBgR, f._quiBgG, f._quiBgB, f._quiBgA or 1)
+        end
+        if f._quiBorderR then
+            ns.SafeCallMethod("defer-ooc", f, "SetBackdropBorderColor", f._quiBorderR, f._quiBorderG, f._quiBorderB, f._quiBorderA or 1)
+        end
+    end
+    -- Login and world entry also call this directly.
+    if next(_backdropColorRecovery) == nil then ns.CombatQueue.Cancel("Helpers.BackdropColors") end
+end
+
+local function QueueBackdropColorRecovery(frame)
+    _backdropColorRecovery[frame] = true
+    -- The task covers every frame in the table. One that already waits must not
+    -- be held back past this combat end by a color that failed later.
+    if not ns.CombatQueue.IsPending("Helpers.BackdropColors") then
+        ns.CombatQueue.Enqueue("Helpers.BackdropColors", ns.RecoverBackdropColors, "deferred", true)
+    end
+end
+
 function Helpers.SetFrameBackdropColor(frame, r, g, b, a)
     frame._quiBgR, frame._quiBgG, frame._quiBgB, frame._quiBgA = r, g, b, a
     local ok = ns.SafeCallMethod("defer-ooc", frame, "SetBackdropColor", r, g, b, a)
     if not ok then
-        _backdropColorRecovery[frame] = true
+        QueueBackdropColorRecovery(frame)
     end
 end
 
@@ -2126,7 +2372,7 @@ function Helpers.SetFrameBackdropBorderColor(frame, r, g, b, a)
     frame._quiBorderR, frame._quiBorderG, frame._quiBorderB, frame._quiBorderA = r, g, b, a
     local ok = ns.SafeCallMethod("defer-ooc", frame, "SetBackdropBorderColor", r, g, b, a)
     if not ok then
-        _backdropColorRecovery[frame] = true
+        QueueBackdropColorRecovery(frame)
     end
 end
 

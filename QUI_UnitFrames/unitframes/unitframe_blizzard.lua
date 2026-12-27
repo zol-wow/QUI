@@ -28,7 +28,6 @@ local function KillBlizzardFrame(frame, allowInEditMode)
 end
 
 local _hiddenPetParent
-local _petReevictPending = false
 
 local function GetHiddenPetParent()
     if not _hiddenPetParent then
@@ -44,7 +43,7 @@ local function EvictPetFrameToHiddenParent()
     local hidden = GetHiddenPetParent()
     if PetFrame:GetParent() == hidden then return end
     if InCombatLockdown() then
-        _petReevictPending = true
+        ns.CombatQueue.Enqueue("UnitFrames.HidePetFrame", EvictPetFrameToHiddenParent, "immediate")
         return
     end
     PetFrame:SetParent(hidden)
@@ -58,15 +57,6 @@ local function SuppressBlizzardPetFrame()
 
         hooksecurefunc(PetFrame, "SetParent", function(self, parent)
             if parent ~= GetHiddenPetParent() then
-                EvictPetFrameToHiddenParent()
-            end
-        end)
-
-        local watcher = CreateFrame("Frame")
-        watcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-        watcher:SetScript("OnEvent", function()
-            if _petReevictPending then
-                _petReevictPending = false
                 EvictPetFrameToHiddenParent()
             end
         end)
@@ -140,14 +130,19 @@ local function ShowCastbarWatcher()
     end
 end
 
-local function QueuePlayerCastingBarSuppression()
+local QueuePlayerCastingBarSuppression
+local function SuppressCastbarAfterCombat()
+    ns.CombatQueue.Enqueue("UnitFrames.HideCastbar", QueuePlayerCastingBarSuppression, "immediate")
+end
+
+QueuePlayerCastingBarSuppression = function()
     if _blizzFrameGuards.castbarSuppressPending then return end
     _blizzFrameGuards.castbarSuppressPending = true
 
     C_Timer.After(0, function()
         _blizzFrameGuards.castbarSuppressPending = false
         if InCombatLockdown() then
-            _blizzFrameGuards.castbarPendingAfterCombat = true
+            SuppressCastbarAfterCombat()
             if castbarWatcherCanIdle then
                 HideCastbarWatcher()
             end
@@ -173,7 +168,7 @@ local function ResumeCastbarHideWatcher()
         return
     end
     if InCombatLockdown() then
-        _blizzFrameGuards.castbarPendingAfterCombat = true
+        SuppressCastbarAfterCombat()
         if castbarWatcherCanIdle then
             HideCastbarWatcher()
         end
@@ -207,7 +202,7 @@ local function CastbarWatcherOnUpdate(_, elapsed)
     TryHookPlayerCastbarShow(frame)
 
     if InCombatLockdown() then
-        _blizzFrameGuards.castbarPendingAfterCombat = true
+        SuppressCastbarAfterCombat()
         if castbarWatcherCanIdle then
             HideCastbarWatcher()
         end
@@ -232,13 +227,6 @@ local function EnsurePlayerCastbarHideWatcher()
 
     castbarHideWatcher = CreateFrame("Frame", nil, UIParent)
     castbarHideWatcher:SetScript("OnUpdate", CastbarWatcherOnUpdate)
-    castbarHideWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-    castbarHideWatcher:SetScript("OnEvent", function()
-        if _blizzFrameGuards.castbarPendingAfterCombat then
-            _blizzFrameGuards.castbarPendingAfterCombat = false
-            QueuePlayerCastingBarSuppression()
-        end
-    end)
 
     TryHookPlayerCastbarShow(PlayerCastingBarFrame)
 end

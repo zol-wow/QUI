@@ -310,6 +310,14 @@ local function StyleInspectSupplementalFrames()
     end
 end
 
+-- The third tab keeps the stock size, so its background does not reach below the frame.
+local function ShouldExtendBackground()
+    if not IsInspectOverlaysEnabled() then return false end
+    local pane = ns.InspectPane
+    local tab = pane and pane.GetCurrentTab() or InspectFrame and InspectFrame.selectedTab
+    return tab ~= 3
+end
+
 local function SetupInspectFrameSkinning()
     if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return false end
     if not IsSkinningEnabled() then return false end
@@ -325,14 +333,14 @@ local function SetupInspectFrameSkinning()
     end
 
     InspectFrame:HookScript("OnShow", function()
-        SetInspectFrameBgExtended(IsInspectOverlaysEnabled())
+        SetInspectFrameBgExtended(ShouldExtendBackground())
         SkinInspectFrameTabs()
         SkinInspectButtons()
         StyleInspectSupplementalFrames()
     end)
 
     if InspectFrame:IsShown() then
-        SetInspectFrameBgExtended(IsInspectOverlaysEnabled())
+        SetInspectFrameBgExtended(ShouldExtendBackground())
         SkinInspectFrameTabs()
         SkinInspectButtons()
         StyleInspectSupplementalFrames()
@@ -360,7 +368,7 @@ local function RefreshInspectFrameScale()
     if not IsSkinningEnabled() then return end
     if not InspectFrame then return end
 
-    SetInspectFrameBgExtended(IsInspectOverlaysEnabled())
+    SetInspectFrameBgExtended(ShouldExtendBackground())
     SkinInspectFrameTabs()
     if UIKit and UIKit.QueueScaleRefresh then
         UIKit.QueueScaleRefresh(2)

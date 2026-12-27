@@ -32,6 +32,14 @@ local dataReadyRefreshScheduled = false
 local IsUnresolvedButConfigured
 local HasConfiguredBindings
 
+local function RefreshAfterCombat()
+    QUI_GFCC:RefreshBindings()
+end
+
+local function QueueRefresh()
+    ns.CombatQueue.Enqueue("ClickCast.Refresh", RefreshAfterCombat, "immediate")
+end
+
 local PING_MACROS = {
     ping         = "/ping [@mouseover]",
     ping_assist  = "/ping [@mouseover] assist",
@@ -914,7 +922,7 @@ local function SetupFrameClickCast(frame)
             C_Timer.After(0, function()
                 if not isEnabled then return end
                 if InCombatLockdown() then
-                    QUI_GFCC.pendingRefresh = true
+                    QueueRefresh()
                     return
                 end
                 QUI_GFCC:RefreshBindings()
@@ -1002,7 +1010,7 @@ end
 
 local function ReassertAllFrameClickRouting()
     if InCombatLockdown() then
-        QUI_GFCC.pendingRefresh = true
+        QueueRefresh()
         return
     end
     for frame in pairs(registeredFrames) do
@@ -1126,7 +1134,7 @@ end
 
 function QUI_GFCC:RefreshBindings()
     if InCombatLockdown() then
-        self.pendingRefresh = true
+        QueueRefresh()
         return
     end
 
@@ -1305,7 +1313,7 @@ function QUI_GFCC:CopyBindingsFrom(sourceID)
     if not InCombatLockdown() then
         self:RefreshBindings()
     else
-        self.pendingRefresh = true
+        QueueRefresh()
     end
     return true, #target
 end
@@ -1332,7 +1340,7 @@ function QUI_GFCC:AddBinding(binding)
     if not InCombatLockdown() then
         self:RefreshBindings()
     else
-        self.pendingRefresh = true
+        QueueRefresh()
     end
     return true
 end
@@ -1346,7 +1354,7 @@ function QUI_GFCC:RemoveBinding(index)
     if not InCombatLockdown() then
         self:RefreshBindings()
     else
-        self.pendingRefresh = true
+        QueueRefresh()
     end
     return true
 end
@@ -1422,7 +1430,6 @@ end
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 eventFrame:RegisterEvent("SPELLS_CHANGED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("TRAIT_CONFIG_UPDATED")
 eventFrame:RegisterEvent("ACTIVE_COMBAT_CONFIG_CHANGED")
@@ -1468,7 +1475,7 @@ end
 
 local function RunStartupRefresh()
     if InCombatLockdown() then
-        QUI_GFCC.pendingRefresh = true
+        QueueRefresh()
         return
     end
 
@@ -1516,7 +1523,7 @@ eventFrame:SetScript("OnEvent", function(self, event)
         return
     end
 
-    if not isEnabled and not (event == "PLAYER_REGEN_ENABLED" and QUI_GFCC.pendingRefresh) then return end
+    if not isEnabled then return end
 
     if event == "SPELLS_CHANGED" then
         local db = GetDB()
@@ -1530,7 +1537,7 @@ eventFrame:SetScript("OnEvent", function(self, event)
             if not InCombatLockdown() then
                 QUI_GFCC:RefreshBindings()
             else
-                QUI_GFCC.pendingRefresh = true
+                QueueRefresh()
             end
         end)
     elseif event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_PLAYER_SPECIALIZATION_CHANGED" then
@@ -1542,7 +1549,7 @@ eventFrame:SetScript("OnEvent", function(self, event)
                 if not InCombatLockdown() then
                     QUI_GFCC:RefreshBindings()
                 else
-                    QUI_GFCC.pendingRefresh = true
+                    QueueRefresh()
                 end
             end)
         end
@@ -1556,7 +1563,7 @@ eventFrame:SetScript("OnEvent", function(self, event)
             if not InCombatLockdown() then
                 QUI_GFCC:RefreshBindings()
             else
-                QUI_GFCC.pendingRefresh = true
+                QueueRefresh()
             end
         end)
     elseif event == "GROUP_ROSTER_UPDATE" then
@@ -1566,13 +1573,8 @@ eventFrame:SetScript("OnEvent", function(self, event)
             if not InCombatLockdown() then
                 QUI_GFCC:RegisterAllFrames()
             else
-                QUI_GFCC.pendingRefresh = true
+                QueueRefresh()
             end
         end)
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if QUI_GFCC.pendingRefresh then
-            QUI_GFCC.pendingRefresh = false
-            QUI_GFCC:RefreshBindings()
-        end
     end
 end)

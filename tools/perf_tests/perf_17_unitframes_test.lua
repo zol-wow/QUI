@@ -710,6 +710,8 @@ ns.Helpers = {
     },
 }
 
+local combatQueue = dofile("tools/_combat_queue.lua")(ns)
+
 -- Load uikit + unitframes (instrumented for strict 12.1 secret checks!) + unitframe_auras
 assert(loadfile("core/uikit.lua"))("QUI", ns)
 assert(SecretSentinel.LoadInstrumented("QUI_UnitFrames/unitframes/unitframes.lua"))("QUI", ns)
@@ -2047,6 +2049,7 @@ do
         },
         UIKit = ns.UIKit,
     }
+    dofile("tools/_combat_queue.lua")(coupledNs)
     local coupledFramesStart = #createdFrames
     assert(SecretSentinel.LoadInstrumented("QUI_UnitFrames/unitframes/castbar.lua"))("QUI", coupledNs)
     assert(SecretSentinel.LoadInstrumented("QUI_UnitFrames/unitframes/unitframes.lua"))("QUI", coupledNs)
@@ -2336,6 +2339,7 @@ do
     end
     assert(tgtF:GetWidth() == origTgtW + 35,
         "non-boss target frame must apply deferred width on PLAYER_REGEN_ENABLED (M04)")
+    assert(not combatQueue.Ticking(), "protected unit frame layout must not wait for a later frame")
     profileDB.quiUnitFrames.target.width = origTgtW
     QUI_UF:RefreshFrame("target")
 

@@ -2601,13 +2601,11 @@ local function OnModifierStateChanged()
     end
 end
 
-local function OnCombatStateChanged(inCombat)
+local function OnCombatStarted()
     local settings = Provider:GetSettings()
     if not settings or not settings.enabled or not settings.hideInCombat then return end
-    if inCombat then
-        if not settings.combatKey or settings.combatKey == "NONE" or not Provider:IsModifierActive(settings.combatKey) then
-            GameTooltip:Hide()
-        end
+    if not settings.combatKey or settings.combatKey == "NONE" or not Provider:IsModifierActive(settings.combatKey) then
+        GameTooltip:Hide()
     end
 end
 
@@ -2620,15 +2618,12 @@ function TooltipEngine:Initialize()
     local eventFrame = CreateFrame("Frame")
     eventFrame:RegisterEvent("MODIFIER_STATE_CHANGED")
     eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
-    eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
     eventFrame:RegisterEvent("UNIT_TARGET")
     eventFrame:SetScript("OnEvent", function(self, event, arg1)
         if event == "MODIFIER_STATE_CHANGED" then
             OnModifierStateChanged()
         elseif event == "PLAYER_REGEN_DISABLED" then
-            OnCombatStateChanged(true)
-        elseif event == "PLAYER_REGEN_ENABLED" then
-            OnCombatStateChanged(false)
+            OnCombatStarted()
         elseif event == "UNIT_TARGET" then
             OnUnitTargetChanged(arg1)
         end

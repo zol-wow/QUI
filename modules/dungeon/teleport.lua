@@ -5,6 +5,11 @@ local GetCore = Helpers.GetCore
 
 local iconOverlays = Helpers.CreateStateTable()
 local cooldownRefreshPending = false
+local UpdateCooldowns
+
+local function RefreshDeferredCooldowns()
+    if cooldownRefreshPending then UpdateCooldowns() end
+end
 
 local function IsEnabled()
     local core = GetCore()
@@ -18,6 +23,7 @@ local function UpdateCooldown(overlay)
 
     if not Helpers.CanMutateCooldown(cooldown) then
         cooldownRefreshPending = true
+        ns.CombatQueue.Enqueue("DungeonTeleports.Cooldowns", RefreshDeferredCooldowns, "deferred", true)
         return
     end
     local duration = overlay.spellID and C_Spell and C_Spell.GetSpellCooldownDuration
@@ -113,7 +119,7 @@ local function HookDungeonIcons()
     end
 end
 
-local function UpdateCooldowns()
+UpdateCooldowns = function()
     cooldownRefreshPending = false
     for _, overlay in pairs(iconOverlays) do
         UpdateCooldown(overlay)
@@ -130,9 +136,8 @@ local hooked = false
 local initFrame = CreateFrame("Frame")
 initFrame:RegisterEvent("ADDON_LOADED")
 initFrame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
-initFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 initFrame:SetScript("OnEvent", function(self, event, arg1)
-    if event == "SPELL_UPDATE_COOLDOWN" or (event == "PLAYER_REGEN_ENABLED" and cooldownRefreshPending) then
+    if event == "SPELL_UPDATE_COOLDOWN" then
         UpdateCooldowns()
     elseif event == "ADDON_LOADED" and arg1 == "Blizzard_ChallengesUI" then
         if not hooked and ChallengesFrame then

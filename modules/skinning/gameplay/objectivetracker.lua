@@ -9,7 +9,13 @@ local SkinBase = ns.SkinBase
 local GetFontFlags = Helpers.GetGeneralFontOutline
 
 local pendingBackdropUpdate = false
-local pendingProtectedLayoutUpdate = false
+local ApplyProtectedLayoutUpdate
+
+-- The tracker's dimensions are protected. The repaint that follows them waits
+-- for the next frame on its own.
+local function QueueProtectedLayoutUpdate()
+    ns.CombatQueue.Enqueue("ObjectiveTracker.Layout", ApplyProtectedLayoutUpdate, "immediate")
+end
 
 local function RunAfterFirstFrame(callback, delay)
     if ns.RunAfterFirstFrame then
@@ -370,7 +376,7 @@ end
 local function SkinTrackerHeader(header)
     if not header then return end
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingProtectedLayoutUpdate = true
+        QueueProtectedLayoutUpdate()
         local button = header.MinimizeButton
         local glyph = button and SkinBase.GetFrameData(button, "qTrackerCollapseGlyph")
         if glyph then
@@ -866,7 +872,7 @@ local scenarioDimensionsRestored = false
 
 local function ApplyLayoutSettingsSafely(settings)
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingProtectedLayoutUpdate = true
+        QueueProtectedLayoutUpdate()
         local trackerFrame = _G.ObjectiveTrackerFrame
         if not IsScenarioActive() and trackerFrame and not Helpers.FrameMutationRestricted(trackerFrame) then
             scenarioDimensionsRestored = false
@@ -924,27 +930,12 @@ ScheduleBackdropUpdate = function()
     DeferObjectiveTrackerPostLayoutUpdate()
 end
 
-local protectedLayoutEventFrame = CreateFrame("Frame")
-protectedLayoutEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-protectedLayoutEventFrame:SetScript("OnEvent", function()
-    if not pendingProtectedLayoutUpdate then return end
-    pendingProtectedLayoutUpdate = false
-
+ApplyProtectedLayoutUpdate = function()
     local settings = GetSettings()
     if not settings or not settings.skinObjectiveTracker then return end
 
     ApplyLayoutSettingsSafely(settings)
     ScheduleBackdropUpdate()
-end)
-
-local function SetupDebugInstrumentation()
-    ns.QUI_PerfRegistry = ns.QUI_PerfRegistry or {}
-    ns.QUI_PerfRegistry[#ns.QUI_PerfRegistry + 1] = { name = "ObjTracker_ProtectedLayout", frame = protectedLayoutEventFrame }
-end
-if ns.DebugRegister then
-    ns.DebugRegister(SetupDebugInstrumentation)
-else
-    SetupDebugInstrumentation()
 end
 
 -- QUI owns its panel appearance; native Edit Mode opacity is an explicit option.

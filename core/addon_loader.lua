@@ -221,30 +221,24 @@ local pendingDropCallbacks = {}
 local pendingAnchorsDirty = false
 local queueRunning = false
 local waitingForRegen = false
-local regenResumeFrame
 
 local DrainPendingQueue
 local InstallUnderlightAnglerTriggers
 
+local function ResumeAfterCombat()
+    waitingForRegen = false
+    if C_Timer and C_Timer.After then
+        queueRunning = true
+        C_Timer.After(0, DrainPendingQueue)
+    else
+        DrainPendingQueue()
+    end
+end
+
 local function ArmRegenResume()
     if waitingForRegen then return end
     waitingForRegen = true
-    if not regenResumeFrame and CreateFrame then
-        regenResumeFrame = CreateFrame("Frame")
-        regenResumeFrame:SetScript("OnEvent", function(self)
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            waitingForRegen = false
-            if C_Timer and C_Timer.After then
-                queueRunning = true
-                C_Timer.After(0, DrainPendingQueue)
-            else
-                DrainPendingQueue()
-            end
-        end)
-    end
-    if regenResumeFrame then
-        regenResumeFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    end
+    ns.CombatQueue.Enqueue("AddonLoader.Resume", ResumeAfterCombat, "deferred")
 end
 
 local function RunFolderCallbacks(folder)
@@ -499,22 +493,12 @@ function AddonLoader.SetModuleAddonEnabled(folder, on)
 end
 
 local anglerTriggerInstalled = false
-local anglerArtifactPendingFrame
 
 local function LoadAnglerForArtifactUI()
     if AddonLoader.IsModuleLoaded(ANGLER_ADDON) then return end
     if not AddonLoader.IsModuleAddonEnabled(ANGLER_ADDON) then return end
     if InCombatLockdown and InCombatLockdown() then
-        if not anglerArtifactPendingFrame and CreateFrame then
-            anglerArtifactPendingFrame = CreateFrame("Frame")
-        end
-        if anglerArtifactPendingFrame then
-            anglerArtifactPendingFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-            anglerArtifactPendingFrame:SetScript("OnEvent", function(self)
-                self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                LoadAnglerForArtifactUI()
-            end)
-        end
+        ns.CombatQueue.Enqueue("AddonLoader.AnglerArtifact", LoadAnglerForArtifactUI, "deferred")
         return
     end
     AddonLoader:EnsureLoaded(ANGLER_ADDON)

@@ -109,30 +109,22 @@ MPlusTimer.state = ns.Helpers.DeepCopy(defaultState)
 
 local scenarioTrackerHiddenByTimer = false
 local pendingObjectiveTrackerSuppressed
-local objectiveTrackerSuppressionDeferral
+local SetScenarioObjectiveTrackerSuppressed
 
-local function SetScenarioObjectiveTrackerSuppressed(suppressed)
+local function ApplyPendingObjectiveTrackerSuppression()
+    SetScenarioObjectiveTrackerSuppressed(pendingObjectiveTrackerSuppressed)
+end
+
+SetScenarioObjectiveTrackerSuppressed = function(suppressed)
     if not ScenarioObjectiveTracker then
         return
     end
     if InCombatLockdown and InCombatLockdown() then
         pendingObjectiveTrackerSuppressed = suppressed
-        if not objectiveTrackerSuppressionDeferral then
-            objectiveTrackerSuppressionDeferral = CreateFrame("Frame")
-            objectiveTrackerSuppressionDeferral:SetScript("OnEvent", function(self)
-                self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                local shouldSuppress = pendingObjectiveTrackerSuppressed
-                pendingObjectiveTrackerSuppressed = nil
-                SetScenarioObjectiveTrackerSuppressed(shouldSuppress)
-            end)
-        end
-        objectiveTrackerSuppressionDeferral:RegisterEvent("PLAYER_REGEN_ENABLED")
+        ns.CombatQueue.Enqueue("MPlusTimer.ObjectiveTracker", ApplyPendingObjectiveTrackerSuppression, "immediate")
         return
     end
-    pendingObjectiveTrackerSuppressed = nil
-    if objectiveTrackerSuppressionDeferral then
-        objectiveTrackerSuppressionDeferral:UnregisterEvent("PLAYER_REGEN_ENABLED")
-    end
+    ns.CombatQueue.Cancel("MPlusTimer.ObjectiveTracker")
     if suppressed then
         if scenarioTrackerHiddenByTimer then
             return

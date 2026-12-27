@@ -6642,8 +6642,12 @@ end
 local initFrame = CreateFrame("Frame")
 initFrame:RegisterEvent("ADDON_LOADED")
 
+function _state.InitializeAfterCombat()
+    QUI_GF:RefreshSettings()
+end
+
 function _state.DeferInitialization()
-    initFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("GroupFrames.Initialize", _state.InitializeAfterCombat, "immediate")
 end
 
 initFrame:SetScript("OnEvent", function(self, event, arg1)
@@ -6652,14 +6656,11 @@ initFrame:SetScript("OnEvent", function(self, event, arg1)
         self:UnregisterEvent("ADDON_LOADED")
         _state.loaded = true
         -- This login module can build its secure headers during a combat
-        -- reload. Later settings changes must wait for PLAYER_REGEN_ENABLED.
+        -- reload. Later settings changes must wait for combat to end.
         _state.inInitSafeWindow = true
         local ok, err = pcall(QUI_GF.Initialize, QUI_GF)
         _state.inInitSafeWindow = false
         if not ok then error(err, 0) end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        self:UnregisterEvent(event)
-        QUI_GF:RefreshSettings()
     end
 end)
 

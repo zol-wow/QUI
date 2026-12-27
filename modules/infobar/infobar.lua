@@ -21,9 +21,6 @@ local function GetDB()
     return db and db.infobar
 end
 
-local reflowPendingCombat = false
-local applyPendingCombat = false
-
 local reflowQueued = false
 local function QueueReflow()
     if reflowQueued then return end
@@ -34,18 +31,9 @@ local function QueueReflow()
     end)
 end
 
-local regenWatcher = CreateFrame("Frame")
-regenWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-regenWatcher:SetScript("OnEvent", function()
-    if applyPendingCombat then
-        applyPendingCombat = false
-        InfoBar:ApplyAll()
-    end
-    if reflowPendingCombat then
-        reflowPendingCombat = false
-        QueueReflow()
-    end
-end)
+local function ApplyAfterCombat()
+    InfoBar:ApplyAll()
+end
 
 local function ApplyBackdrop()
     local db = GetDB()
@@ -319,7 +307,7 @@ end
 function InfoBar:ReflowAll()
     if not bar then return end
     if InCombatLockdown() and not ns._inInitSafeWindow then
-        reflowPendingCombat = true
+        ns.CombatQueue.Enqueue("InfoBar.Reflow", QueueReflow, "immediate")
         return
     end
     if not bar:IsShown() then return end
@@ -387,7 +375,7 @@ function InfoBar:ApplyAll()
     SeedDefaultZones(db)
 
     if InCombatLockdown() and not ns._inInitSafeWindow then
-        applyPendingCombat = true
+        ns.CombatQueue.Enqueue("InfoBar.Apply", ApplyAfterCombat, "immediate")
         return
     end
 

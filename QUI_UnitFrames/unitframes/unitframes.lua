@@ -51,14 +51,12 @@ local FALLBACK_COLORS = {
 
 local inInitSafeWindow = false
 local pendingCombatRefresh = {}
-local _combatRefreshFrame
+local RefreshQueuedFrames
 
 local function QueueCombatRefresh(unitKey)
     if not unitKey then return end
     pendingCombatRefresh[unitKey] = true
-    if _combatRefreshFrame and _combatRefreshFrame.RegisterEvent then
-        _combatRefreshFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    end
+    ns.CombatQueue.Enqueue("UnitFrames.Refresh", RefreshQueuedFrames, "immediate")
 end
 
 local QUI_UF = {}
@@ -3821,8 +3819,18 @@ function QUI_UF:RegisterWithClique()
     end
 end
 
+RefreshQueuedFrames = function()
+    local queued = {}
+    for unitKey in pairs(pendingCombatRefresh) do
+        queued[#queued + 1] = unitKey
+        pendingCombatRefresh[unitKey] = nil
+    end
+    for i = 1, #queued do
+        QUI_UF:RefreshFrame(queued[i])
+    end
+end
+
 local initFrame = CreateFrame("Frame")
-_combatRefreshFrame = initFrame
 initFrame:RegisterEvent("ADDON_LOADED")
 initFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 initFrame:RegisterEvent("PLAYER_LEVEL_CHANGED")
@@ -3849,16 +3857,6 @@ initFrame:SetScript("OnEvent", function(self, event, arg1)
             if not QUI_UF.previewMode[unitKey] then
                 UpdateLevelText(frame)
             end
-        end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        local queued = {}
-        for unitKey in pairs(pendingCombatRefresh) do
-            queued[#queued + 1] = unitKey
-            pendingCombatRefresh[unitKey] = nil
-        end
-        for i = 1, #queued do
-            QUI_UF:RefreshFrame(queued[i])
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         QUI_UF:HideBlizzardCastbars()

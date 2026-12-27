@@ -294,7 +294,10 @@ local markerPools = setmetatable({}, { __mode = "k" })
 local markerListsByCaster = {}
 local activeByCaster = {}
 local markerListCapacity = 0
-local poolGrowthPending = false
+local GrowPoolsAfterCombat
+local function QueuePoolGrowth()
+    ns.CombatQueue.Enqueue("GroupFrames.TargetedSpellPools", GrowPoolsAfterCombat, "immediate")
+end
 
 for i = 1, MAX_NAMEPLATE_CASTERS do
     local caster = "nameplate" .. i
@@ -390,7 +393,7 @@ local function PrepareFrame(frame, frameCopies)
         return
     end
     if InCombatLockdown() then
-        poolGrowthPending = true
+        QueuePoolGrowth()
         return
     end
 
@@ -405,11 +408,11 @@ end
 
 local function PrepareMarkerPools()
     if InCombatLockdown() then
-        poolGrowthPending = true
+        QueuePoolGrowth()
         return
     end
 
-    poolGrowthPending = false
+    ns.CombatQueue.Cancel("GroupFrames.TargetedSpellPools")
     for _, frameList in pairs(GroupFrames.unitFrameMap or {}) do
         for i = 1, #frameList do
             PrepareFrame(frameList[i], #frameList)
@@ -421,7 +424,7 @@ local function AcquireMarker(frame, isRaid)
     local pool = markerPools[frame]
     if not pool then
         if InCombatLockdown() then
-            poolGrowthPending = true
+            QueuePoolGrowth()
             return nil
         end
         pool = MarkerPool(frame, isRaid)
@@ -432,7 +435,7 @@ local function AcquireMarker(frame, isRaid)
         local marker = pool[i]
         if not marker then
             if InCombatLockdown() then
-                poolGrowthPending = true
+                QueuePoolGrowth()
                 return nil
             end
             marker = NewMarker(frame, isRaid)
@@ -615,7 +618,7 @@ local function ShowCastOnUnit(caster, unit, texture, durationObject, startMS, en
     local markers = markerListsByCaster[caster]
     if not markers then
         if InCombatLockdown() then
-            poolGrowthPending = true
+            QueuePoolGrowth()
             return
         end
         markers = { count = 0, unit = false }
@@ -631,7 +634,7 @@ local function ShowCastOnUnit(caster, unit, texture, durationObject, startMS, en
         if frame and frame:IsShown() then
             if markerCount >= markerListCapacity then
                 if InCombatLockdown() then
-                    poolGrowthPending = true
+                    QueuePoolGrowth()
                     break
                 end
                 EnsureMarkerListCapacity(markerCount + 1)
@@ -767,22 +770,13 @@ local function HandleContextChanged()
     end
 end
 
+GrowPoolsAfterCombat = function()
+    if FeatureShouldRun() then PrepareMarkerPools() end
+end
+
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-eventFrame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if poolGrowthPending then
-            if FeatureShouldRun() then
-                PrepareMarkerPools()
-            else
-                poolGrowthPending = false
-            end
-        end
-        return
-    end
-    HandleContextChanged()
-end)
+eventFrame:SetScript("OnEvent", HandleContextChanged)

@@ -229,24 +229,19 @@ local function SyncWhisperMode()
 end
 
 local pendingParents = setmetatable({}, { __mode = "k" })
-local regenFlushFrame
 local graceApply = false
 local SafeSetParent
 
+local function ApplyPendingParents()
+    for region, parent in pairs(pendingParents) do
+        pendingParents[region] = nil
+        SafeSetParent(region, parent)
+    end
+end
+
 local function QueueParentForRegen(region, parent)
     pendingParents[region] = parent
-    if not regenFlushFrame then
-        if not _G.CreateFrame then return end
-        regenFlushFrame = _G.CreateFrame("Frame")
-        regenFlushFrame:SetScript("OnEvent", function(self)
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            for r, p in pairs(pendingParents) do
-                pendingParents[r] = nil
-                SafeSetParent(r, p)
-            end
-        end)
-    end
-    regenFlushFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("Chat.BlizzardParents", ApplyPendingParents, "immediate")
 end
 
 SafeSetParent = function(region, parent)

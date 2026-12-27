@@ -306,20 +306,17 @@ function QUICore:GetSmartDefaultScale()
     return 1.0
 end
 
-local function DeferUIScaleToRegen(self)
-    if not self._UIScalePending then
-        self._UIScalePending = true
-        self:RegisterEvent('PLAYER_REGEN_ENABLED', function()
-            self._UIScalePending = nil
-            self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-            self:ApplyUIScale()
-        end)
-    end
+local function ApplyDeferredUIScale()
+    QUICore:ApplyUIScale()
+end
+
+local function DeferUIScaleToRegen()
+    ns.CombatQueue.Enqueue("QUICore.UIScale", ApplyDeferredUIScale, "immediate", true)
 end
 
 function QUICore:ApplyUIScale()
     if InCombatLockdown() and not ns._inInitSafeWindow then
-        DeferUIScaleToRegen(self)
+        DeferUIScaleToRegen()
         return
     end
 
@@ -333,7 +330,7 @@ function QUICore:ApplyUIScale()
 
     local success = ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", scaleToApply)
     if not success then
-        DeferUIScaleToRegen(self)
+        DeferUIScaleToRegen()
         return
     end
 

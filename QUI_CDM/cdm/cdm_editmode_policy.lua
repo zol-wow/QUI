@@ -126,17 +126,12 @@ enforceFrame:SetScript("OnEvent", function(self, event, cvar)
         end
     elseif event == "CVAR_UPDATE" then
         if not cvar or cvar:lower() ~= "cooldownviewerenabled" then return end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if self and self.UnregisterEvent then
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        end
     else
         return
     end
     if not enteredWorld then return end
-    if _G.InCombatLockdown and _G.InCombatLockdown()
-        and self and self.RegisterEvent then
-        self:RegisterEvent("PLAYER_REGEN_ENABLED")
+    if _G.InCombatLockdown and _G.InCombatLockdown() then
+        ns.CombatQueue.Enqueue("CDM.EditModePolicy", CDMEditModePolicy.Enforce, "deferred")
         return
     end
     CDMEditModePolicy.Enforce()

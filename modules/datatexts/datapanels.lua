@@ -41,16 +41,9 @@ end
 
 Datapanels.activePanels = {}
 
-local rebuildPendingCombat = false
-
-local regenWatcher = CreateFrame("Frame")
-regenWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-regenWatcher:SetScript("OnEvent", function()
-    if rebuildPendingCombat then
-        rebuildPendingCombat = false
-        Datapanels:RefreshAll()
-    end
-end)
+local function RefreshAllAfterCombat()
+    Datapanels:RefreshAll()
+end
 
 local function PanelShouldShow(config)
     if not config.enabled then return false end
@@ -258,7 +251,7 @@ function Datapanels:UpdatePanel(panelID)
     if not panel then return end
 
     if InCombatLockdown() then
-        rebuildPendingCombat = true
+        ns.CombatQueue.Enqueue("Datapanels", RefreshAllAfterCombat, "deferred")
         return
     end
 
@@ -311,7 +304,7 @@ function Datapanels:DeletePanel(panelID)
     if not panel then return end
 
     if InCombatLockdown() then
-        rebuildPendingCombat = true
+        ns.CombatQueue.Enqueue("Datapanels", RefreshAllAfterCombat, "deferred")
         return
     end
 
@@ -360,7 +353,7 @@ function Datapanels:RefreshAll()
     if not QUICore.db or not QUICore.db.profile then return end
 
     if InCombatLockdown() and next(self.activePanels) then
-        rebuildPendingCombat = true
+        ns.CombatQueue.Enqueue("Datapanels", RefreshAllAfterCombat, "deferred")
         return
     end
 

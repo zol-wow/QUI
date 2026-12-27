@@ -164,6 +164,11 @@ end
 local snapshot
 local results = setmetatable({}, { __mode = "k" })
 local pending, scheduled, unavailable
+local Invalidate
+
+local function InvalidateAfterCombat()
+    ns.CombatQueue.Enqueue("CDM.TalentConditions", Invalidate, "immediate")
+end
 
 -- Called only from list construction and the editor. Even a failed query
 -- is cached. An absent key is unknown and cannot satisfy an exclusion.
@@ -171,12 +176,16 @@ function Conditions.GetStates()
     if not snapshot then
         if InCombatLockdown() and not ns._inInitSafeWindow then
             pending = true
+            InvalidateAfterCombat()
             return nil
         end
         local ok, tree = ns.SafeCall("park-fail-closed", ReadTree)
         snapshot = ok and tree or { states = {}, visible = {}, choices = {} }
         unavailable = not next(snapshot.states)
-        if unavailable and InCombatLockdown() then pending = true end
+        if unavailable and InCombatLockdown() then
+            pending = true
+            InvalidateAfterCombat()
+        end
     end
     return snapshot.states, snapshot.visible
 end
@@ -231,7 +240,10 @@ end
 
 local function Refresh()
     scheduled = false
-    if InCombatLockdown() then return end
+    if InCombatLockdown() then
+        InvalidateAfterCombat()
+        return
+    end
     local refreshRuntime = pending
     pending = false
     if refreshRuntime and (not ns.CDMShared or ns.CDMShared.IsRuntimeEnabled())
@@ -242,16 +254,29 @@ local function Refresh()
 end
 
 local function ScheduleRefresh()
-    if scheduled or InCombatLockdown() then return end
+    if InCombatLockdown() then
+        InvalidateAfterCombat()
+        return
+    end
+    if scheduled then return end
     scheduled = true
     C_Timer.After(0.1, Refresh)
+end
+
+Invalidate = function()
+    snapshot, unavailable = nil, nil
+    if next(results) then
+        wipe(results)
+        pending = true
+    end
+    if pending or EditorOpen() then ScheduleRefresh() end
 end
 
 local events = CreateFrame("Frame")
 for _, event in ipairs({
     "PLAYER_ENTERING_WORLD", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE",
     "TRAIT_CONFIG_UPDATED", "TRAIT_CONFIG_LIST_UPDATED", "TRAIT_SUB_TREE_CHANGED", "ACTIVE_COMBAT_CONFIG_CHANGED",
-    "SELECTED_LOADOUT_CHANGED", "PLAYER_REGEN_ENABLED", "SPELLS_CHANGED",
+    "SELECTED_LOADOUT_CHANGED", "SPELLS_CHANGED",
 }) do
     events:RegisterEvent(event)
 end
@@ -260,21 +285,14 @@ events:SetScript("OnEvent", function(_, event, arg1, isReload)
     if event == "PLAYER_SPECIALIZATION_CHANGED" and (not Readable(arg1) or arg1 ~= "player") then return end
     if event == "TRAIT_CONFIG_UPDATED" and snapshot and snapshot.configID
         and IsID(arg1) and arg1 ~= snapshot.configID then return end
-    if event == "PLAYER_REGEN_ENABLED" and not pending and not (snapshot and snapshot.deferred)
-        and not EditorOpen() then return end
 
     -- Updates to the same config can describe a draft. Only a spec/config
     -- switch or reload makes the last usable combat snapshot unsafe.
     if snapshot and not unavailable and InCombatLockdown()
         and event ~= "PLAYER_SPECIALIZATION_CHANGED" and event ~= "ACTIVE_COMBAT_CONFIG_CHANGED"
         and not (event == "PLAYER_ENTERING_WORLD" and isReload) then
-        snapshot.deferred = true
+        InvalidateAfterCombat()
         return
     end
-    snapshot, unavailable = nil, nil
-    if next(results) then
-        wipe(results)
-        pending = true
-    end
-    if pending or EditorOpen() then ScheduleRefresh() end
+    Invalidate()
 end)

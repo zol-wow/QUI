@@ -322,13 +322,29 @@ local function Schedule()
     end)
 end
 
+-- Combat can start and end anywhere between a request and its last event, so
+-- outstanding work asks for the next combat end up front.
+local ResumeAfterCombat
+local function SyncCombatRetry()
+    if not pending and not committing then
+        ns.CombatQueue.Cancel("Loadouts")
+    elseif not ns.CombatQueue.IsPending("Loadouts") then
+        ns.CombatQueue.Enqueue("Loadouts", ResumeAfterCombat, "deferred", true)
+    end
+end
+
+ResumeAfterCombat = function()
+    if not pending and not committing then return end
+    SyncCombatRetry()
+    Schedule()
+end
+
 local DYNAMIC_EVENTS = {
     "ZONE_CHANGED_NEW_AREA",
     "PLAYER_DIFFICULTY_CHANGED",
     "CHALLENGE_MODE_START",
     "CHALLENGE_MODE_RESET",
     "PLAYER_SPECIALIZATION_CHANGED",
-    "PLAYER_REGEN_ENABLED",
     "EQUIPMENT_SWAP_PENDING",
     "EQUIPMENT_SWAP_FINISHED",
     "EQUIPMENT_SETS_CHANGED",
@@ -380,6 +396,7 @@ local function ShouldWatchDynamicEvents()
 end
 
 SyncDynamicEvents = function()
+    SyncCombatRetry()
     local want = ShouldWatchDynamicEvents()
     if want == dynamicEventsRegistered then return end
     dynamicEventsRegistered = want
@@ -443,8 +460,6 @@ frame:SetScript("OnEvent", function(_, event, first, second)
         if not M.Refresh and not waitingForData then return end
     elseif event == "EQUIPMENT_SETS_CHANGED" then
         if not M.Refresh then return end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if not task and not committing then return end
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" and H.SafeValue(first) ~= "player" then
         return
     end

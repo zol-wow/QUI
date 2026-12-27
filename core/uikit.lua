@@ -4130,11 +4130,6 @@ do
     local addonLoadedListeners = {}
     local addonLoadedListening = false
 
-    local combatDeferFrame = nil
-    local combatDeferPending = {}
-    local combatDeferOrder = {}
-    local combatDeferListening = false
-
     local function GetActiveProfile()
         local getCore = Helpers and Helpers.GetCore
         if getCore then
@@ -4248,58 +4243,8 @@ do
         return addonLoadedWatcher
     end
 
-    local function FlushCombatDeferQueue()
-        if InCombatLockdown and InCombatLockdown() then return end
-        if combatDeferFrame and combatDeferListening then
-            combatDeferFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            combatDeferListening = false
-        end
-        local order = combatDeferOrder
-        local pending = combatDeferPending
-        combatDeferOrder = {}
-        combatDeferPending = {}
-        for i = 1, #order do
-            local key = order[i]
-            local fn = pending[key]
-            if fn then
-                if InCombatLockdown and InCombatLockdown() then
-                    for j = i, #order do
-                        local remKey = order[j]
-                        local remFn = pending[remKey]
-                        if remFn then
-                            SkinBase.DeferOutOfCombat(remKey, remFn)
-                        end
-                    end
-                    return
-                end
-                if ns.SafeCall then
-                    ns.SafeCall("bulkhead", fn)
-                else
-                    fn()
-                end
-            end
-        end
-    end
-
     function SkinBase.DeferOutOfCombat(key, callback)
-        if type(callback) ~= "function" then return end
-        if not (InCombatLockdown and InCombatLockdown()) then
-            callback()
-            return
-        end
-        local dedupKey = key ~= nil and key or callback
-        if not combatDeferPending[dedupKey] then
-            combatDeferOrder[#combatDeferOrder + 1] = dedupKey
-        end
-        combatDeferPending[dedupKey] = callback
-        if not combatDeferFrame then
-            combatDeferFrame = CreateFrame("Frame")
-            combatDeferFrame:SetScript("OnEvent", FlushCombatDeferQueue)
-        end
-        if not combatDeferListening then
-            combatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-            combatDeferListening = true
-        end
+        ns.CombatQueue.RunOrQueue(key, callback, "deferred")
     end
 
     function SkinBase.OnAddOnLoaded(addonName, callback, delay, opts)

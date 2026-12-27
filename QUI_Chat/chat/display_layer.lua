@@ -86,20 +86,11 @@ local function SaveFreePosition(win)
 end
 
 local ApplySavedGeometry
-local pendingGeometryRegen = false
-local regenWatcher
 
-local function EnsureRegenWatcher()
-    if regenWatcher or not _G.CreateFrame then return end
-    regenWatcher = CreateFrame("Frame")
-    regenWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-    regenWatcher:SetScript("OnEvent", function()
-        if not pendingGeometryRegen then return end
-        pendingGeometryRegen = false
-        for i = 1, #windows do
-            ApplySavedGeometry(windows[i])
-        end
-    end)
+local function ApplyAllSavedGeometry()
+    for i = 1, #windows do
+        ApplySavedGeometry(windows[i])
+    end
 end
 
 local function GeometryBlockedInCombat(win)
@@ -119,8 +110,7 @@ function ApplySavedGeometry(win)
     local wc = GetWindowsConfig()[win.id]
     if not wc or not win.container then return end
     if GeometryBlockedInCombat(win) then
-        pendingGeometryRegen = true
-        EnsureRegenWatcher()
+        ns.CombatQueue.Enqueue("Chat.WindowGeometry", ApplyAllSavedGeometry, "immediate", true)
         return
     end
     win.container:SetSize(wc.width or 430, wc.height or 190)

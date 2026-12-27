@@ -23,6 +23,25 @@ local function check(name, cond, detail)
     end
 end
 
+-- core/utils.lua gives every addon file ns.CombatQueue. The stub namespaces below
+-- get the same queue when they load their first file. Dispatching
+-- PLAYER_REGEN_ENABLED runs its immediate tier; laterFrames() runs the rest.
+local installCombatQueue = dofile("tools/_combat_queue.lua")
+local combatQueues = {}
+local function laterFrames()
+    for i = 1, #combatQueues do combatQueues[i].FlushDeferred() end
+end
+local function loadfile(path)
+    local chunk, err = _G.loadfile(path)
+    if not chunk then return nil, err end
+    return function(addonName, ns, ...)
+        if type(ns) == "table" and not ns.CombatQueue then
+            combatQueues[#combatQueues + 1] = installCombatQueue(ns)
+        end
+        return chunk(addonName, ns, ...)
+    end
+end
+
 local function readAll(path)
     local fh = assert(io.open(path, "rb"), "missing file: " .. path)
     local data = fh:read("*a")
@@ -529,6 +548,9 @@ do
     env.state.inCombat = false
     local regenFrame = env.frames[#env.frames]
     regenFrame:FireEvent("PLAYER_REGEN_ENABLED")
+    check("S3: the addon load stays out of the frame combat ends on",
+        not env.state.loaded["QUI_UnderlightAnglerHelper"])
+    laterFrames()
     check("S3: PLAYER_REGEN_ENABLED loads deferred QUI_UnderlightAnglerHelper",
         env.state.loaded["QUI_UnderlightAnglerHelper"] == true)
     env.cleanup()
@@ -753,6 +775,7 @@ do
                     f._scripts["OnEvent"](f, "PLAYER_REGEN_ENABLED")
                 end
             end
+            laterFrames()
             drainTimers()
         end
         return {
@@ -1104,6 +1127,7 @@ do
                 f._scripts["OnEvent"](f, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         local guard = 0
         while #timers > 0 and guard < 20 do
             guard = guard + 1
@@ -2433,7 +2457,7 @@ local function loadRealStateDriverManager()
             return mgr
         end,
     }, { __index = _G })
-    local chunk = assert(loadfile(
+    local chunk = assert(_G.loadfile(
         "tests/framexml/Interface/AddOns/Blizzard_RestrictedAddOnEnvironment/SecureStateDriver.lua"))
     setfenv(chunk, api)()
     local mgr = api.SecureStateDriverManager
@@ -2548,6 +2572,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         local guard = 0
         while #timers > 0 and guard < 20 do
             guard = guard + 1
@@ -2594,6 +2619,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         guard = 0
         while #timers > 0 and guard < 20 do
             guard = guard + 1
@@ -2874,6 +2900,7 @@ do
                 rf._scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         local guard = 0
         while #timers > 0 and guard < 20 do
             guard = guard + 1
@@ -2913,6 +2940,7 @@ do
                     rf._scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
                 end
             end
+            laterFrames()
             local g = 0
             while #timers > 0 and g < 20 do
                 g = g + 1
@@ -3109,7 +3137,7 @@ do
         setfenv(helperChunk, qolEnv)
         helperChunk(qolNS.Helpers)
 
-        local qolChunk = assert(loadfile("modules/qol/qol.lua"))
+        local qolChunk = assert(_G.loadfile("modules/qol/qol.lua"))
         setfenv(qolChunk, qolEnv)
         qolChunk("QUI", qolNS)
 
@@ -3252,6 +3280,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         local timersAfterRegen = #timers
         ns4.AddonLoader:QueueDeferredLoad("QUI_Bags", nil, false)
         check("S9h: same-frame QueueDeferredLoad after PLAYER_REGEN_ENABLED does NOT double-schedule drain",
@@ -3290,6 +3319,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         guard = 0
         while #timers > 0 and guard < 30 do
             guard = guard + 1
@@ -3320,6 +3350,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         guard = 0
         while #timers > 0 and guard < 30 do
             guard = guard + 1
@@ -3341,6 +3372,7 @@ do
                 rf.scripts.OnEvent(rf, "PLAYER_REGEN_ENABLED")
             end
         end
+        laterFrames()
         guard = 0
         while #timers > 0 and guard < 30 do
             guard = guard + 1
@@ -4153,6 +4185,7 @@ do
                     h._scripts["OnEvent"](h, ev)
                 end
             end
+            if ev == "PLAYER_REGEN_ENABLED" then laterFrames() end
         end
 
         -- Precondition: disabled reminders stay unloaded at eager login
@@ -4827,6 +4860,7 @@ do
                             h._scripts["OnEvent"](h, ev)
                         end
                     end
+                    if ev == "PLAYER_REGEN_ENABLED" then laterFrames() end
                 end,
                 getRealHidden = function() return realHiddenApplied end,
                 getRealUnhidden = function() return realUnhiddenApplied end,
@@ -7721,6 +7755,7 @@ do
             and complete(profile.spellReminders, "spellReminders") and profile.spellReminders.enabled == false
         env.H.combat = false
         env.H.emit("PLAYER_REGEN_ENABLED")
+        laterFrames()
         while #env.timers > 0 do table.remove(env.timers, 1)() end
         check("S11: a combat import fills both sections at once and loads the addon cleanly after combat",
             waiting and env.loads == 1 and env.creates() and #env.errors == 0,
@@ -8320,6 +8355,7 @@ do
         function env.endCombat()
             env.H.combat = false
             env.H.emit("PLAYER_REGEN_ENABLED")
+            laterFrames()
             while #env.timers > 0 do table.remove(env.timers, 1)() end
         end
         -- What the Add Spell button does; only a running, enabled module shows it.
