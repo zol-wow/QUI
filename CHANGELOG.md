@@ -4,6 +4,78 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.5.8-beta3 - 2026-12-28
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Added
+
+- **Click-to-Edit** (top-right **Click to Edit** in `/qui`, or `/qui pick`):
+  Click any live QUI element to open its setting. Alt-click cycles overlaps;
+  Right-click or Esc cancels.
+- **Settings Undo & Redo** (**Undo** / **Redo** in `/qui` footer, or
+  `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`): Global and group-scoped undo/redo
+  across settings pages.
+- **Conditional Spec & Activity Overrides** (**General > Overrides**):
+  Auto-switch profile and layout overrides by spec and activity with
+  layout-save protection.
+- **Gear & Talent Loadouts** (**Quality of Life > Loadouts**): Switch gear and
+  talent loadouts with delayed-update protection.
+- **Integrated Group Finder** (**Quality of Life > Group Finder**): Opt-in
+  Group Finder filters, helpers, and roster tools with privacy lifecycle
+  handling.
+- **Automatic Debuff Priority** (**Group Frames > Auras > Automatic Debuff
+  Priority**, or **Auras > Group Frames**): Ranked debuff priority across aura
+  strips while preserving private auras and pooled styles.
+- **Nameplate Debuff Conditions** (**Nameplates > Auras** or **Auras >
+  Nameplates** — add a tracked aura with **Health Bar Tint** & **Debuffs
+  (Harmful)**): Match active or missing debuffs with unified filters, tint
+  opacity, and stale-tint resets.
+- **Per-Icon Talent Conditions** (**Cooldown Manager > Entries** — pick an
+  Essential/Utility entry, then **Talent Conditions**): Show, hide, or style
+  icons by talents across combat and spec swaps.
+- **Party Interrupt Tracker** (**Gameplay > Combat > Party Interrupts**): Track
+  party interrupt cooldowns with nameplate integration and live spell/timer
+  updates.
+
+### Performance
+
+- **Faster login, `/reload`, and lower memory:** Split Options locales off
+  startup with an `enUS` fastpath; fixed `profile` LoD so disabled `QUI_*`
+  modules skip startup and deferred Layout Mode, Alts, and Blizzard LoD skins
+  until opened; replaced the login defaults walk with an O(1) fingerprint and
+  trimmed SavedVariables; staggered startup storage scanners and deferred
+  combat bag scans to remove the `+0.5 s` post-login freeze.
+- **Higher, steadier raid & Mythic+ FPS:** O(1) nameplate `UNIT_FLAGS` restyles
+  with precompiled debuff tints and zero steady-state allocations; gated unused
+  Group Frame events, stopped per-tick health relayouts, and cached debuff
+  priority and missing-aura containers; deduplicated `UNIT_AURA` with a secret
+  fastpath; scoped CDM aura rows and Unit Frame events while parking idle
+  mirror, HUD visibility, and ToT pollers; localized Action Bar lookups and
+  batched cooldown updates; pooled Damage Meter tables and parked idle Spell
+  Reminder tickers.
+- **Smoother combat-end transitions:** Consolidated 76 `PLAYER_REGEN_ENABLED`
+  listeners into a shared combat queue (frame-0 protected work, staggered
+  cosmetic work) with cached anchoring order and targeted subtree applies.
+- **Lower idle CPU & snappier UI:** Memoized pixel-scaling, font fallback, and
+  LibSharedMedia lookups; removed per-frame `OnUpdate` pollers on rounded
+  surfaces; parked idle tickers and disabled unit events; eliminated
+  first-keystroke Options search stalls and cached DB paths; cached Resource
+  Bar styles/dividers, pooled Bag/Bank/Guild slots with item-info caching, and
+  added a secret-safe Chat fastpath.
+
+### Fixed
+
+- **Inspect frame:** Fixed deferred combat blank titles, stale item-level
+  flashes, Guild-tab sizing/background restores, and roster-swap tracking
+  across chain pulls and unreadable GUIDs.
+- **Resource Bars & Bags:** Refused client textures/fonts are no longer
+  permanently cached, and resolved item levels survive Bag searches.
+- **Aura Browse:** Fixed "Add all" and row clicks during spell catalog updates.
+- **Combat & taint hardening:** Hardened anchoring/queue lockdown guards and
+  secret-value paths on Retail and Forever.
+
 ## v5.5.8-beta2 - 2026-12-21
 
 > **Beta release.** One download supports Retail 12.1.7 and experimental WoW
