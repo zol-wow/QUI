@@ -67,6 +67,10 @@ local function StyleRecipeCategory(row)
     end
 end
 
+local function StyleRecipeSelection(row)
+    SkinBase.SkinRowSelection(row, row.SelectedOverlay)
+end
+
 local function StyleScrollBoxRow(row)
     if not row then return end
     local node = row.GetElementData and row:GetElementData()
@@ -82,6 +86,7 @@ local function StyleScrollBoxRow(row)
     if not row.Label and not row.Text and not row.Icon and not row.GetTitleRegion then return end
 
     SkinBase.SkinScrollRow(row)
+    StyleRecipeSelection(row)
     SkinBase.LockPooledRowText(row, 4)
 
     local rowBd = SkinBase.GetBackdrop(row)
@@ -135,7 +140,8 @@ local function SkinTabs(frame)
     if frame.ProfessionsOverviewTab then
         SkinBase.SkinTab(frame.ProfessionsOverviewTab, frame, { hover = true })
     end
-    SkinBase.SkinTabGroup(frame.rightProfessionTabs, frame, { hover = true })
+    -- Checked profession shortcuts are independent of the footer TabSystem.
+    SkinBase.SkinTabGroup(frame.rightProfessionTabs, nil, { hover = true })
 end
 
 local function HookRecipeRowHover()
@@ -234,11 +240,7 @@ local function SkinOrdersPage(frame, sr, sg, sb, sa, bgr, bgg, bgb, bga)
         end
 
         local orderTabs = { browseFrame.PublicOrdersButton, browseFrame.GuildOrdersButton, browseFrame.NpcOrdersButton, browseFrame.PersonalOrdersButton }
-        for _, tab in ipairs(orderTabs) do
-            if tab then
-                SkinBase.SkinTab(tab, browseFrame, { hover = true })
-            end
-        end
+        SkinBase.SkinTabGroup(orderTabs, browseFrame, { hover = true })
     end
 
     local orderView = ordersPage.OrderView
@@ -271,26 +273,28 @@ local function SkinOrdersPage(frame, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     end
 end
 
-local function StyleSpecPoolTab(tab, owner)
-    if not tab or SkinBase.IsStyled(tab) then return end
-    SkinBase.SkinTab(tab, owner, { hover = true })
-    SkinBase.RefreshTabSelected(tab, owner)
+local function RefreshSpecTabs(specPage)
+    for tab in specPage.tabsPool:EnumerateActive() do
+        SkinBase.SkinTab(tab, specPage, { hover = true })
+    end
 end
 
 local function SkinSpecPoolTabs(specPage)
     local pool = specPage.tabsPool
     if not pool then return end
 
-    for tab in pool:EnumerateActive() do
-        StyleSpecPoolTab(tab, specPage)
-    end
+    RefreshSpecTabs(specPage)
 
     if not SkinBase.GetFrameData(specPage, "tabPoolHooked") then
-        hooksecurefunc(pool, "Acquire", function(self)
+        if specPage.SetSelectedTab then
+            hooksecurefunc(specPage, "SetSelectedTab", RefreshSpecTabs)
+        end
+        hooksecurefunc(pool, "Acquire", function()
+            if SkinBase.GetFrameData(specPage, "specRefreshPending") then return end
+            SkinBase.SetFrameData(specPage, "specRefreshPending", true)
             C_Timer.After(0, function()
-                for t in self:EnumerateActive() do
-                    StyleSpecPoolTab(t, specPage)
-                end
+                SkinBase.SetFrameData(specPage, "specRefreshPending", nil)
+                RefreshSpecTabs(specPage)
             end)
         end)
         SkinBase.SetFrameData(specPage, "tabPoolHooked", true)
@@ -736,6 +740,9 @@ end
 
 local function UpdateRecipeListColors(recipeList)
     if not recipeList then return end
+    if recipeList.ScrollBox and recipeList.ScrollBox.ForEachFrame then
+        recipeList.ScrollBox:ForEachFrame(StyleRecipeSelection)
+    end
     SkinBase.RefreshWidget(recipeList.SearchBox)
     SkinBase.RefreshWidget(recipeList.FilterDropdown)
 end
@@ -766,7 +773,7 @@ local function RefreshProfessionsColors()
     if frame.ProfessionsOverviewTab then
         SkinBase.RefreshTabGroup({ frame.ProfessionsOverviewTab }, frame)
     end
-    SkinBase.RefreshTabGroup(frame.rightProfessionTabs, frame)
+    SkinBase.RefreshTabGroup(frame.rightProfessionTabs, nil)
     if frame.BookPage then SkinBase.SkinFrameText(frame.BookPage, { recurse = true }) end
     SkinForeverProfessionOverview(frame)
 
@@ -790,11 +797,7 @@ local function RefreshProfessionsColors()
         SkinBase.RefreshWidget(bf.SearchButton)
         SkinBase.RefreshWidget(bf.FavoritesSearchButton)
         local orderTabs = { bf.PublicOrdersButton, bf.GuildOrdersButton, bf.NpcOrdersButton, bf.PersonalOrdersButton }
-        for _, tab in ipairs(orderTabs) do
-            if tab then
-                SkinBase.RefreshTabSelected(tab, bf)
-            end
-        end
+        SkinBase.RefreshTabGroup(orderTabs, bf)
         if ordersPage.OrderView then
             UpdatePanelColors(ordersPage.OrderView.OrderDetails, sr, sg, sb, sa, bgr, bgg, bgb, bga)
             UpdatePanelColors(ordersPage.OrderView.OrderInfo, sr, sg, sb, sa, bgr, bgg, bgb, bga)
@@ -861,13 +864,13 @@ local function StyleProfessionBookRow(row)
         backdrop:SetPoint("TOPLEFT", row, "TOPLEFT", -8, 4)
         backdrop:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 8, -6)
     end
-    for _, key in ipairs({ "professionName", "specialization", "missingHeader" }) do
+    SkinBase.SkinFontString(row.ProfessionName or row.professionName, { color = { 1, 1, 1, 1 } })
+    for _, key in ipairs({ "specialization", "missingHeader" }) do
         SkinBase.SkinFontString(row[key], { color = { 1, 1, 1, 1 } })
     end
-    for _, key in ipairs({ "rank", "missingText" }) do
-        SkinBase.SkinFontString(row[key], { color = { 0.85, 0.85, 0.85, 1 } })
-    end
-    local bar = row.statusBar
+    SkinBase.SkinFontString(row.Rank or row.rank, { color = { 0.85, 0.85, 0.85, 1 } })
+    SkinBase.SkinFontString(row.missingText, { color = { 0.85, 0.85, 0.85, 1 } })
+    local bar = row.StatusBar or row.statusBar
     if bar then
         SkinBase.StripTextures(bar)
         SkinBase.SkinStatusBar(bar)
@@ -903,6 +906,9 @@ StyleProfessionBook = function()
     if not SkinBase.IsSkinned(frame) then
         SkinBase.SkinWindow(frame)
         frame:HookScript("OnShow", StyleProfessionBook)
+        if type(frame.Update) == "function" then
+            hooksecurefunc(frame, "Update", StyleProfessionBook)
+        end
         if type(_G.ProfessionsBookFrame_Update) == "function" then
             hooksecurefunc("ProfessionsBookFrame_Update", StyleProfessionBook)
         end
@@ -930,9 +936,10 @@ StyleProfessionBook = function()
     SkinBase.ClampTextureHidden(_G.ProfessionsBookPage2, true)
     local title = frame.GetTitleText and frame:GetTitleText()
     SkinBase.SkinFontString(title, { color = { 1, 1, 1, 1 } })
+    local content = frame.ProfessionsContentFrame
     for _, name in ipairs({ "PrimaryProfession1", "PrimaryProfession2",
         "SecondaryProfession1", "SecondaryProfession2", "SecondaryProfession3" }) do
-        StyleProfessionBookRow(_G[name])
+        StyleProfessionBookRow(content and content[name] or _G[name])
     end
 end
 

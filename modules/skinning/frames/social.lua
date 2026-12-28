@@ -681,6 +681,7 @@ end
 
 local function SkinCommunityTab(tab)
     if not tab then return end
+    SkinBase.TrackCheckedTab(tab)
     SkinBase.SkinButton(tab, { strip = true, font = false, belowChildren = true })
     if tab.Icon then
         tab.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -692,14 +693,6 @@ local function SkinCommunityTab(tab)
     SkinBase.ClampTextureHidden(checked)
     local _, _, _, _, r, g, b = SkinBase.GetWindowColors()
     SkinBase.SetFrameData(tab, "bgColor", { r, g, b })
-    SkinBase.SetFrameData(tab, "tabChecked", tab.GetChecked and tab:GetChecked() or false)
-    if tab.SetChecked and not SkinBase.GetFrameData(tab, "qCommunityTabHooked") then
-        hooksecurefunc(tab, "SetChecked", function(self, selected)
-            SkinBase.SetFrameData(self, "tabChecked", selected)
-            SkinBase.RefreshTabSelected(self)
-        end)
-        SkinBase.SetFrameData(tab, "qCommunityTabHooked", true)
-    end
     SkinBase.RefreshTabSelected(tab)
 end
 

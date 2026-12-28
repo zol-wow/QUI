@@ -66,16 +66,7 @@ local function SkinBankTab(button)
         if type(button.RefreshVisuals) == "function" then
             hooksecurefunc(button, "RefreshVisuals", SkinBankTab)
         end
-        button:HookScript("OnEnter", function(self)
-            SkinBase.SetFrameData(self, "qBankTabHover", true)
-            RefreshBankTab(self)
-        end)
-        local function clearHover(self)
-            SkinBase.SetFrameData(self, "qBankTabHover", false)
-            RefreshBankTab(self)
-        end
-        button:HookScript("OnLeave", clearHover)
-        button:HookScript("OnHide", clearHover)
+        SkinBase.HookHover(button, RefreshBankTab, "qBankTabHover")
         SkinBase.SetFrameData(button, "qBankTabHooked", true)
     end
     RefreshBankTab(button)
@@ -137,16 +128,7 @@ local function SkinBankSort(button)
         SkinBase.RoundIconTexture(button, highlight)
     end
     if not SkinBase.GetFrameData(button, "qBankSortHooked") then
-        button:HookScript("OnEnter", function(self)
-            SkinBase.SetFrameData(self, "qBankTabHover", true)
-            RefreshBankTab(self)
-        end)
-        local function clearHover(self)
-            SkinBase.SetFrameData(self, "qBankTabHover", false)
-            RefreshBankTab(self)
-        end
-        button:HookScript("OnLeave", clearHover)
-        button:HookScript("OnHide", clearHover)
+        SkinBase.HookHover(button, RefreshBankTab, "qBankTabHover")
         SkinBase.SetFrameData(button, "qBankSortHooked", true)
     end
     RefreshBankTab(button)
@@ -1020,7 +1002,9 @@ local function RefreshGuildBankTab(button)
     if not backdrop then return end
     local r, g, b, a = SkinBase.GetWindowColors()
     if button:GetChecked() then r, g, b, a = SkinBase.GetSkinColors() end
+    SkinBase.SetFrameData(button, "windowColor", { r, g, b, a })
     SkinBase.SetBackdropColors(backdrop, { r, g, b, a }, nil)
+    if SkinBase.GetFrameData(button, "qHover") then SkinBase.SetRowHovered(button, true) end
 end
 
 local function RefreshGuildIcon(button)
@@ -1050,14 +1034,7 @@ local function SkinGuildIcon(button)
     SkinBase.GetBackdrop(button):SetFrameLevel(math.max(0, button:GetFrameLevel() - 1))
     SkinBase.RoundIconTexture(button, icon)
     if not SkinBase.GetFrameData(button, "qGuildIconStyled") then
-        button:HookScript("OnEnter", function(self)
-            SkinBase.SetFrameData(self, "qGuildIconHover", true)
-            RefreshGuildIcon(self)
-        end)
-        button:HookScript("OnLeave", function(self)
-            SkinBase.SetFrameData(self, "qGuildIconHover", false)
-            RefreshGuildIcon(self)
-        end)
+        SkinBase.HookHover(button, RefreshGuildIcon, "qGuildIconHover")
         if type(button.UpdateSelectedTexture) == "function" then
             hooksecurefunc(button, "UpdateSelectedTexture", RefreshGuildIcon)
         end
@@ -1194,7 +1171,6 @@ local function SkinGuildBankContents(frame)
             SkinBase.ClampTextureHidden(button.GetCheckedTexture and button:GetCheckedTexture(), true)
             if not SkinBase.GetFrameData(button, "qGuildTabChecked") then
                 hooksecurefunc(button, "SetChecked", RefreshGuildBankTab)
-                button:HookScript("OnLeave", RefreshGuildBankTab)
                 SkinBase.SetFrameData(button, "qGuildTabChecked", true)
             end
             RefreshGuildBankTab(button)
@@ -1276,7 +1252,7 @@ local function SkinTrainerRow(row)
     if not row or not IsSettingEnabled("skinTrainer") then return end
     local icon = row.icon
     for _, region in ipairs({ row:GetRegions() }) do
-        if region ~= icon and region ~= row.lock and region ~= row.disabledBG
+        if region ~= icon and region ~= row.lock and region ~= row.disabledBG and region ~= row.selectedTex
             and region.GetObjectType and region:GetObjectType() == "Texture" then
             SkinBase.ClampTextureHidden(region, true)
         end
@@ -1284,6 +1260,7 @@ local function SkinTrainerRow(row)
     local sr, sg, sb, sa = SkinBase.GetWindowColors()
     local r, g, b, a = SkinBase.GetDepthColor("ROW")
     SkinBase.CreateBackdrop(row, sr, sg, sb, sa * 0.5, r, g, b, a, 4)
+    SkinBase.SkinRowSelection(row, row.selectedTex)
     if row.selectedTex and row.selectedTex:IsShown() then
         local ar, ag, ab, aa = SkinBase.GetSkinColors()
         SkinBase.SetBackdropColors(SkinBase.GetBackdrop(row), { ar, ag, ab, aa }, nil)

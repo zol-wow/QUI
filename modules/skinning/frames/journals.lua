@@ -1104,18 +1104,14 @@ end
 local function SkinEncounterSearchRow(row)
     if not row then return end
     SkinBase.ClampTextureHidden(row.iconFrame, true, { preserveLayout = true })
-    SkinBase.SkinButton(row, { font = false, hover = not row.selectedTexture, radius = 3 })
+    SkinBase.SkinButton(row, { font = false, radius = 3 })
     SkinBase.RefreshWidget(row)
     SkinBase.RoundIconTexture(row, row.icon)
     SkinBase.SkinFontString(row.name, { color = { 0.95, 0.95, 0.95, 1 } })
     SkinBase.SkinFontString(row.text, { color = { 0.95, 0.95, 0.95, 1 } })
     SkinBase.SkinFontString(row.path, { color = { 0.75, 0.75, 0.75, 1 } })
     SkinBase.SkinFontString(row.resultType, { color = { 0.75, 0.75, 0.75, 1 } })
-    if row.selectedTexture then
-        local r, g, b = SkinBase.GetSkinColors()
-        row.selectedTexture:SetColorTexture(r, g, b, 0.18)
-        SkinBase.RoundBarTexture(row, row.selectedTexture)
-    end
+    SkinBase.SkinRowSelection(row, row.selectedTexture)
 end
 
 local function SkinEncounterSearch(frame)
@@ -1280,17 +1276,7 @@ local function SkinEncounterJournalContents(frame)
             local tab = info[key]
             if tab then
                 SkinBase.SkinButton(tab, { font = false })
-                local line = SkinBase.GetFrameData(tab, "qEncounterSelectedLine")
-                if not line then
-                    line = tab:CreateTexture(nil, "OVERLAY")
-                    line:SetPoint("TOPRIGHT", tab, "TOPRIGHT", -1, -5)
-                    line:SetPoint("BOTTOMRIGHT", tab, "BOTTOMRIGHT", -1, 5)
-                    line:SetWidth(SkinBase.GetPixelSize(tab, 1))
-                    SkinBase.SetFrameData(tab, "qEncounterSelectedLine", line)
-                end
-                local r, g, b = SkinBase.GetSkinColors()
-                line:SetColorTexture(r, g, b, 1)
-                line:SetShown(tab.selected and tab.selected:IsShown() or false)
+                SkinBase.RefreshSideTabSelected(tab, tab.selected and tab.selected:IsShown(), "RIGHT", -1, 5)
             end
         end
         if info.instanceButton then
@@ -1572,7 +1558,9 @@ local function StyleCollectionPage(page)
     StyleCollectionPaging(page.PagingFrame)
     StyleCollectionNeutralLabel(page.MountCount and page.MountCount.Label)
     StyleCollectionNeutralLabel(page.PetCount and page.PetCount.Label)
-    local progress = page.progressBar
+    -- Forever uses a count frame under the same key as Retail's status bar.
+    local tracker = page.ProgressTracker
+    local progress = tracker and tracker.isBar and tracker or page.progressBar
     if progress then
         SkinBase.ClampTextureHidden(progress.border)
         SkinBase.SkinStatusBar(progress)
@@ -1584,12 +1572,12 @@ end
 local function StyleCollectionListRow(row)
     if not row then return end
     SkinBase.ClampTextureHidden(row.background)
-    SkinBase.ClampTextureHidden(row.selectedTexture, true)
     SkinBase.ClampTextureHidden(row.Background)
-    SkinBase.ClampTextureHidden(row.SelectedTexture, true)
+    local selection = row.selectedTexture or row.SelectedTexture
+    SkinBase.SkinRowSelection(row, selection)
     SkinBase.ClampTextureHidden(row.HighlightTexture)
     SkinBase.ClampTextureHidden(row.GetHighlightTexture and row:GetHighlightTexture())
-    local selected = row.selected or (row.selectedTexture and row.selectedTexture:IsShown()) or SkinBase.GetFrameData(row, "qCollectionSelected") or (row.GetChecked and row:GetChecked())
+    local selected = row.selected or (selection and selection:IsShown()) or (row.GetChecked and row:GetChecked())
     local sr, sg, sb, sa = SkinBase.GetWindowColors()
     local r, g, b, a = SkinBase.GetDepthColor("ROW")
     SkinBase.CreateBackdrop(row, sr, sg, sb, selected and sa or sa * 0.4, r, g, b, a, 4)
@@ -1852,10 +1840,7 @@ local function HookCollectionUpdates()
     if mixin and not SkinBase.GetFrameData(mixin, "qCollectionStyleHooked") then
         if mixin.Init then hooksecurefunc(mixin, "Init", StyleCollectionListRow) end
         if mixin.SetSelected then
-            hooksecurefunc(mixin, "SetSelected", function(row, selected)
-                SkinBase.SetFrameData(row, "qCollectionSelected", selected)
-                StyleCollectionListRow(row)
-            end)
+            hooksecurefunc(mixin, "SetSelected", function(row) StyleCollectionListRow(row) end)
         end
         SkinBase.SetFrameData(mixin, "qCollectionStyleHooked", true)
     end
@@ -1958,13 +1943,15 @@ local function SkinCollections()
     local frame = _G.CollectionsJournal
     if not frame or SkinBase.IsSkinned(frame) then return end
     SkinBase.SkinButtonFrameTemplate(frame)
+    -- CollectionsJournal_SetTab selects on the container, but docks to the journal.
+    local owner = frame.TabContainer or frame
     local tabs = frame.TabContainer and frame.TabContainer.Tabs
         or SkinBase.CollectNumberedTabs("CollectionsJournal", 6)
     -- Forever owns a vertical icon-tab container; Retail uses bottom text tabs.
     if ns.Client and ns.Client.isForever then
-        SkinBase.SkinTabGroup(tabs, frame, { hover = true })
+        SkinBase.SkinTabGroup(tabs, owner, { hover = true })
     else
-        SkinBase.SkinTabGroup(tabs, frame, { resizeToText = true, dockBottom = true })
+        SkinBase.SkinTabGroup(tabs, owner, { resizeToText = true, dockBottom = true, dockOwner = frame })
     end
     HookCollectionsText(frame)
     StyleCollectionsControls()
@@ -1978,7 +1965,7 @@ local function RefreshCollections()
     RefreshBackdropColors(frame)
     local tabs = frame.TabContainer and frame.TabContainer.Tabs
         or SkinBase.CollectNumberedTabs("CollectionsJournal", 6)
-    SkinBase.RefreshTabGroup(tabs, frame)
+    SkinBase.RefreshTabGroup(tabs, frame.TabContainer or frame)
     HookCollectionsText(frame)
     StyleCollectionsControls()
 end

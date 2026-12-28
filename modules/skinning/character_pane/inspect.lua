@@ -382,7 +382,13 @@ RefreshInspectUnitAfterRosterUpdate = function()
                 ns.SafeCallMethod("best-effort-style", InspectFrame, "SetTitle", name)
             end
         end
-        if type(_G.InspectFrame_UpdateTabs) == "function" then
+        if type(InspectFrame.UpdateTabs) == "function" then
+            -- Our post-hook uses Blizzard's call as an INSPECT_READY signal.
+            -- A roster-only refresh must leave the pending answer unchanged.
+            local taken = inspectAnswerTaken
+            ns.SafeCallMethodIfPresent("best-effort-style", InspectFrame, "UpdateTabs")
+            inspectAnswerTaken = taken
+        elseif type(_G.InspectFrame_UpdateTabs) == "function" then
             ns.SafeCall("best-effort-style", _G.InspectFrame_UpdateTabs)
         end
     end

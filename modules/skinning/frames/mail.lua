@@ -184,11 +184,13 @@ end
 local function SkinInboxArtwork()
     HideMailArtwork(_G.InboxFrameBg)
     SkinMailTitle(_G.MailFrame)
-    SkinMailLabels(_G.InboxPrevPageButton)
-    SkinMailLabels(_G.InboxNextPageButton)
-
-    if _G.InboxPrevPageButton then SkinBase.SkinNextPrevButton(_G.InboxPrevPageButton, "prev") end
-    if _G.InboxNextPageButton then SkinBase.SkinNextPrevButton(_G.InboxNextPageButton, "next") end
+    local inbox = _G.InboxFrame
+    local prevButton = inbox and inbox.PrevPageButton or _G.InboxPrevPageButton
+    local nextButton = inbox and inbox.NextPageButton or _G.InboxNextPageButton
+    SkinMailLabels(prevButton)
+    SkinMailLabels(nextButton)
+    if prevButton then SkinBase.SkinNextPrevButton(prevButton, "prev") end
+    if nextButton then SkinBase.SkinNextPrevButton(nextButton, "next") end
 end
 
 local function SkinMailItems()
@@ -380,9 +382,17 @@ end
 
 local function HookMailRefreshes()
     if mailRefreshHooksInstalled then return end
-    if _G.InboxFrame_Update then hooksecurefunc("InboxFrame_Update", SkinMailItems) end
+    if _G.InboxFrame and type(_G.InboxFrame.Update) == "function" then
+        hooksecurefunc(_G.InboxFrame, "Update", SkinMailItems)
+    elseif _G.InboxFrame_Update then
+        hooksecurefunc("InboxFrame_Update", SkinMailItems)
+    end
     if _G.SendMailFrame_Update then hooksecurefunc("SendMailFrame_Update", SkinSendMailControls) end
-    if _G.OpenMail_Update then hooksecurefunc("OpenMail_Update", SkinOpenMailFrame) end
+    if _G.OpenMailFrame and type(_G.OpenMailFrame.Update) == "function" then
+        hooksecurefunc(_G.OpenMailFrame, "Update", SkinOpenMailFrame)
+    elseif _G.OpenMail_Update then
+        hooksecurefunc("OpenMail_Update", SkinOpenMailFrame)
+    end
     mailRefreshHooksInstalled = true
 end
 

@@ -574,20 +574,10 @@ local function SkinLegacySideTabs()
                     SkinBase.RoundIconTexture(tab, texture)
                 end
             end
-            local marker = SkinBase.GetFrameData(tab, "qLegacySideTabMarker")
-            if not marker then
-                marker = tab:CreateTexture(nil, "OVERLAY")
-                SkinBase.SetFrameData(tab, "qLegacySideTabMarker", marker)
-                SkinBase.RegisterScaleRefresh(tab, "legacySideTab", SkinLegacySideTabs)
-            end
             local px = SkinBase.GetPixelSize(tab, 1)
-            marker:SetColorTexture(ar, ag, ab, 1)
-            marker:SetWidth(px)
-            marker:ClearAllPoints()
-            marker:SetPoint("TOPLEFT", tab, "TOPLEFT", px, -px)
-            marker:SetPoint("BOTTOMLEFT", tab, "BOTTOMLEFT", px, px)
-            marker:SetShown(tab.SelectedTexture:IsShown())
+            SkinBase.RefreshSideTabSelected(tab, tab.SelectedTexture:IsShown(), "LEFT", px, px)
             if not SkinBase.GetFrameData(tab, "qLegacySideTabHooked") then
+                SkinBase.RegisterScaleRefresh(tab, "legacySideTab", SkinLegacySideTabs)
                 hooksecurefunc(tab, "SetChecked", SkinLegacySideTabs)
                 SkinBase.SetFrameData(tab, "qLegacySideTabHooked", true)
             end
@@ -794,14 +784,9 @@ local function StyleLegacyChallengeCard(button)
             if disabled then disabled:SetVertexColor(ar * 0.5, ag * 0.5, ab * 0.5, 1) end
         end
         if not SkinBase.GetFrameData(tracked, "qLegacyTrackedHooked") then
-            tracked:HookScript("OnEnter", function()
-                SkinBase.SetFrameData(tracked, "qLegacyTrackedHover", true)
+            SkinBase.HookHover(tracked, function()
                 StyleLegacyChallengeCard(button)
-            end)
-            tracked:HookScript("OnLeave", function()
-                SkinBase.SetFrameData(tracked, "qLegacyTrackedHover", false)
-                StyleLegacyChallengeCard(button)
-            end)
+            end, "qLegacyTrackedHover")
             tracked:HookScript("OnDisable", function()
                 SkinBase.SetFrameData(tracked, "qLegacyTrackedHover", false)
                 StyleLegacyChallengeCard(button)

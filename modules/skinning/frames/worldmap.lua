@@ -259,19 +259,16 @@ local function StyleQuestTab(tab)
         join:SetWidth(10)
         join.Fill = join:CreateTexture(nil, "BACKGROUND")
         join.Fill:SetAllPoints()
-        join.Edge = tab:CreateTexture(nil, "OVERLAY")
-        join.Edge:SetPoint("TOPRIGHT", tab, "TOPRIGHT", 0, -5)
-        join.Edge:SetPoint("BOTTOMRIGHT", tab, "BOTTOMRIGHT", 0, 5)
-        join.Edge:SetWidth(1 / tab:GetEffectiveScale())
         SkinBase.SetFrameData(tab, "mapTabJoin", join)
     end
     join.Fill:SetColorTexture(r, g, b, 1)
-    local ar, ag, ab = SkinBase.GetSkinColors()
-    join.Edge:SetColorTexture(ar, ag, ab, 1)
-    join.Edge:SetShown(selected and true or false)
+    join.Edge = SkinBase.RefreshSideTabSelected(tab, selected, "RIGHT", 0, 5)
+    if SkinBase.GetFrameData(tab, "qMapTabHover") then
+        local ar, ag, ab = SkinBase.GetSkinColors()
+        SkinBase.GetBackdrop(tab):SetBackdropBorderColor(SkinBase.HoverBrightenColor(ar, ag, ab, 1))
+    end
     if not SkinBase.GetFrameData(tab, "mapTabHooked") then
-        tab:HookScript("OnEnter", function(owner) StyleQuestTab(owner) end)
-        tab:HookScript("OnLeave", function(owner) StyleQuestTab(owner) end)
+        SkinBase.HookHover(tab, StyleQuestTab, "qMapTabHover")
         if type(tab.SetChecked) == "function" then
             hooksecurefunc(tab, "SetChecked", function(owner) StyleQuestTab(owner) end)
         end
