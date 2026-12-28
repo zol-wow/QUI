@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Every enUS parser must agree with a real Lua load.
-
-Three parsers read core/locale/enUS.lua: translate_delta.read_enus (regex),
-assemble_mt.read_enus (a DIFFERENT regex), and the real-Lua loader used by the
-overlay migration. Two of them once disagreed -- translate_delta's pattern used
-`.` without re.DOTALL, so it dropped every pair whose VALUE contained an
-embedded newline, and the 7 keys it lost were never translated in any locale.
+"""Every enUS parser must agree with a real Lua load across runtime + options.
 
 Run: python3 tools/i18n/test_enus_parser_agreement.py
 """
@@ -16,12 +10,19 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from assemble_mt import read_enus as read_assemble      # noqa: E402
-from translate_delta import read_enus as read_delta, lua_bin   # noqa: E402
+from translate_delta import (                           # noqa: E402
+    BUCKETS, enus_path, lua_bin, read_enus as read_delta, read_enus_keys,
+)
+from translate_gpt_codex import read_enus as read_codex  # noqa: E402
 
-LUA_COUNT = r'''
+
+LUA_COUNT_BUCKET = r'''
+GetLocale = function() return "__extract__" end
+QUIDB = nil
 local ns = {}
-assert(loadfile("core/locale/enUS.lua"))("QUI", ns)
-local d = ns.LocaleData.enUS or ns.LocaleData.keys
+assert(loadfile("%s"))("QUI", ns)
+local d = ns.LocaleData and (ns.LocaleData.keys or ns.LocaleData.optionsKeys or ns.LocaleData.enUS)
+assert(type(d) == "table", "missing key table")
 local n = 0
 for _ in pairs(d) do n = n + 1 end
 print(n)
@@ -29,22 +30,42 @@ print(n)
 
 
 def main():
-    # lua_bin() resolves $LUA, then lua5.1, then lua on PATH -- the same
-    # resolution translate_delta.py and tools/test.sh already use. A
-    # hardcoded "lua5.1" here would redden CI, which provisions only
-    # `lua`/`luac` (see the LUA constant's docstring in translate_delta.py).
-    truth = int(subprocess.run(
-        [lua_bin(), "-e", LUA_COUNT], capture_output=True, text=True, check=True
-    ).stdout.strip())
-
-    delta = len(read_delta())
-    assemble = len(read_assemble())
-
     failures = []
-    if delta != truth:
-        failures.append(f"translate_delta.read_enus() -> {delta}, real Lua -> {truth}")
-    if assemble != truth:
-        failures.append(f"assemble_mt.read_enus() -> {assemble}, real Lua -> {truth}")
+    truth_total = 0
+    bucket_sets = {}
+
+    for bucket in BUCKETS:
+        path = enus_path(bucket)
+        truth = int(subprocess.run(
+            [lua_bin(), "-e", LUA_COUNT_BUCKET % path],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip())
+        truth_total += truth
+
+        delta_bucket = read_delta(bucket=bucket)
+        lua_keys = read_enus_keys(bucket=bucket)
+        bucket_sets[bucket] = set(lua_keys)
+
+        if len(delta_bucket) != truth:
+            failures.append(
+                f"translate_delta.read_enus(bucket={bucket!r}) -> {len(delta_bucket)}, real Lua -> {truth}")
+        if set(delta_bucket.keys()) != set(lua_keys):
+            failures.append(f"translate_delta.read_enus(bucket={bucket!r}) key set differs from Lua load")
+
+    overlap = bucket_sets["runtime"] & bucket_sets["options"]
+    if overlap:
+        failures.append(f"runtime and options buckets overlap on {len(overlap)} key(s)")
+
+    delta_all = len(read_delta())
+    assemble_all = len(read_assemble())
+    codex_all = len(read_codex())
+
+    if delta_all != truth_total:
+        failures.append(f"translate_delta.read_enus() -> {delta_all}, real Lua -> {truth_total}")
+    if assemble_all != truth_total:
+        failures.append(f"assemble_mt.read_enus() -> {assemble_all}, real Lua -> {truth_total}")
+    if codex_all != truth_total:
+        failures.append(f"translate_gpt_codex.read_enus() -> {codex_all}, real Lua -> {truth_total}")
 
     if failures:
         print("FAIL: enUS parsers disagree with a real Lua load", file=sys.stderr)
@@ -52,7 +73,8 @@ def main():
             print("  " + f, file=sys.stderr)
         return 1
 
-    print(f"OK: test_enus_parser_agreement ({truth} keys, all parsers agree)")
+    print(f"OK: test_enus_parser_agreement ({truth_total} keys = "
+          f"{len(bucket_sets['runtime'])} runtime + {len(bucket_sets['options'])} options, all parsers agree)")
     return 0
 
 

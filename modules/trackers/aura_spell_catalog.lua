@@ -156,36 +156,148 @@ local function RecordAllUnits()
 end
 
 local eventFrame
+local auraListening = false
+local useAuraEvents = false
+local focusAuraFrame = nil
+local fullSweepPending = false
+local fullSweepTimer = nil
+local lastFullSweepAt = -100
+local FULL_SWEEP_DELAY = 1.5
+local FULL_SWEEP_COOLDOWN = 5.0
+
+local function OnAuraEvent(unit)
+    -- A secret unit token can neither index the scan set nor be
+    -- scanned; there is nothing to defer to, so the event is dropped.
+    if WoW_IsSecretValue and WoW_IsSecretValue(unit) then
+        return -- @secret-policy: reject-secret-value — secret unit token, nothing to scan
+    end
+    if SCAN_UNIT_SET[unit] then
+        RecordUnit(unit)
+    end
+end
+
+local function OnFocusAuraEvent()
+    RecordUnit("focus")
+end
+
+local function SetAuraRecordingActive(active)
+    if active == auraListening or not eventFrame then return end
+    auraListening = active
+    if active then
+        if useAuraEvents and ns.AuraEvents and ns.AuraEvents.Subscribe then
+            ns.AuraEvents:Subscribe("all", OnAuraEvent)
+            if not focusAuraFrame then
+                focusAuraFrame = CreateFrame("Frame")
+                focusAuraFrame:SetScript("OnEvent", OnFocusAuraEvent)
+            end
+            if focusAuraFrame.RegisterUnitEvent then
+                focusAuraFrame:RegisterUnitEvent("UNIT_AURA", "focus")
+            else
+                focusAuraFrame:RegisterEvent("UNIT_AURA")
+            end
+        else
+            eventFrame:RegisterEvent("UNIT_AURA")
+        end
+        eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+        eventFrame:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    else
+        if useAuraEvents and ns.AuraEvents and ns.AuraEvents.Unsubscribe then
+            ns.AuraEvents:Unsubscribe("all", OnAuraEvent)
+            if focusAuraFrame and focusAuraFrame.UnregisterEvent then
+                focusAuraFrame:UnregisterEvent("UNIT_AURA")
+            end
+        elseif eventFrame.UnregisterEvent then
+            eventFrame:UnregisterEvent("UNIT_AURA")
+        end
+        if eventFrame.UnregisterEvent then
+            eventFrame:UnregisterEvent("PLAYER_TARGET_CHANGED")
+            eventFrame:UnregisterEvent("PLAYER_FOCUS_CHANGED")
+        end
+    end
+end
+
+local function CancelPendingFullSweep()
+    fullSweepPending = false
+    if fullSweepTimer and fullSweepTimer.Cancel then
+        fullSweepTimer:Cancel()
+    end
+    fullSweepTimer = nil
+end
+
+local function RunDeferredFullSweep()
+    fullSweepPending = false
+    fullSweepTimer = nil
+    if not AurasReadable() then return end
+    local now = type(GetTime) == "function" and GetTime() or 0
+    local remaining = FULL_SWEEP_COOLDOWN - (now - lastFullSweepAt)
+    if remaining > 0 then
+        if C_Timer and C_Timer.NewTimer then
+            fullSweepPending = true
+            fullSweepTimer = C_Timer.NewTimer(remaining, RunDeferredFullSweep)
+        elseif C_Timer and C_Timer.After then
+            fullSweepPending = true
+            C_Timer.After(remaining, RunDeferredFullSweep)
+        end
+        return
+    end
+    lastFullSweepAt = now
+    for unit in pairs(lastScan) do lastScan[unit] = nil end
+    RecordAllUnits()
+end
+
+local function ScheduleFullSweep()
+    if not AurasReadable() then return end
+    local now = type(GetTime) == "function" and GetTime() or 0
+    local remaining = FULL_SWEEP_COOLDOWN - (now - lastFullSweepAt)
+    local delay = math.max(FULL_SWEEP_DELAY, remaining)
+    if C_Timer and C_Timer.NewTimer then
+        if fullSweepPending then return end
+        fullSweepPending = true
+        fullSweepTimer = C_Timer.NewTimer(delay, RunDeferredFullSweep)
+    elseif C_Timer and C_Timer.After then
+        if fullSweepPending then return end
+        fullSweepPending = true
+        C_Timer.After(delay, RunDeferredFullSweep)
+    elseif remaining <= 0 then
+        RunDeferredFullSweep()
+    end
+end
 
 function Catalog.Init()
     if eventFrame then return end
     eventFrame = CreateFrame("Frame")
-    eventFrame:RegisterEvent("UNIT_AURA")
-    eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
-    eventFrame:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    useAuraEvents = ns.AuraEvents ~= nil
+        and type(ns.AuraEvents.Subscribe) == "function"
+        and type(ns.AuraEvents.Unsubscribe) == "function"
+    eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
     eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     eventFrame:SetScript("OnEvent", function(_, event, arg1)
         if event == "UNIT_AURA" then
-            -- A secret unit token can neither index the scan set nor be
-            -- scanned; there is nothing to defer to, so the event is dropped.
-            if WoW_IsSecretValue and WoW_IsSecretValue(arg1) then
-                return -- @secret-policy: reject-secret-value — secret unit token, nothing to scan
-            end
-            if SCAN_UNIT_SET[arg1] then
-                RecordUnit(arg1)
-            end
+            OnAuraEvent(arg1)
         elseif event == "PLAYER_TARGET_CHANGED" then
             RecordUnit("target")
         elseif event == "PLAYER_FOCUS_CHANGED" then
             RecordUnit("focus")
+        elseif event == "PLAYER_REGEN_DISABLED" then
+            CancelPendingFullSweep()
+            SetAuraRecordingActive(false)
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            SetAuraRecordingActive(true)
+            -- Defer post-combat pickup of boss debuffs off the combat-end spike frame.
+            ScheduleFullSweep()
         else
-            -- Regen/world events: sweep everything (post-combat pickup of
-            -- boss debuffs that outlive the fight).
-            for unit in pairs(lastScan) do lastScan[unit] = nil end
-            RecordAllUnits()
+            -- World entry: resume if out of combat and defer initial sweep.
+            if not (InCombatLockdown and InCombatLockdown()) then
+                SetAuraRecordingActive(true)
+                ScheduleFullSweep()
+            end
         end
     end)
+
+    if not (InCombatLockdown and InCombatLockdown()) then
+        SetAuraRecordingActive(true)
+    end
 end
 
 -- Section builders -----------------------------------------------------------

@@ -235,12 +235,7 @@ local function CarryPowerBarWidgetContainer()
     if not container or not QUIAltPowerBar then return end
 
     if InCombatLockdown() then
-        local waiter = CreateFrame("Frame")
-        waiter:RegisterEvent("PLAYER_REGEN_ENABLED")
-        waiter:SetScript("OnEvent", function(self)
-            self:UnregisterAllEvents()
-            CarryPowerBarWidgetContainer()
-        end)
+        ns.CombatQueue.Enqueue("PowerBarAlt.WidgetContainer", CarryPowerBarWidgetContainer, "immediate")
         return
     end
 

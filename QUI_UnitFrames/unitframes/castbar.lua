@@ -32,29 +32,70 @@ function QUI_Castbar:SetHelpers(helpers)
     Helpers = helpers or {}
 end
 
-local function UpdateTimerDrivenTimeText(self)
-    if not self.timeText then return end
+local TIMER_TEXT_POLL_INTERVAL = 0.05
+
+local function IsRegionShown(region)
+    if not region then return false end
+    if not region.IsShown then return true end
+    local shown = region:IsShown()
+    if IsSecretValue(shown) then
+        return true -- @secret-policy: fail-open-active
+    end
+    return shown == true
+end
+
+local function UpdateTimerDrivenTimeText(self, elapsed)
+    local timeText = self.timeText
+    if not timeText then return end
+    if not IsRegionShown(timeText) then return end
+
     local obj = self.durationObj
     if IsSecretValue(obj) then
         if not self._timeTextClearedForSecretDuration then
-            self.timeText:SetText("")
+            timeText:SetText("")
             self._timeTextClearedForSecretDuration = true -- @secret-policy: empty-text-degrade
+            self._lastTextRounded = nil -- @secret-policy: empty-text-degrade
         end
         return
     end
     self._timeTextClearedForSecretDuration = nil
-    if obj then
-        if self._durationGetterObj ~= obj then
-            self._durationGetter = obj.GetRemainingDuration or obj.GetRemaining
-            self._durationGetterObj = obj
+    if not obj then return end
+
+    if elapsed ~= nil and self._timerTextThrottle ~= nil then
+        self._timerTextThrottle = self._timerTextThrottle + elapsed
+        if self._timerTextThrottle < TIMER_TEXT_POLL_INTERVAL then
+            return
         end
-        local getter = self._durationGetter
-        if getter then
-            local ok, rem = pcall(getter, obj)
-            if ok then
-                self.timeText:SetFormattedText("%.1f", rem)
+        self._timerTextThrottle = 0
+    else
+        self._timerTextThrottle = 0
+    end
+
+    if self._durationGetterObj ~= obj then
+        self._durationGetter = obj.GetRemainingDuration or obj.GetRemaining
+        self._durationGetterObj = obj
+    end
+    local getter = self._durationGetter
+    if getter then
+        self._timeTextClearedForMissingGetter = nil
+        local ok, rem = pcall(getter, obj)
+        if ok then
+            if IsSecretValue(rem) then
+                self._lastTextRounded = nil -- @secret-policy: sink-forward
+                timeText:SetFormattedText("%.1f", rem) -- @secret-policy: sink-forward
+            elseif type(rem) == "number" then
+                local clamped = rem < 0 and 0 or rem
+                local rounded = math_floor(clamped * 10 + 0.5)
+                if rounded ~= self._lastTextRounded then
+                    self._lastTextRounded = rounded
+                    timeText:SetFormattedText("%.1f", rounded / 10)
+                end
             end
         end
+    elseif self._lastTextRounded ~= nil or not self._timeTextClearedForMissingGetter then
+        timeText:SetText("")
+        self._lastTextRounded = nil
+        self._timeTextClearedForMissingGetter = true
     end
 end
 
@@ -78,7 +119,19 @@ local function GetUnitClassColor(unit)
 end
 
 local function TruncateName(name, maxLength)
-    return Helpers.TruncateName and Helpers.TruncateName(name, maxLength) or name
+    if IsSecretValue(name) then
+        return name -- @secret-policy: sink-forward
+    end
+    if Helpers.TruncateName then
+        local truncated = Helpers.TruncateName(name, maxLength)
+        if IsSecretValue(truncated) then
+            return truncated -- @secret-policy: sink-forward
+        end
+        if truncated ~= nil then
+            return truncated
+        end
+    end
+    return name
 end
 
 local function GetGeneralSettings()
@@ -215,16 +268,24 @@ local function GetCastSettings(unitKey)
 end
 
 local function UpdateThrottledText(castbar, elapsed, text, value)
-    castbar.textThrottle = (castbar.textThrottle or 0) + elapsed
-    if castbar.textThrottle >= 0.1 then
-        castbar.textThrottle = 0
-        if text then
-            local rounded = math_floor(value * 10)
-            if rounded ~= castbar._lastTextRounded then
-                castbar._lastTextRounded = rounded
-                text:SetFormattedText("%.1f", value)
-            end
+    if not text then return false end
+    if not IsRegionShown(text) then return false end
+    if IsSecretValue(value) then
+        castbar._secretTextThrottle = (castbar._secretTextThrottle or 0) + (elapsed or 0)
+        if castbar._secretTextThrottle >= TIMER_TEXT_POLL_INTERVAL then
+            castbar._secretTextThrottle = 0 -- @secret-policy: sink-forward
+            castbar._lastTextRounded = nil -- @secret-policy: sink-forward
+            text:SetFormattedText("%.1f", value) -- @secret-policy: sink-forward
+            return true -- @secret-policy: sink-forward
         end
+        return false -- @secret-policy: sink-forward
+    end
+    if type(value) ~= "number" then return false end
+    local clamped = value < 0 and 0 or value
+    local rounded = math_floor(clamped * 10 + 0.5)
+    if rounded ~= castbar._lastTextRounded then
+        castbar._lastTextRounded = rounded
+        text:SetFormattedText("%.1f", rounded / 10)
         return true
     end
     return false
@@ -380,7 +441,7 @@ local function SetCastbarFrameVisible(frame, shouldShow)
 
     if shouldShow then
         frame:SetAlpha(1)
-        if not frame:IsShown() then
+        if not IsRegionShown(frame) then
             local check = _G.C_RestrictedActions and _G.C_RestrictedActions.CheckAllowProtectedFunctions
             if (check and check(frame, true)) or (not check and not inCombat) then
                 frame:Show()
@@ -389,8 +450,10 @@ local function SetCastbarFrameVisible(frame, shouldShow)
         return
     end
 
-    if inCombat or ShouldUseProtectedVisibilityFallback(frame) then
-        if not frame:IsShown() and not inCombat then
+    local check = _G.C_RestrictedActions and _G.C_RestrictedActions.CheckAllowProtectedFunctions
+    local protectedBlocked = inCombat or (check and not check(frame, true))
+    if protectedBlocked or ShouldUseProtectedVisibilityFallback(frame) then
+        if not protectedBlocked and not IsRegionShown(frame) then
             frame:Show()
         end
         frame:SetAlpha(0)
@@ -525,11 +588,117 @@ local function ApplyCastColor(statusBar, notInterruptible, customColor, notInter
 end
 
 local pinnedCastbars = {}
+local pinnedCastbarTargetByFrame = setmetatable({}, { __mode = "k" })
+-- The anchor key of that target. Another frame may have taken its place there since.
+local pinnedCastbarTargetKeyByFrame = setmetatable({}, { __mode = "k" })
 local pinnedCastbarTargets = setmetatable({}, { __mode = "k" })
 local pinnedCastbarRefreshPending = false
 
 local function GetCastbarAnchorKey(unitKey)
     return unitKey == "targettarget" and "totCastbar" or (unitKey and (unitKey .. "Castbar"))
+end
+
+local function CanParkTimerDrivenOnUpdate(castbar, castSettings)
+    if not castbar or not castbar.timerDriven then return false end
+    if castbar.isPreviewSimulation or castbar.isEmpowered or castbar.isGCD then return false end
+    if castbar.unit == "player" or castbar.unit == "targettarget" then return false end
+    if pinnedCastbars[castbar] then return false end
+
+    if castSettings == nil then
+        castSettings = GetCastSettings(castbar.unitKey)
+    end
+    if castbar.channelTickPositions and #castbar.channelTickPositions > 0
+        and (not castSettings or castSettings.showChannelTicks ~= false) then
+        return false
+    end
+
+    local timeText = castbar.timeText
+    local showTimeText = timeText ~= nil
+        and (not castSettings or castSettings.showTimeText ~= false)
+        and IsRegionShown(timeText)
+    if not showTimeText then
+        return true
+    end
+
+    local obj = castbar.durationObj
+    if IsSecretValue(obj) then
+        return true -- @secret-policy: empty-text-degrade
+    end
+    if not obj then
+        return true
+    end
+    local getter = (castbar._durationGetterObj == obj) and castbar._durationGetter
+        or (obj.GetRemainingDuration or obj.GetRemaining)
+    return getter == nil
+end
+
+local parkedTimerCastbars = {}
+local parkedCastbarTicker = nil
+local PARKED_CASTBAR_WATCHDOG_INTERVAL = 0.25
+local CastbarTeardown
+
+local function IsUnitKnownAbsent(unit)
+    if not unit then return true end
+    local exists = UnitExists(unit)
+    if IsSecretValue(exists) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    return not exists
+end
+
+local function StopParkedCastbarWatchdogIfEmpty()
+    if parkedCastbarTicker and next(parkedTimerCastbars) == nil then
+        parkedCastbarTicker:Cancel()
+        parkedCastbarTicker = nil
+    end
+end
+
+local function UnparkTimerDrivenCastbar(castbar)
+    if not castbar then return end
+    if parkedTimerCastbars[castbar] then
+        parkedTimerCastbars[castbar] = nil
+        StopParkedCastbarWatchdogIfEmpty()
+    end
+end
+
+local function ParkTimerDrivenCastbar(castbar)
+    if not castbar then return end
+    castbar:SetScript("OnUpdate", nil)
+    if castbar._quiDestroyed or not castbar._quiDesiredVisible or castbar.isPreviewSimulation then
+        UnparkTimerDrivenCastbar(castbar)
+        return
+    end
+    parkedTimerCastbars[castbar] = true
+    if not parkedCastbarTicker then
+        parkedCastbarTicker = C_Timer.NewTicker(PARKED_CASTBAR_WATCHDOG_INTERVAL, function()
+            local toTeardown
+            for cb in pairs(parkedTimerCastbars) do
+                if cb._quiDestroyed or not cb._quiDesiredVisible or not cb.timerDriven or cb.isPreviewSimulation then
+                    parkedTimerCastbars[cb] = nil
+                elseif IsUnitKnownAbsent(cb.unit) then
+                    toTeardown = toTeardown or {}
+                    toTeardown[#toTeardown + 1] = cb
+                else
+                    local active, readable = ReadCastActivity(cb.unit)
+                    if readable and not active then
+                        toTeardown = toTeardown or {}
+                        toTeardown[#toTeardown + 1] = cb
+                    end
+                end
+            end
+            if toTeardown then
+                for i = 1, #toTeardown do
+                    CastbarTeardown(toTeardown[i], toTeardown[i].unit == "player")
+                end
+            end
+            StopParkedCastbarWatchdogIfEmpty()
+        end)
+    end
+end
+
+local function GetUnitFrameAnchorKey(unitKey)
+    if unitKey == "targettarget" then return "totFrame" end
+    return unitKey and (unitKey .. "Frame")
 end
 
 local function RefreshPinnedCastbar(frame)
@@ -547,10 +716,116 @@ local function RefreshPinnedCastbar(frame)
     end
 end
 
-local function RefreshPinnedCastbars()
-    for frame in pairs(pinnedCastbars) do
-        RefreshPinnedCastbar(frame)
+-- A refresh may be running within another one, each with lists of its own that are empty before and after it.
+--   castbars: those that were pinned when it started. A pin runs code of others, and that may build any of them anew, which
+--             takes the old one out of pinnedCastbars and adds the new one. Lua 5.1 raises when pairs goes on after that.
+--   keys, targets, visited: for a subtree only. The keys that it has applied, their frames, and where to find those keys
+local _pinnedRefresh = { depth = 0, castbars = {}, keys = {}, targets = {}, visited = {} }
+
+local function PinnedRefreshErrHandler(err)
+    return err
+end
+
+local function PinnedRefreshList(stack, depth)
+    local list = stack[depth]
+    if not list then
+        list = {}
+        stack[depth] = list
     end
+    return list
+end
+
+local function WipePinnedRefreshList(list)
+    for i = list and #list or 0, 1, -1 do list[i] = nil end
+end
+
+-- The castbars that are pinned right now. One that has gone since is no longer in pinnedCastbars, and one that has come
+-- since was pinned just then.
+local function ListPinnedCastbars()
+    local castbars = PinnedRefreshList(_pinnedRefresh.castbars, _pinnedRefresh.depth)
+    for frame in pairs(pinnedCastbars) do castbars[#castbars + 1] = frame end
+    return castbars
+end
+
+-- Runs body as a refresh of its own. visited: see there, nil for all of the castbars
+local function RunPinnedRefresh(body, visited)
+    local depth = _pinnedRefresh.depth + 1
+    _pinnedRefresh.depth, _pinnedRefresh.visited[depth] = depth, visited
+    local ok, err = xpcall(body, PinnedRefreshErrHandler)
+    WipePinnedRefreshList(_pinnedRefresh.castbars[depth])
+    WipePinnedRefreshList(_pinnedRefresh.keys[depth])
+    WipePinnedRefreshList(_pinnedRefresh.targets[depth])
+    _pinnedRefresh.depth, _pinnedRefresh.visited[depth] = depth - 1, nil
+    if not ok then
+        error(err, 0)
+    end
+end
+
+local function RunRefreshPinnedCastbarsBody()
+    local castbars = ListPinnedCastbars()
+    for i = 1, #castbars do
+        if pinnedCastbars[castbars[i]] then RefreshPinnedCastbar(castbars[i]) end
+    end
+end
+
+local function RefreshPinnedCastbars()
+    if next(pinnedCastbars) == nil then return end
+    RunPinnedRefresh(RunRefreshPinnedCastbarsBody)
+end
+
+local function IsListed(list, value)
+    for i = 1, #list do
+        if list[i] == value then return true end
+    end
+    return false
+end
+
+local function RunRefreshPinnedCastbarsForSubtreeBody()
+    local depth = _pinnedRefresh.depth
+    local appliedKeys = PinnedRefreshList(_pinnedRefresh.keys, depth)
+    local resolvedTargets = PinnedRefreshList(_pinnedRefresh.targets, depth)
+
+    -- visited is only up to this one until something else runs a subtree apply, which any look at a frame may do.
+    for key, mark in pairs(_pinnedRefresh.visited[depth]) do
+        if mark == true or mark == "root" then appliedKeys[#appliedKeys + 1] = key end
+    end
+    local resolveTarget = _G.QUI_ResolveAnchorTargetFrame
+    local hasResolvedTargets = false
+    if resolveTarget then
+        hasResolvedTargets = true
+        for i = 1, #appliedKeys do
+            local ok, targetFrame, isUnreadable = ns.SafeCall("best-effort-style", resolveTarget, appliedKeys[i])
+            -- Any of the castbars may be pinned to one that cannot be told right now, or is no longer the one of its key, so
+            -- all of them are refreshed.
+            if not ok or isUnreadable or not targetFrame then
+                hasResolvedTargets = false
+                break
+            end
+            resolvedTargets[i] = targetFrame
+        end
+    end
+    local castbars = ListPinnedCastbars()
+    for i = 1, #castbars do
+        local frame = castbars[i]
+        local target = pinnedCastbarTargetByFrame[frame]
+        if pinnedCastbars[frame] and (not target or not hasResolvedTargets or IsListed(resolvedTargets, target)
+            or IsListed(appliedKeys, pinnedCastbarTargetKeyByFrame[frame])
+            or IsListed(appliedKeys, GetCastbarAnchorKey(frame.unitKey)))
+        then
+            RefreshPinnedCastbar(frame)
+        end
+    end
+end
+
+local function RefreshPinnedCastbarsForSubtree(anchoring)
+    if next(pinnedCastbars) == nil then return end
+    if anchoring and anchoring._lastSubtreeApplied == false then return end
+    local visited = anchoring and anchoring._lastSubtreeVisited
+    if not visited then
+        RefreshPinnedCastbars()
+        return
+    end
+    RunPinnedRefresh(RunRefreshPinnedCastbarsForSubtreeBody, visited)
 end
 
 local function QueuePinnedCastbarRefresh()
@@ -578,9 +853,12 @@ pinnedCastbarEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 pinnedCastbarEvents:SetScript("OnEvent", QueuePinnedCastbarRefresh)
 if ns.QUI_Anchoring then
     hooksecurefunc(ns.QUI_Anchoring, "ApplyAllFrameAnchors", RefreshPinnedCastbars)
+    if ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        hooksecurefunc(ns.QUI_Anchoring, "ApplyFrameAnchorSubtree", RefreshPinnedCastbarsForSubtree)
+    end
 end
 
-local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offsetY, widthAdjustment, followCDMRows)
+local function PinCastbarToRestrictedTarget(anchorFrame, target, targetKey, offsetX, offsetY, widthAdjustment, followCDMRows)
     if not target or not nsHelpers.FrameMutationRestricted or not nsHelpers.PinFrameToTargetAbsolute then
         return false
     end
@@ -610,6 +888,8 @@ local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offset
     end
 
     pinnedCastbars[anchorFrame] = pin
+    pinnedCastbarTargetByFrame[anchorFrame] = target
+    pinnedCastbarTargetKeyByFrame[anchorFrame] = targetKey
     TrackPinnedCastbarTarget(target)
     hooksecurefunc(anchorFrame, "SetScale", QueuePinnedCastbarRefresh)
     if not pin() then
@@ -619,7 +899,7 @@ local function PinCastbarToRestrictedTarget(anchorFrame, target, offsetX, offset
     return true
 end
 
-local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, barHeight)
+local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, unitKey)
     local anchor = castSettings.anchor or "none"
 
     if anchorFrame.unitKey and _G.QUI_HasFrameAnchor and _G.QUI_HasFrameAnchor(GetCastbarAnchorKey(anchorFrame.unitKey)) then return end
@@ -637,7 +917,7 @@ local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, bar
             if (vs and vs.layoutDir) ~= "VERTICAL" then
                 bottomRowYOffset = QUICore:PixelRound((vs and vs.bottomRowYOffset) or 0, anchorFrame)
             end
-            if not PinCastbarToRestrictedTarget(anchorFrame, viewer, offsetX, offsetY, widthAdj, true) then
+            if not PinCastbarToRestrictedTarget(anchorFrame, viewer, anchor == "essential" and "cdmEssential" or "cdmUtility", offsetX, offsetY, widthAdj, true) then
                 anchorFrame:SetPoint("TOPLEFT", viewer, "BOTTOMLEFT", offsetX - widthAdj, offsetY + bottomRowYOffset)
                 anchorFrame:SetPoint("TOPRIGHT", viewer, "BOTTOMRIGHT", offsetX + widthAdj, offsetY + bottomRowYOffset)
             end
@@ -653,7 +933,7 @@ local function PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, bar
         local offsetY = QUICore:PixelRound(castSettings.offsetY or -25, anchorFrame)
         local widthAdj = QUICore:PixelRound(castSettings.widthAdjustment or 0, anchorFrame)
         if unitFrame then
-            if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, offsetX, offsetY, widthAdj) then
+            if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, GetUnitFrameAnchorKey(unitKey), offsetX, offsetY, widthAdj) then
                 anchorFrame:SetPoint("TOPLEFT", unitFrame, "BOTTOMLEFT", offsetX - widthAdj, offsetY)
                 anchorFrame:SetPoint("TOPRIGHT", unitFrame, "BOTTOMRIGHT", offsetX + widthAdj, offsetY)
             end
@@ -700,9 +980,14 @@ local function UpdateIconPosition(anchorFrame, castSettings, iconSize, iconScale
     local iconAnchor = castSettings.iconAnchor or "TOPLEFT"
     iconFrame:SetPoint(iconAnchor, anchorFrame, iconAnchor, 0, 0)
 
-    local textureToUse = anchorFrame.currentIconTexture or anchorFrame.previewIconTexture
-    if textureToUse and iconTexture then
-        iconTexture:SetTexture(textureToUse)
+    local textureToUse = anchorFrame.currentIconTexture
+    local hasTexture = IsSecretValue(textureToUse) or (textureToUse ~= nil and textureToUse ~= false)
+    if not hasTexture then
+        textureToUse = anchorFrame.previewIconTexture
+        hasTexture = IsSecretValue(textureToUse) or (textureToUse ~= nil and textureToUse ~= false)
+    end
+    if hasTexture and iconTexture then
+        iconTexture:SetTexture(textureToUse) -- @secret-policy: sink-forward
         iconTexture:ClearAllPoints()
         iconTexture:SetPoint("TOPLEFT", iconFrame, "TOPLEFT", iconBorderOffset, -iconBorderOffset)
         iconTexture:SetPoint("BOTTOMRIGHT", iconFrame, "BOTTOMRIGHT", -iconBorderOffset, iconBorderOffset)
@@ -891,7 +1176,7 @@ local function UpdateSpellTextWidthClamp(anchorFrame, castSettingsOverride, show
     local spellPad = math_max(0, math.abs(currentCastSettings.spellTextOffsetX or 4))
     local reserveForTime = 0
 
-    if showTimeText and anchorFrame.timeText and anchorFrame.timeText:IsShown() then
+    if showTimeText and anchorFrame.timeText and IsRegionShown(anchorFrame.timeText) then
         local timePad = math_max(0, math.abs(currentCastSettings.timeTextOffsetX or -4))
         local fixedReserveWidth = GetFixedTimeTextReserveWidth(anchorFrame, currentCastSettings)
         if fixedReserveWidth > 0 then
@@ -1584,10 +1869,10 @@ end
 
 local function SetIconTexture(castbar, texture)
     if not castbar or not castbar.iconTexture then return false end
-    if not texture then return false end
+    if not IsSecretValue(texture) and not texture then return false end
 
-    castbar.currentIconTexture = texture
-    castbar.iconTexture:SetTexture(texture)
+    castbar.currentIconTexture = texture -- @secret-policy: sink-forward
+    castbar.iconTexture:SetTexture(texture) -- @secret-policy: sink-forward
     return true
 end
 
@@ -1644,6 +1929,7 @@ local function SimulateCast(castbar, castSettings, unitKey, bossIndex)
     end
 
     if castbar.timeText then
+        castbar._lastTextRounded = math_floor(castTime * 10 + 0.5)
         castbar.timeText:SetFormattedText("%.1f", castTime)
         castbar.timeText:SetTextColor(1, 1, 1, 1)
         if castSettings.showTimeText ~= false then
@@ -1704,6 +1990,9 @@ local function ClearPreviewSimulation(castbar)
     castbar.previewMaxValue = nil
     castbar.previewSpellName = nil
     castbar.previewIconTexture = nil
+    castbar._lastTextRounded = nil
+    castbar._timerTextThrottle = nil
+    castbar._secretTextThrottle = nil
 
     castbar:SetMovable(false)
     castbar:EnableMouse(false)
@@ -1991,7 +2280,7 @@ function QUI_Castbar:CreateCastbar(unitFrame, unit, unitKey)
     end
 
     SetCastbarSize(anchorFrame, castSettings, unitFrame, barHeight)
-    PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, barHeight)
+    PositionCastbarByAnchor(anchorFrame, castSettings, unitFrame, unitKey)
 
     local barColor = GetBarColor(unitKey, castSettings)
     anchorFrame.customColor = barColor
@@ -2028,6 +2317,14 @@ function QUI_Castbar:CreateCastbar(unitFrame, unit, unitKey)
     end
 
     return anchorFrame
+end
+
+local function ProbeNumericAdd(v)
+    return v + 0
+end
+
+local function ConvertCastTimesMS(startTimeMS, endTimeMS)
+    return startTimeMS / 1000, endTimeMS / 1000
 end
 
 local function GetCastInfo(castbar, unit, fromCastStart)
@@ -2121,7 +2418,7 @@ local function GetCastInfo(castbar, unit, fromCastStart)
     if IsSecretValue(startTimeMS) or IsSecretValue(endTimeMS) then
         hasSecretTiming = true
     elseif castKnown and startTimeMS and endTimeMS then
-        local ok = pcall(function() return startTimeMS + 0 end)
+        local ok = pcall(ProbeNumericAdd, startTimeMS)
         if not ok then hasSecretTiming = true end
     end
 
@@ -2152,16 +2449,20 @@ local function AdjustEmpoweredEndTime(castbar, isPlayer, isEmpowered, endTime)
         return endTime
     end
 
-    local ok, adjustedEndTime = pcall(function()
-        local ht = GetUnitEmpowerHoldAtMaxTime(castbar.unit)
-        if IsSecretValue(ht) then return endTime end
-        if ht and ht > 0 then
-            return endTime + (ht / 1000)
-        end
+    local ok, ht = pcall(GetUnitEmpowerHoldAtMaxTime, castbar.unit)
+    if not ok then
         return endTime
-    end)
-
-    return ok and adjustedEndTime or endTime
+    end
+    if IsSecretValue(ht) then
+        return endTime -- @secret-policy: reject-secret-value
+    end
+    if type(ht) ~= "number" then
+        return endTime
+    end
+    if ht > 0 then
+        return endTime + (ht / 1000)
+    end
+    return endTime
 end
 
 local function StoreCastTimes(castbar, isPlayer, startTimeMS, endTimeMS, startTime, endTime)
@@ -2236,8 +2537,10 @@ local function UpdateCastbarVisuals(castbar, castSettings, unitKey, texture, tex
         end
 
         if castbar.timeText then
-            local remaining = endTime - now
-            castbar.timeText:SetFormattedText("%.1f", math_max(0, remaining))
+            local remaining = math_max(0, endTime - now)
+            local rounded = math_floor(remaining * 10 + 0.5)
+            castbar._lastTextRounded = rounded
+            castbar.timeText:SetFormattedText("%.1f", rounded / 10)
         end
     end
 
@@ -2261,10 +2564,22 @@ end
 local TryApplyDeferredCastbarRefresh
 
 local function HandleNoCast(castbar, castSettings, isPlayer, onUpdateHandler)
-    C_Timer.After(0.1, function()
-        if castbar._quiDestroyed then return end
-        local active, readable = ReadCastActivity(castbar.unit)
+    local gen = (castbar._noCastCheckGen or 0) + 1
+    castbar._noCastCheckGen = gen
+    local attempts = 0
+    local MAX_UNREADABLE_RETRIES = 60
+
+    local function CheckIdle()
+        if castbar._quiDestroyed or castbar._noCastCheckGen ~= gen then return end
+        if isPlayer and castbar.isGCD then return end
+        local active, readable
+        if not isPlayer and IsUnitKnownAbsent(castbar.unit) then
+            active, readable = false, true
+        else
+            active, readable = ReadCastActivity(castbar.unit)
+        end
         if readable and not active then
+            UnparkTimerDrivenCastbar(castbar)
             if isPlayer then
                 ClearEmpoweredState(castbar)
             end
@@ -2272,6 +2587,10 @@ local function HandleNoCast(castbar, castSettings, isPlayer, onUpdateHandler)
 
             castbar.timerDriven = false
             castbar.durationObj = nil
+            castbar._lastTextRounded = nil
+            castbar._timeTextClearedForMissingGetter = nil
+            castbar._timerTextThrottle = nil
+            castbar._secretTextThrottle = nil
 
             local settings = GetUnitSettings(castbar.unitKey)
             if settings and settings.castbar and settings.castbar.previewMode then
@@ -2285,8 +2604,14 @@ local function HandleNoCast(castbar, castSettings, isPlayer, onUpdateHandler)
                 SetCastbarFrameVisible(castbar, false)
                 TryApplyDeferredCastbarRefresh(castbar)
             end
+        elseif not readable and castbar._quiDesiredVisible and not castbar.isPreviewSimulation
+            and attempts < MAX_UNREADABLE_RETRIES then
+            attempts = attempts + 1
+            C_Timer.After(0.2, CheckIdle)
         end
-    end)
+    end
+
+    C_Timer.After(0.1, CheckIdle)
 end
 
 local function CancelPendingCastRetry(castbar)
@@ -2297,12 +2622,18 @@ local function CancelPendingCastRetry(castbar)
     end
 end
 
-local function CastbarTeardown(self, isPlayer)
+CastbarTeardown = function(self, isPlayer)
+    self._noCastCheckGen = (self._noCastCheckGen or 0) + 1
+    UnparkTimerDrivenCastbar(self)
     CancelPendingCastRetry(self)
     if isPlayer then ClearEmpoweredState(self) end
     ClearChannelTickState(self)
     self.timerDriven = false
     self.durationObj = nil
+    self._lastTextRounded = nil
+    self._timeTextClearedForMissingGetter = nil
+    self._timerTextThrottle = nil
+    self._secretTextThrottle = nil
     self:SetScript("OnUpdate", nil)
     SetCastbarFrameVisible(self, false)
     TryApplyDeferredCastbarRefresh(self)
@@ -2410,10 +2741,16 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         if isPlayer then
             ClearEmpoweredState(self)
         end
+        self._noCastCheckGen = (self._noCastCheckGen or 0) + 1
+        UnparkTimerDrivenCastbar(self)
         ClearChannelTickState(self)
         self.isGCD = false
         self.timerDriven = false
         self.durationObj = nil
+        self._lastTextRounded = nil
+        self._timeTextClearedForMissingGetter = nil
+        self._timerTextThrottle = nil
+        self._secretTextThrottle = nil
         self:SetScript("OnUpdate", nil)
         SetCastbarFrameVisible(self, false)
         return true
@@ -2440,6 +2777,8 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         if endTime <= (now + 0.02) then return false end
 
         local spellName, iconTexture = GetSpellDisplayInfo(spellID)
+        self._noCastCheckGen = (self._noCastCheckGen or 0) + 1
+        UnparkTimerDrivenCastbar(self)
         self.isGCD = true
         self.isChanneled = false
         self.isEmpowered = false
@@ -2452,6 +2791,9 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         self.castEndTime = nil
         self.channelSpellID = nil
         self._assumeCountdown = nil
+        self._lastTextRounded = nil
+        self._timerTextThrottle = nil
+        self._secretTextThrottle = nil
 
         ClearEmpoweredState(self)
         ClearChannelTickState(self)
@@ -2495,7 +2837,10 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
 
         if not castReadable and not self.isPreviewSimulation then
             if self.timerDriven and not isPlayer then
-                UpdateTimerDrivenTimeText(self)
+                UpdateTimerDrivenTimeText(self, elapsed)
+                if CanParkTimerDrivenOnUpdate(self, nil) then
+                    ParkTimerDrivenCastbar(self)
+                end
             end
             return
         end
@@ -2503,17 +2848,20 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         if castActive or isInEmpoweredHold or isShowingGCD then
 
             if self.timerDriven and not isPlayer then
-                UpdateTimerDrivenTimeText(self)
+                UpdateTimerDrivenTimeText(self, elapsed)
 
-                if self.channelTickPositions then
+                local currentSettings = GetUnitSettings(self.unitKey)
+                local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+                if self.channelTickPositions and #self.channelTickPositions > 0
+                    and (not currentCastSettings or currentCastSettings.showChannelTicks ~= false) then
                     self.channelTickLayoutThrottle = (self.channelTickLayoutThrottle or 0) + elapsed
                     local refreshInterval = self.channelTickLayoutDirty and 0.05 or 0.2
                     if self.channelTickLayoutThrottle >= refreshInterval then
                         self.channelTickLayoutThrottle = 0
-                        local currentSettings = GetUnitSettings(self.unitKey)
-                        local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
                         RefreshChannelTickMarkers(self, currentCastSettings)
                     end
+                elseif CanParkTimerDrivenOnUpdate(self, currentCastSettings) then
+                    ParkTimerDrivenCastbar(self)
                 end
                 return
             end
@@ -2658,6 +3006,17 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
     function castbar:Cast(spellID, isEmpowerEvent, fromCastStart)
         local check = _G.C_RestrictedActions and _G.C_RestrictedActions.CheckAllowProtectedFunctions
         if check and not check(self, true) then
+            if not fromCastStart and not self.isPreviewSimulation then
+                if not isPlayer and IsUnitKnownAbsent(self.unit) then
+                    CastbarTeardown(self, false)
+                    return
+                end
+                local active, readable = ReadCastActivity(self.unit)
+                if readable and not active and not (isPlayer and self.isGCD) then
+                    CastbarTeardown(self, isPlayer)
+                    return
+                end
+            end
             local pending = self._quiPendingCastRetry
             if pending then
                 pending.spellID = spellID
@@ -2700,9 +3059,7 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
             if isPlayer then
                 if not hasSecretTiming and startTimeMS and endTimeMS then
                     local success
-                    success, startTime, endTime = pcall(function()
-                        return startTimeMS / 1000, endTimeMS / 1000
-                    end)
+                    success, startTime, endTime = pcall(ConvertCastTimesMS, startTimeMS, endTimeMS)
                     canShowCast = success
                 end
             else
@@ -2711,9 +3068,7 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
                     canShowCast = true
                 elseif not hasSecretTiming and startTimeMS and endTimeMS then
                     local success
-                    success, startTime, endTime = pcall(function()
-                        return startTimeMS / 1000, endTimeMS / 1000
-                    end)
+                    success, startTime, endTime = pcall(ConvertCastTimesMS, startTimeMS, endTimeMS)
                     canShowCast = success
                 elseif HasDurationForSink(durationObj) and self.statusBar and self.statusBar.SetTimerDuration then
                     useTimerDriven = true
@@ -2723,6 +3078,8 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         end
 
         if canShowCast then
+            self._noCastCheckGen = (self._noCastCheckGen or 0) + 1
+            UnparkTimerDrivenCastbar(self)
             if self.isPreviewSimulation then
                 ClearPreviewSimulation(self)
             end
@@ -2734,6 +3091,10 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
             self.timerDriven = useTimerDriven
             self.durationObj = durationObj
             self._timeTextClearedForSecretDuration = nil
+            self._timeTextClearedForMissingGetter = nil
+            self._lastTextRounded = nil
+            self._timerTextThrottle = nil
+            self._secretTextThrottle = nil
             self.channelSpellID = resolvedSpellID
             self._assumeCountdown = nil
             self.isGCD = false
@@ -2783,6 +3144,15 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
 
             UpdateCastbarVisuals(self, castSettings, self.unitKey, texture, text, spellName, self.unit, isChanneled, notInterruptible, startTime, endTime)
 
+            if useTimerDriven then
+                local currentSettings = GetUnitSettings(self.unitKey)
+                local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+                UpdateTimerDrivenTimeText(self, nil)
+                if CanParkTimerDrivenOnUpdate(self, currentCastSettings) then
+                    ParkTimerDrivenCastbar(self)
+                end
+            end
+
             if isPlayer then
                 self.showEmpoweredLevel = castSettings.showEmpoweredLevel
             end
@@ -2798,6 +3168,7 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         PLAYER_TARGET_CHANGED = function(self) CastOnTargetChange(self) end,
         PLAYER_FOCUS_CHANGED = function(self) CastOnTargetChange(self) end,
         UNIT_TARGET = function(self) CastOnTargetChange(self) end,
+        UNIT_PET = function(self) CastOnTargetChange(self) end,
 
         UNIT_SPELLCAST_START = function(self, spellID) self:Cast(spellID, false, true) end,
         UNIT_SPELLCAST_DELAYED = function(self, spellID) self:Cast(spellID, false, true) end,
@@ -2941,6 +3312,8 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         castbar:RegisterEvent("PLAYER_TARGET_CHANGED")
     elseif unit == "focus" then
         castbar:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    elseif unit == "pet" then
+        castbar:RegisterUnitEvent("UNIT_PET", "player")
     elseif unit == "targettarget" then
         castbar:RegisterEvent("PLAYER_TARGET_CHANGED")
         castbar:RegisterUnitEvent("UNIT_TARGET", "target")
@@ -2950,6 +3323,27 @@ function QUI_Castbar:SetupCastbar(castbar, unit, unitKey, castSettings)
         local handler = eventHandlers[event]
         if handler then
             handler(self, spellID)
+        end
+    end)
+end
+
+local bossCastDespawnFrame
+local function EnsureBossCastDespawnWatcher()
+    if bossCastDespawnFrame then return end
+    bossCastDespawnFrame = CreateFrame("Frame")
+    bossCastDespawnFrame:RegisterEvent("INSTANCE_ENCOUNTER_ENGAGE_UNIT")
+    bossCastDespawnFrame:SetScript("OnEvent", function()
+        local castbars = QUI_Castbar.castbars
+        if not castbars then return end
+        for i = 1, 5 do
+            local cb = castbars["boss" .. i]
+            if cb and cb._quiDesiredVisible and not cb.isPreviewSimulation then
+                if IsUnitKnownAbsent(cb.unit) then
+                    CastbarTeardown(cb, false)
+                else
+                    cb:Cast()
+                end
+            end
         end
     end)
 end
@@ -2974,7 +3368,7 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
     anchorFrame:SetSize(castWidth, barHeight)
 
     local widthAdjustment = (not castSettings.width or castSettings.width <= 0) and 0 or nil
-    if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, castSettings.offsetX or 0, castSettings.offsetY or -25, widthAdjustment) then
+    if not PinCastbarToRestrictedTarget(anchorFrame, unitFrame, "bossFrames", castSettings.offsetX or 0, castSettings.offsetY or -25, widthAdjustment) then
         QUICore:SetSnappedPoint(anchorFrame, "TOP", unitFrame, "BOTTOM", castSettings.offsetX or 0, castSettings.offsetY or -25)
     end
 
@@ -3021,7 +3415,7 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
 
     local function BossCastBar_OnUpdate(self, elapsed)
         RefreshPinnedCastbar(self)
-        if not self.isPreviewSimulation and not UnitExists(self.unit) then
+        if not self.isPreviewSimulation and IsUnitKnownAbsent(self.unit) then
             ClearChannelTickState(self)
             self:SetScript("OnUpdate", nil)
             SetCastbarFrameVisible(self, false)
@@ -3033,14 +3427,24 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
 
         if not castReadable and not self.isPreviewSimulation then
             if self.timerDriven then
-                UpdateTimerDrivenTimeText(self)
+                local currentSettings = GetUnitSettings(self.unitKey)
+                local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+                UpdateTimerDrivenTimeText(self, elapsed)
+                if CanParkTimerDrivenOnUpdate(self, currentCastSettings) then
+                    ParkTimerDrivenCastbar(self)
+                end
             end
             return
         end
 
         if castActive then
             if self.timerDriven then
-                UpdateTimerDrivenTimeText(self)
+                local currentSettings = GetUnitSettings(self.unitKey)
+                local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+                UpdateTimerDrivenTimeText(self, elapsed)
+                if CanParkTimerDrivenOnUpdate(self, currentCastSettings) then
+                    ParkTimerDrivenCastbar(self)
+                end
                 return
             end
 
@@ -3069,7 +3473,9 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
 
             self.statusBar:SetReverseFill(false)
 
-            local channelFillForward = castSettings and castSettings.channelFillForward
+            local currentSettings = GetUnitSettings(self.unitKey)
+            local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+            local channelFillForward = currentCastSettings and currentCastSettings.channelFillForward
             local shouldDrain = self.isChanneled and not self.isEmpowered and not channelFillForward
             local progress
             if shouldDrain then
@@ -3119,9 +3525,17 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
     function anchorFrame:Cast(fromCastStart)
         local check = _G.C_RestrictedActions and _G.C_RestrictedActions.CheckAllowProtectedFunctions
         if check and not check(self, true) then
+            if not fromCastStart and not self.isPreviewSimulation and IsUnitKnownAbsent(self.unit) then
+                CastbarTeardown(self, false)
+                return
+            end
             local active, readable = ReadCastActivity(self.unit)
             if not fromCastStart and readable and not active then
-                CancelPendingCastRetry(self)
+                if not self.isPreviewSimulation then
+                    CastbarTeardown(self, false)
+                else
+                    CancelPendingCastRetry(self)
+                end
                 return
             end
             local pending = self._quiPendingCastRetry
@@ -3160,9 +3574,7 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
                 canShowCast = true
             elseif not hasSecretTiming and startTimeMS and endTimeMS then
                 local success
-                success, startTime, endTime = pcall(function()
-                    return startTimeMS / 1000, endTimeMS / 1000
-                end)
+                success, startTime, endTime = pcall(ConvertCastTimesMS, startTimeMS, endTimeMS)
                 canShowCast = success
             elseif HasDurationForSink(durationObj) and self.statusBar and self.statusBar.SetTimerDuration then
                 useTimerDriven = true
@@ -3171,6 +3583,8 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
         end
 
         if canShowCast then
+            self._noCastCheckGen = (self._noCastCheckGen or 0) + 1
+            UnparkTimerDrivenCastbar(self)
             if self.isPreviewSimulation then
                 ClearPreviewSimulation(self)
             end
@@ -3181,9 +3595,16 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
             self.timerDriven = useTimerDriven
             self.durationObj = durationObj
             self._timeTextClearedForSecretDuration = nil
+            self._timeTextClearedForMissingGetter = nil
+            self._lastTextRounded = nil
+            self._timerTextThrottle = nil
+            self._secretTextThrottle = nil
+
+            local currentSettings = GetUnitSettings(self.unitKey)
+            local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
 
             if useTimerDriven then
-                local channelFillForward = castSettings and castSettings.channelFillForward
+                local channelFillForward = currentCastSettings and currentCastSettings.channelFillForward
                 local direction = (isChanneled and not channelFillForward) and 1 or 0
                 local ok = ns.SafeCallMethod("sink-forward", self.statusBar, "SetTimerDuration", durationObj, 0, direction)
                 if not ok then
@@ -3200,8 +3621,6 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
             RefreshPinnedCastbar(self)
             SetCastbarFrameVisible(self, true)
 
-            local currentSettings = GetUnitSettings(self.unitKey)
-            local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
             if self.statusBar then
                 nsHelpers.ApplyBarStyle(self.statusBar, GetTexturePath(currentCastSettings.texture))
                 self.statusBar:SetReverseFill(false)
@@ -3216,13 +3635,38 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
                 end
             end
 
-            UpdateSpellText(self, text, spellName, castSettings, self.unit)
+            UpdateSpellText(self, text, spellName, currentCastSettings, self.unit)
             ApplyCastColor(self.statusBar, notInterruptible, self.customColor, self.customNotInterruptibleColor)
+
+            if useTimerDriven then
+                UpdateTimerDrivenTimeText(self, nil)
+                if CanParkTimerDrivenOnUpdate(self, currentCastSettings) then
+                    ParkTimerDrivenCastbar(self)
+                end
+            end
         else
             ClearChannelTickState(self)
-            C_Timer.After(0.1, function()
-                local active, readable = ReadCastActivity(self.unit)
+            local gen = (self._noCastCheckGen or 0) + 1
+            self._noCastCheckGen = gen
+            local attempts = 0
+            local MAX_UNREADABLE_RETRIES = 60
+
+            local function CheckBossIdle()
+                if self._quiDestroyed or self._noCastCheckGen ~= gen then return end
+                local active, readable
+                if IsUnitKnownAbsent(self.unit) then
+                    active, readable = false, true
+                else
+                    active, readable = ReadCastActivity(self.unit)
+                end
                 if readable and not active then
+                    UnparkTimerDrivenCastbar(self)
+                    self.timerDriven = false
+                    self.durationObj = nil
+                    self._lastTextRounded = nil
+                    self._timeTextClearedForMissingGetter = nil
+                    self._timerTextThrottle = nil
+                    self._secretTextThrottle = nil
                     local settings = GetUnitSettings(self.unitKey)
                     local QUI_UF = QUI_Castbar.unitFramesModule
                     local bossFramePreviewActive = QUI_UF and QUI_UF.previewMode and QUI_UF.previewMode["boss" .. self.bossIndex]
@@ -3237,8 +3681,14 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
                         SetCastbarFrameVisible(self, false)
                         TryApplyDeferredCastbarRefresh(self)
                     end
+                elseif not readable and self._quiDesiredVisible and not self.isPreviewSimulation
+                    and attempts < MAX_UNREADABLE_RETRIES then
+                    attempts = attempts + 1
+                    C_Timer.After(0.2, CheckBossIdle)
                 end
-            end)
+            end
+
+            C_Timer.After(0.1, CheckBossIdle)
         end
     end
 
@@ -3253,6 +3703,7 @@ function QUI_Castbar:CreateBossCastbar(unitFrame, unit, bossIndex)
     anchorFrame:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTIBLE", unit)
     anchorFrame:RegisterUnitEvent("UNIT_SPELLCAST_NOT_INTERRUPTIBLE", unit)
     anchorFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", unit)
+    EnsureBossCastDespawnWatcher()
 
     anchorFrame:SetScript("OnEvent", function(self, event, eventUnit)
         if event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
@@ -3332,7 +3783,11 @@ local function DestroyCastbar(castbar)
     if not castbar then return end
 
     castbar._quiDestroyed = true
+    castbar._noCastCheckGen = (castbar._noCastCheckGen or 0) + 1
+    UnparkTimerDrivenCastbar(castbar)
     pinnedCastbars[castbar] = nil
+    pinnedCastbarTargetByFrame[castbar] = nil
+    pinnedCastbarTargetKeyByFrame[castbar] = nil
     CancelPendingCastRetry(castbar)
 
     ClearChannelTickState(castbar)
@@ -3344,6 +3799,9 @@ local function DestroyCastbar(castbar)
 
     castbar:Hide()
     castbar:ClearAllPoints()
+    -- Its anchor key goes on with the castbar built next.
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(castbar) end
 end
 
 QUI_Castbar.DestroyCastbar = DestroyCastbar
@@ -3373,11 +3831,52 @@ local function IsPreviewRefreshRequested(castbar, refreshKey, castSettings)
     return true
 end
 
+local function CanMutateCastbarProtected(castbar)
+    local check = _G.C_RestrictedActions and _G.C_RestrictedActions.CheckAllowProtectedFunctions
+    if check then
+        return check(castbar, true)
+    end
+    return not (nsHelpers and nsHelpers.FrameMutationRestricted and nsHelpers.FrameMutationRestricted(castbar))
+end
+
+local function QueueDeferredCastbarRefresh(castbar, refreshKey)
+    if not castbar or not refreshKey then return end
+    castbar._deferredRefreshPending = true
+    castbar._deferredRefreshKey = refreshKey
+end
+
 local function ApplyLiveCastbarSettings(castbar, unitKey, castSettings)
     if not castbar or not castSettings then return end
 
-    if castbar.UpdateCastbarElements then
-        castbar:UpdateCastbarElements()
+    local canMutateGeometry = CanMutateCastbarProtected(castbar)
+    if canMutateGeometry then
+        if castbar.UpdateCastbarElements then
+            castbar:UpdateCastbarElements()
+        end
+    else
+        local currentSettings = GetUnitSettings(castbar.unitKey or unitKey)
+        local currentCastSettings = currentSettings and currentSettings.castbar or castSettings
+        if castbar.spellText then
+            if currentCastSettings.showSpellText == false then
+                castbar.spellText:Hide()
+            else
+                castbar.spellText:Show()
+            end
+        end
+        if castbar.timeText then
+            local showTimeText = currentCastSettings.showTimeText
+            if showTimeText and currentCastSettings.hideTimeTextOnEmpowered and castbar.isEmpowered then
+                showTimeText = false
+            end
+            if showTimeText then
+                castbar.timeText:Show()
+            else
+                castbar.timeText:Hide()
+            end
+        end
+        if not InCombatLockdown() then
+            QueueDeferredCastbarRefresh(castbar, castbar.unitKey or unitKey)
+        end
     end
 
     if castbar.statusBar then
@@ -3385,7 +3884,7 @@ local function ApplyLiveCastbarSettings(castbar, unitKey, castSettings)
         ApplyBackgroundColor(castbar.bgBar, castSettings.bgColor)
     end
 
-    if unitKey and unitKey:match("^boss%d+$") then
+    if unitKey and (unitKey == "boss" or unitKey:match("^boss%d+$")) then
         castbar.customColor = castSettings.color or castbar.customColor
     else
         castbar.customColor = GetBarColor(unitKey, castSettings)
@@ -3396,25 +3895,35 @@ local function ApplyLiveCastbarSettings(castbar, unitKey, castSettings)
         ApplyCastColor(castbar.statusBar, castbar.notInterruptible, castbar.customColor, castbar.customNotInterruptibleColor)
     end
 
-    if castbar.icon then
-        if ShouldShowIcon(castbar, castSettings) then
-            castbar.icon:Show()
-        else
-            castbar.icon:Hide()
+    if canMutateGeometry then
+        if castbar.icon then
+            if ShouldShowIcon(castbar, castSettings) then
+                castbar.icon:Show()
+            else
+                castbar.icon:Hide()
+            end
         end
+        RefreshChannelTickMarkers(castbar, castSettings)
+    elseif not castSettings or castSettings.showChannelTicks == false then
+        HideChannelTickMarkers(castbar)
     end
 
-    RefreshChannelTickMarkers(castbar, castSettings)
+    if castbar.timerDriven and castbar._quiDesiredVisible and not castbar.isPreviewSimulation then
+        if CanParkTimerDrivenOnUpdate(castbar, castSettings) then
+            UpdateTimerDrivenTimeText(castbar, nil)
+            ParkTimerDrivenCastbar(castbar)
+        else
+            UnparkTimerDrivenCastbar(castbar)
+            local handler = castbar.castbarOnUpdate or castbar.bossOnUpdate
+            if handler and (not castbar.GetScript or not castbar:GetScript("OnUpdate")) then
+                castbar:SetScript("OnUpdate", handler)
+            end
+        end
+    end
 end
 
 function QUI_Castbar:ApplyLiveCastbarSettings(castbar, unitKey, castSettings)
     ApplyLiveCastbarSettings(castbar, unitKey, castSettings)
-end
-
-local function QueueDeferredCastbarRefresh(castbar, refreshKey)
-    if not castbar or not refreshKey then return end
-    castbar._deferredRefreshPending = true
-    castbar._deferredRefreshKey = refreshKey
 end
 
 TryApplyDeferredCastbarRefresh = function(castbar)
@@ -3478,7 +3987,7 @@ function QUI_Castbar:RefreshBossCastbar(castbar, bossKey, castSettings, unitFram
     local previewRefresh = IsPreviewRefreshRequested(castbar, bossKey, castSettings)
     local hasRealCast = IsRealCastActive(unit)
     if castbar and hasRealCast and not previewRefresh then
-        QueueDeferredCastbarRefresh(castbar, bossKey)
+        QueueDeferredCastbarRefresh(castbar, castbar.unitKey or "boss")
         return
     end
 

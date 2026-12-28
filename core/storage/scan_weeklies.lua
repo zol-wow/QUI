@@ -11,6 +11,10 @@ function ScanWeeklies.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanWeeklies.IsDirty()
+    return hasDirty
+end
+
 function ScanWeeklies.Drain()
     if not hasDirty then return false end
     local rec = Storage.Store.GetCurrentCharacter()

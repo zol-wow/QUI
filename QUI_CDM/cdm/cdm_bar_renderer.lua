@@ -4,7 +4,7 @@ local SetGroupCandidateFilters = ns.AuraSkin and ns.AuraSkin.SetGroupCandidateFi
     or function(container, key, filters) container:SetAuraGroupCandidateFilters(key, filters) end
 local Helpers = ns.Helpers
 local QUICore = ns.Addon
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 
 local function CJKFont(fs, p, s, f)
     if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
@@ -28,6 +28,152 @@ local type = type
 local ipairs = ipairs
 local CreateFrame = CreateFrame
 local issecretvalue = issecretvalue
+local _securecall = securecallfunction or function(fn, ...) return fn(...) end
+
+local function IsSecretValue(value)
+    return issecretvalue and issecretvalue(value)
+end
+
+local function IsAccessibleTable(tbl)
+    if IsSecretValue(tbl) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    if type(tbl) ~= "table" then return false end
+    local ca = _G.canaccesstable
+    if ca and not ca(tbl) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    return true
+end
+
+local CACHE_UNSET = {}
+local pairedBars = {}
+local pairedBarIndex = {}
+local pairedBarsByCid = {}
+local pairedBarsByBlzChild = setmetatable({}, { __mode = "k" })
+local hookedBlzChildren = setmetatable({}, { __mode = "k" })
+local dirtyLayoutPools = {}
+local SyncPairedWakeEvents
+local ParkPairedMirrorIfIdle
+
+local function ClearPairedBarMirrorCache(bar)
+    bar._lastMin = CACHE_UNSET
+    bar._lastMax = CACHE_UNSET
+    bar._lastNameText = CACHE_UNSET
+    bar._lastIconTex = CACHE_UNSET
+    bar._lastDurText = CACHE_UNSET
+    bar._mirrorStaticSynced = nil
+    bar._lastMirroredBlz = nil
+end
+
+local function UnindexPairedBarBlzChild(bar)
+    local prevBlz = bar._indexedBlzChild
+    if not prevBlz then return end
+    local bucket = pairedBarsByBlzChild[prevBlz]
+    if bucket then
+        for i = #bucket, 1, -1 do
+            if bucket[i] == bar then
+                bucket[i] = bucket[#bucket]
+                bucket[#bucket] = nil
+                break
+            end
+        end
+        if #bucket == 0 then
+            pairedBarsByBlzChild[prevBlz] = nil
+        end
+    end
+    bar._indexedBlzChild = nil
+end
+
+local function SetBarBlzChild(bar, blz)
+    if bar._indexedBlzChild == blz then
+        bar._blzChild = blz
+        return
+    end
+    UnindexPairedBarBlzChild(bar)
+    bar._blzChild = blz
+    if blz ~= nil then
+        local bucket = pairedBarsByBlzChild[blz]
+        if not bucket then
+            bucket = {}
+            pairedBarsByBlzChild[blz] = bucket
+        end
+        bucket[#bucket + 1] = bar
+        bar._indexedBlzChild = blz
+    end
+end
+
+local function UnindexPairedBarCid(bar)
+    local prevCid = bar._indexedBlzCid
+    if not prevCid then return end
+    local bucket = pairedBarsByCid[prevCid]
+    if bucket then
+        for i = #bucket, 1, -1 do
+            if bucket[i] == bar then
+                bucket[i] = bucket[#bucket]
+                bucket[#bucket] = nil
+                break
+            end
+        end
+        if #bucket == 0 then
+            pairedBarsByCid[prevCid] = nil
+        end
+    end
+    bar._indexedBlzCid = nil
+end
+
+local pairedActiveCount = 0
+local pairedWatchCount = 0
+local SyncBarMirrorCounts
+
+local function IndexPairedBarCid(bar)
+    local cid = bar._blzCooldownID
+    if bar._indexedBlzCid == cid then return end
+    UnindexPairedBarCid(bar)
+    if not IsSecretValue(cid) and cid ~= nil then
+        local bucket = pairedBarsByCid[cid]
+        if not bucket then
+            bucket = {}
+            pairedBarsByCid[cid] = bucket
+        end
+        bucket[#bucket + 1] = bar
+        bar._indexedBlzCid = cid
+    end
+end
+
+local function RegisterPairedBar(bar)
+    if not (bar and bar._isOwnedBar and bar._blzCooldownID) then return end
+    if not pairedBarIndex[bar] then
+        local idx = #pairedBars + 1
+        pairedBars[idx] = bar
+        pairedBarIndex[bar] = idx
+        bar._blzResolveRetries = 0
+    end
+    IndexPairedBarCid(bar)
+    if SyncBarMirrorCounts then SyncBarMirrorCounts(bar) end
+    if SyncPairedWakeEvents then SyncPairedWakeEvents() end
+end
+
+local function UnregisterPairedBar(bar)
+    if not bar then return end
+    UnindexPairedBarCid(bar)
+    SetBarBlzChild(bar, nil)
+    local idx = pairedBarIndex[bar]
+    if not idx then
+        if SyncBarMirrorCounts then SyncBarMirrorCounts(bar) end
+        return
+    end
+    local last = #pairedBars
+    if idx ~= last then
+        local moved = pairedBars[last]
+        pairedBars[idx] = moved
+        pairedBarIndex[moved] = idx
+    end
+    pairedBars[last] = nil
+    pairedBarIndex[bar] = nil
+    if SyncBarMirrorCounts then SyncBarMirrorCounts(bar) end
+    if SyncPairedWakeEvents then SyncPairedWakeEvents() end
+end
 
 local MAX_RECYCLE_POOL_SIZE = 20
 local STATUS_BAR_INTERPOLATION_IMMEDIATE = 0
@@ -446,7 +592,7 @@ local function CopyTrackedEntry(entry)
 end
 
 local function AddTrackedSpellIdentity(out, value)
-    if value == nil then return end
+    if IsSecretValue(value) or value == nil then return end
     out[tostring(value)] = true
 end
 
@@ -737,6 +883,18 @@ local function ColorStateChanged(state, color)
     return changed
 end
 
+local function NormalizeInactiveSettings(settings)
+    local inactiveMode = settings.inactiveMode or "hide"
+    if inactiveMode ~= "always" and inactiveMode ~= "fade" and inactiveMode ~= "hide" then
+        inactiveMode = "hide"
+    end
+    local inactiveAlpha = settings.inactiveAlpha
+    if inactiveAlpha == nil then inactiveAlpha = 0.3 end
+    if inactiveAlpha < 0 then inactiveAlpha = 0 end
+    if inactiveAlpha > 1 then inactiveAlpha = 1 end
+    return inactiveMode, inactiveAlpha
+end
+
 function CDMBars.ConfigureBar(bar, settings, overrideWidth, activeOverride)
     if not bar then return end
 
@@ -755,13 +913,7 @@ function CDMBars.ConfigureBar(bar, settings, overrideWidth, activeOverride)
     local hideIcon = settings.hideIcon
     local hideText = settings.hideText
 
-    local inactiveMode = settings.inactiveMode or "hide"
-    if inactiveMode ~= "always" and inactiveMode ~= "fade" and inactiveMode ~= "hide" then
-        inactiveMode = "hide"
-    end
-    local inactiveAlpha = settings.inactiveAlpha or 0.3
-    if inactiveAlpha < 0 then inactiveAlpha = 0 end
-    if inactiveAlpha > 1 then inactiveAlpha = 1 end
+    local inactiveMode, inactiveAlpha = NormalizeInactiveSettings(settings)
     local desaturateInactive = (settings.desaturateInactive == true)
 
     local orientation = settings.orientation or "horizontal"
@@ -1239,6 +1391,11 @@ local function AcquireBar(parent)
     return bar
 end
 
+local blzChildIndexByCid = {}
+local blzChildIndexAt = nil
+local blzChildIndexPool = nil
+local blzChildIndexDenied = false
+
 local function ReleaseBar(bar)
     if ns.CDMRuntimeStore and ns.CDMRuntimeStore.ClearFrame then
         ns.CDMRuntimeStore.ClearFrame(bar)
@@ -1255,10 +1412,20 @@ local function ReleaseBar(bar)
     bar._instanceKey = nil
     bar._active = false
     bar._auraUnit = nil
-    bar._blzChild = nil
+    SetBarBlzChild(bar, nil)
     bar._blzCooldownID = nil
     bar._blzChildMissAt = nil
     bar._blzChildAccessDenied = nil
+    bar._blzResolveRetries = nil
+    bar._blzHookRetries = nil
+    bar._blzHookRetryAt = nil
+    bar._mirrorWasShown = nil
+    bar._editModePreviewed = nil
+    bar._layoutShown = nil
+    bar._layoutIdentityVisible = nil
+    ClearPairedBarMirrorCache(bar)
+    UnregisterPairedBar(bar)
+    if ParkPairedMirrorIfIdle then ParkPairedMirrorIfIdle() end
     bar._cSideFill = nil
     bar._preferDurObjFill = nil
     bar._timerShowRearmPending = nil
@@ -1296,6 +1463,9 @@ function CDMBars:ClearPool(containerKey)
         ReleaseBar(state.bars[i])
         state.bars[i] = nil
     end
+    dirtyLayoutPools[state] = nil
+    blzChildIndexAt = nil
+    if ParkPairedMirrorIfIdle then ParkPairedMirrorIfIdle() end
     if not InCombatLockdown() then
         for _, run in ipairs(state.runs) do
             run.container:SetEnabled(false)
@@ -1326,6 +1496,7 @@ function CDMBars:ClearPerBarCaches()
         if bar then
             bar._totemIconCache = nil
             bar._totemNameCache = nil
+            ClearPairedBarMirrorCache(bar)
         end
     end
 end
@@ -1338,6 +1509,7 @@ end
 
 function CDMBars:BuildBarsFromOwned(container, spellList)
     if not container then return end
+    blzChildIndexAt = nil
     local state = GetBarState(container)
     local barPool = state.bars
     if not spellList or #spellList == 0 then
@@ -1374,9 +1546,17 @@ function CDMBars:BuildBarsFromOwned(container, spellList)
                     bar._isTotemInstance = entry._isTotemInstance and true or false
                     bar._totemSlot = entry._totemSlot
                     bar._spellID = entry.overrideSpellID or entry.spellID or entry.id
-                    bar._blzChild = entry._blzFrame or bar._blzChild
+                    SetBarBlzChild(bar, entry._blzFrame or bar._blzChild)
                     bar._blzCooldownID = entry._blzFrame and entry.cooldownID or bar._blzCooldownID
-                    if entry._blzFrame then bar._blzChildMissAt = nil end
+                    if entry._blzFrame then
+                        bar._blzChildMissAt = nil
+                        bar._blzResolveRetries = 0
+                    end
+                    if bar._blzCooldownID then
+                        RegisterPairedBar(bar)
+                    else
+                        UnregisterPairedBar(bar)
+                    end
                 end
                 self:UpdateOwnedBarAura(bar)
             end
@@ -1397,9 +1577,13 @@ function CDMBars:BuildBarsFromOwned(container, spellList)
         local spellID = entry.overrideSpellID or entry.spellID or entry.id
         bar._spellID = spellID
 
-        bar._blzChild = entry._blzFrame
+        SetBarBlzChild(bar, entry._blzFrame)
         bar._blzCooldownID = entry._blzFrame and entry.cooldownID or nil
         bar._blzChildMissAt = nil
+        bar._blzResolveRetries = 0
+        if bar._blzCooldownID then
+            RegisterPairedBar(bar)
+        end
 
         if bar.IconTexture and spellID and not bar._isTotemInstance then
             local texID = entry.iconTexture
@@ -1425,9 +1609,14 @@ function CDMBars:BuildBarsFromOwned(container, spellList)
                 if Sources and Sources.QuerySpellInfo then
                     info = Sources.QuerySpellInfo(iconSid)
                 end
-                texID = info and info.iconID
+                if IsAccessibleTable(info) then
+                    local iconID = info.iconID
+                    if not IsSecretValue(iconID) and iconID then
+                        texID = iconID
+                    end
+                end
             end
-            if texID then
+            if not IsSecretValue(texID) and texID then
                 bar.IconTexture.SetTexture(bar.IconTexture, texID)
                 bar._desiredTexture = texID
             end
@@ -1652,43 +1841,78 @@ local function FindBlzChildByCooldownID(cooldownID)
     local viewer = _G.BuffBarCooldownViewer
     local pool = viewer and viewer.itemFramePool
     if not (pool and pool.EnumerateActive) then return nil end
-    local accessDenied = false
-    for child in pool:EnumerateActive() do
-        if not Helpers.CanAccessFrame(child) then
-            accessDenied = true
-        elseif child.Bar then
-            local cid = child.cooldownID
-            if not (issecretvalue and issecretvalue(cid)) and cid == cooldownID then
-                return child
+    local now = GetTime()
+    if blzChildIndexAt ~= now or blzChildIndexPool ~= pool then
+        blzChildIndexDenied = false
+        for k in pairs(blzChildIndexByCid) do blzChildIndexByCid[k] = nil end
+        for child in pool:EnumerateActive() do
+            if not Helpers.CanAccessFrame(child) then
+                blzChildIndexDenied = true
+            elseif child.Bar then
+                local cid = child.cooldownID
+                if not (issecretvalue and issecretvalue(cid)) and cid ~= nil then
+                    blzChildIndexByCid[cid] = child
+                end
             end
         end
+        blzChildIndexAt = now
+        blzChildIndexPool = pool
     end
-    return nil, accessDenied
+    local found = blzChildIndexByCid[cooldownID]
+    if found and not Helpers.CanAccessFrame(found) then return nil, true end
+    if found and found.Bar then
+        local cid = found.cooldownID
+        if not (issecretvalue and issecretvalue(cid)) and cid == cooldownID then
+            return found
+        end
+        blzChildIndexByCid[cooldownID] = nil
+    end
+    return nil, blzChildIndexDenied
 end
 
 local BLZ_CHILD_MISS_RETRY = 0.25
+local MAX_BLZ_RESOLVE_RETRIES = 8
 
-local function GetPairedBlzChild(bar)
+local function ResolvePairedBlzChild(bar, bypassMissCache)
     local wantCid = bar._blzCooldownID
-    if not wantCid then return nil end
+    if not wantCid then return nil, false end
     local blz = bar._blzChild
     local cachedDenied = blz and not Helpers.CanAccessFrame(blz)
     if blz and not cachedDenied then
         local cid = blz.cooldownID
         if not (issecretvalue and issecretvalue(cid)) and cid == wantCid then
-            return blz
+            bar._blzResolveRetries = 0
+            bar._blzChildMissAt = nil
+            bar._blzChildAccessDenied = nil
+            return blz, false
         end
+        SetBarBlzChild(bar, nil)
+    end
+    if (bar._blzResolveRetries or 0) >= MAX_BLZ_RESOLVE_RETRIES then
+        return nil, false
     end
     local now = GetTime()
     local missAt = bar._blzChildMissAt
-    if missAt and (now - missAt) < BLZ_CHILD_MISS_RETRY then
+    if not bypassMissCache and missAt and (now - missAt) < BLZ_CHILD_MISS_RETRY then
         return nil, cachedDenied or bar._blzChildAccessDenied
     end
     local found, scanDenied = FindBlzChildByCooldownID(wantCid)
-    bar._blzChild = found
-    bar._blzChildMissAt = not found and now or nil
     bar._blzChildAccessDenied = not found and (cachedDenied or scanDenied) or nil
+    SetBarBlzChild(bar, found)
+    if found then
+        bar._blzChildMissAt = nil
+        bar._blzResolveRetries = 0
+    else
+        bar._blzChildMissAt = now
+        if not bar._blzChildAccessDenied then
+            bar._blzResolveRetries = (bar._blzResolveRetries or 0) + 1
+        end
+    end
     return found, bar._blzChildAccessDenied
+end
+
+local function GetPairedBlzChild(bar)
+    return ResolvePairedBlzChild(bar, false)
 end
 
 local function ReadPairedBarActive(blz)
@@ -1702,92 +1926,646 @@ local function ReadPairedBarActive(blz)
     end
     if blz.IsShown then
         local ok, shown = pcall(blz.IsShown, blz)
-        if ok and issecretvalue and issecretvalue(shown) then return true end
-        return ok and shown and true or false
+        if ok then
+            if issecretvalue and issecretvalue(shown) then return true end -- @secret-policy: keep-visible-when-unknown
+            return shown and true or false
+        end
+        return false
     end
     return false
 end
 
 local barFillInterpolation = Enum and Enum.StatusBarInterpolation
     and Enum.StatusBarInterpolation.ExponentialEaseOut
+local PAIRED_MIRROR_INTERVAL = barFillInterpolation and 0.033 or 0.016
+local PAIRED_RETRY_INTERVAL = 0.25
 
-local function MirrorPairedBarVisuals(bar, blz)
+local function ResetInactivePairedBarVisuals(bar)
+    bar._mirrorWasShown = nil
+    ClearPairedBarMirrorCache(bar)
+    ClearStatusBar(bar.StatusBar)
+    if bar.DurationText then
+        bar.DurationText.SetText(bar.DurationText, "")
+        bar.DurationText.SetAlpha(bar.DurationText, bar._durationTextBaseAlpha or 1)
+    end
+end
+
+local function MirrorPairedBarIdentity(bar, blz, forceSecretSync, fieldOnly)
+    if bar._nativeAuraRun or not blz then return end
+    local nativeBar = blz.Bar
+    if nativeBar and not Helpers.CanAccessFrame(nativeBar) then return end
+    if bar._lastMirroredBlz ~= blz then
+        bar._lastMirroredBlz = blz
+        bar._mirrorStaticSynced = nil
+        bar._mirrorNameDirty = nil
+        bar._mirrorIconDirty = nil
+        bar._lastNameText = CACHE_UNSET
+        bar._lastIconTex = CACHE_UNSET
+    end
+    local baseSync = forceSecretSync or (not bar._mirrorStaticSynced) or (not hookedBlzChildren[blz])
+    if fieldOnly ~= "icon" and bar.NameText and nativeBar then
+        local nameFS = nativeBar.Name
+        if nameFS and nameFS.GetText then
+            local nameText = nameFS:GetText()
+            if IsSecretValue(nameText) then -- @secret-policy: passthrough-invalidate-cache
+                if baseSync or bar._mirrorNameDirty then
+                    bar.NameText.SetText(bar.NameText, nameText)
+                    bar._lastNameText = CACHE_UNSET
+                end
+            elseif nameText ~= bar._lastNameText then
+                bar.NameText.SetText(bar.NameText, nameText)
+                bar._lastNameText = nameText
+            end
+        end
+        if not fieldOnly or forceSecretSync then
+            bar._mirrorNameDirty = nil
+        end
+    end
+    if fieldOnly ~= "name" and bar.IconTexture then
+        local iconRegion = blz.Icon
+        local iconTex = iconRegion and (iconRegion.Icon or iconRegion.icon or iconRegion.texture)
+        if iconTex and iconTex.GetTexture then
+            local tex = iconTex:GetTexture()
+            if IsSecretValue(tex) then -- @secret-policy: passthrough-invalidate-cache
+                if baseSync or bar._mirrorIconDirty then
+                    bar.IconTexture.SetTexture(bar.IconTexture, tex)
+                    bar._lastIconTex = CACHE_UNSET
+                end
+            elseif tex ~= bar._lastIconTex then
+                bar.IconTexture.SetTexture(bar.IconTexture, tex)
+                bar._lastIconTex = tex
+            end
+        end
+        if not fieldOnly or forceSecretSync then
+            bar._mirrorIconDirty = nil
+        end
+    end
+    if not fieldOnly then
+        bar._mirrorStaticSynced = true
+        bar._mirrorNameDirty = nil
+        bar._mirrorIconDirty = nil
+    end
+end
+
+local function MirrorPairedBarVisuals(bar, blz, forceActive)
+    if bar._nativeAuraRun or not (forceActive or bar._active) then return end
     local nativeBar = blz.Bar
     if not Helpers.CanAccessFrame(nativeBar) or not nativeBar.GetValue then return end
+    if bar._lastMirroredBlz ~= blz then
+        bar._lastMirroredBlz = blz
+        bar._mirrorStaticSynced = nil
+        bar._lastNameText = CACHE_UNSET
+        bar._lastIconTex = CACHE_UNSET
+    end
     local sb = bar.StatusBar
     if sb then
-        local minValue, maxValue = nativeBar:GetMinMaxValues()
-        local value = nativeBar:GetValue()
+        local minVal, maxVal = nativeBar:GetMinMaxValues()
+        local rangeOK = true
+        if IsSecretValue(minVal) or IsSecretValue(maxVal) then -- @secret-policy: passthrough-invalidate-cache
+            bar._lastMin = CACHE_UNSET
+            bar._lastMax = CACHE_UNSET
+            rangeOK = Helpers.TrySetScalar(sb, sb.SetMinMaxValues, minVal, maxVal)
+        elseif minVal ~= bar._lastMin or maxVal ~= bar._lastMax then
+            sb.SetMinMaxValues(sb, minVal, maxVal)
+            bar._lastMin = minVal
+            bar._lastMax = maxVal
+        end
         local smooth = bar._mirrorWasShown and barFillInterpolation
-        if Helpers.TrySetScalar(sb, sb.SetMinMaxValues, minValue, maxValue)
-            and Helpers.TrySetScalar(sb, sb.SetValue, value, smooth or STATUS_BAR_INTERPOLATION_IMMEDIATE) then
+        if rangeOK and Helpers.TrySetScalar(sb, sb.SetValue, nativeBar:GetValue(), smooth or STATUS_BAR_INTERPOLATION_IMMEDIATE) then
             bar._mirrorWasShown = true
         else
             bar._mirrorWasShown = nil
+            bar._lastMin, bar._lastMax = CACHE_UNSET, CACHE_UNSET
             if bar._active then SetStatusBarFull(sb) else ClearStatusBar(sb) end
         end
     end
     if bar.DurationText then
         if bar._hideDurationText then
-            bar.DurationText.SetText(bar.DurationText, "")
+            if bar._lastDurText ~= "" then
+                bar.DurationText.SetText(bar.DurationText, "")
+                bar._lastDurText = ""
+            end
         else
             local durationFS = nativeBar.Duration
             if durationFS and durationFS.GetText then
-                bar.DurationText.SetText(bar.DurationText, durationFS:GetText())
+                local durText = durationFS:GetText()
+                if IsSecretValue(durText) then -- @secret-policy: passthrough-invalidate-cache
+                    bar._lastDurText = CACHE_UNSET
+                    bar.DurationText.SetText(bar.DurationText, durText)
+                elseif durText ~= bar._lastDurText then
+                    bar.DurationText.SetText(bar.DurationText, durText)
+                    bar._lastDurText = durText
+                end
             end
         end
     end
-    if bar.NameText then
-        local nameFS = nativeBar.Name
-        if nameFS and nameFS.GetText then
-            bar.NameText.SetText(bar.NameText, nameFS:GetText())
+    MirrorPairedBarIdentity(bar, blz, false)
+end
+
+local UpdatePairedBarState
+local SyncPairedBarsState
+local pairedMirrorFrame = CreateFrame("Frame")
+if pairedMirrorFrame.Hide then pairedMirrorFrame:Hide() end
+local pairedMirrorAccum = 0
+local pairedMirrorHasActive = false
+
+local pairedLayoutCoalesceFrame = CreateFrame("Frame")
+if pairedLayoutCoalesceFrame.Hide then pairedLayoutCoalesceFrame:Hide() end
+
+local function FlushDirtyPairedLayouts()
+    local any = false
+    while true do
+        local state = next(dirtyLayoutPools)
+        if not state then break end
+        if state and state.settings and state.container then
+            any = true
+            CDMBars:LayoutBars(state.container, state.settings)
         end
+        dirtyLayoutPools[state] = nil
     end
-    if bar.IconTexture then
-        local iconRegion = blz.Icon
-        local iconTex = iconRegion and (iconRegion.Icon or iconRegion.icon or iconRegion.texture)
-        if iconTex and iconTex.GetTexture then
-            bar.IconTexture.SetTexture(bar.IconTexture, iconTex:GetTexture())
+    if pairedLayoutCoalesceFrame.Hide then pairedLayoutCoalesceFrame:Hide() end
+    return any
+end
+
+pairedLayoutCoalesceFrame:SetScript("OnUpdate", FlushDirtyPairedLayouts)
+
+local function MarkPoolDirtyForLayout(state)
+    if not state then return end
+    dirtyLayoutPools[state] = true
+    if pairedLayoutCoalesceFrame.Show then
+        pairedLayoutCoalesceFrame:Show()
+    end
+end
+
+local function MarkBarPoolDirtyForLayout(bar)
+    local state = bar and bar._barState
+    if state then
+        MarkPoolDirtyForLayout(state)
+    else
+        for _, poolState in pairs(poolsByKey) do
+            if poolState.settings then
+                MarkPoolDirtyForLayout(poolState)
+            end
         end
     end
 end
 
-local UpdatePairedBarState
-local pairedMirrorFrame = CreateFrame("Frame")
-if pairedMirrorFrame.Hide then pairedMirrorFrame:Hide() end
-local pairedMirrorAccum = 0
-pairedMirrorFrame:SetScript("OnUpdate", function(self, elapsed)
-    pairedMirrorAccum = pairedMirrorAccum + elapsed
-    if pairedMirrorAccum < 0.016 then return end
-    pairedMirrorAccum = 0
-    local anyPaired = false
-    local activeChanged = false
-    for bar in EnumerateBars() do
-        if bar._isOwnedBar and bar._blzCooldownID then
-            anyPaired = true
-            local blz = GetPairedBlzChild(bar)
-            if blz then
-                if ReadPairedBarActive(blz) ~= bar._active then
-                    UpdatePairedBarState(bar, blz)
-                    activeChanged = true
+local function ScheduleCoalescedPairedLayouts()
+    if next(dirtyLayoutPools) == nil then return end
+    if pairedLayoutCoalesceFrame.Show then
+        pairedLayoutCoalesceFrame:Show()
+    else
+        FlushDirtyPairedLayouts()
+    end
+end
+
+local pairedNonPlayerWakeFrame = CreateFrame("Frame")
+local pairedPetWakeFrame = CreateFrame("Frame")
+local pairedWakeEventsActive = false
+
+local function OnNonPlayerAuraWake()
+    if #pairedBars == 0 then return end
+    if pairedMirrorHasActive and pairedMirrorFrame.IsShown and pairedMirrorFrame:IsShown() then
+        return
+    end
+    SyncPairedBarsState(nil)
+end
+
+pairedNonPlayerWakeFrame:SetScript("OnEvent", OnNonPlayerAuraWake)
+pairedPetWakeFrame:SetScript("OnEvent", OnNonPlayerAuraWake)
+
+SyncPairedWakeEvents = function()
+    local want = #pairedBars > 0
+    if want == pairedWakeEventsActive then return end
+    pairedWakeEventsActive = want
+    if want then
+        if pairedNonPlayerWakeFrame.RegisterUnitEvent then
+            pairedNonPlayerWakeFrame:RegisterUnitEvent("UNIT_AURA", "target", "focus")
+        end
+        if pairedNonPlayerWakeFrame.RegisterEvent then
+            pairedNonPlayerWakeFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+            pairedNonPlayerWakeFrame:RegisterEvent("PLAYER_FOCUS_CHANGED")
+        end
+        if pairedPetWakeFrame.RegisterUnitEvent then
+            pairedPetWakeFrame:RegisterUnitEvent("UNIT_AURA", "pet")
+        end
+    else
+        if pairedNonPlayerWakeFrame.UnregisterAllEvents then
+            pairedNonPlayerWakeFrame:UnregisterAllEvents()
+        end
+        if pairedPetWakeFrame.UnregisterAllEvents then
+            pairedPetWakeFrame:UnregisterAllEvents()
+        end
+    end
+end
+
+SyncBarMirrorCounts = function(bar)
+    if not bar then return end
+    local isPaired = (pairedBarIndex[bar] ~= nil) and bar._isOwnedBar and (bar._blzCooldownID ~= nil)
+    local blz = isPaired and bar._blzChild or nil
+    local wantActive = (isPaired and bar._active and blz ~= nil) and true or false
+    local wantWatch = false
+    if isPaired and not wantActive then
+        if blz then
+            wantWatch = (not hookedBlzChildren[blz]) and ((bar._blzHookRetries or 0) < MAX_BLZ_RESOLVE_RETRIES)
+        else
+            wantWatch = bar._active or ((bar._blzResolveRetries or 0) < MAX_BLZ_RESOLVE_RETRIES)
+        end
+    end
+    if (bar._pmCountedActive == true) ~= wantActive then
+        pairedActiveCount = pairedActiveCount + (wantActive and 1 or -1)
+        bar._pmCountedActive = wantActive or nil
+    end
+    if (bar._pmCountedWatch == true) ~= wantWatch then
+        pairedWatchCount = pairedWatchCount + (wantWatch and 1 or -1)
+        bar._pmCountedWatch = wantWatch or nil
+    end
+end
+
+local function RefreshPairedMirrorRunState()
+    local anyActive = pairedActiveCount > 0
+    local needWatch = pairedWatchCount > 0
+    pairedMirrorHasActive = anyActive
+    if anyActive or needWatch then
+        if pairedMirrorFrame.Show then pairedMirrorFrame:Show() end
+    else
+        pairedMirrorAccum = 0
+        if pairedMirrorFrame.Hide then pairedMirrorFrame:Hide() end
+    end
+end
+
+ParkPairedMirrorIfIdle = RefreshPairedMirrorRunState
+
+local function HandleLostPairedBarMiss(bar)
+    if (bar._blzResolveRetries or 0) >= MAX_BLZ_RESOLVE_RETRIES and bar._active then
+        if not bar._editModePreviewed then
+            ResetInactivePairedBarVisuals(bar)
+        end
+        StoreBarRuntimeState(bar, "inactive", false, nil)
+        MarkBarPoolDirtyForLayout(bar)
+        bar._active = false
+        SyncBarMirrorCounts(bar)
+        return true
+    end
+    SyncBarMirrorCounts(bar)
+    return false
+end
+
+local function OnBlzChildStateSignal(blz)
+    if #pairedBars == 0 then return end
+    SyncPairedBarsState(blz, false)
+end
+
+local function SecureBlzChildSignal(blz)
+    _securecall(OnBlzChildStateSignal, blz)
+end
+
+local function OnBlzChildRefreshDataSignal(blz)
+    if #pairedBars == 0 then return end
+    SyncPairedBarsState(blz, true)
+end
+
+local function SecureBlzChildRefreshDataSignal(blz)
+    _securecall(OnBlzChildRefreshDataSignal, blz)
+end
+
+local function MirrorPairedBarPlainIdentityNow(bar, blz, fieldOnly)
+    if bar._nativeAuraRun or not blz then return end
+    local nativeBar = blz.Bar
+    if nativeBar and not Helpers.CanAccessFrame(nativeBar) then return end
+    if fieldOnly ~= "icon" and bar.NameText and nativeBar then
+        local nameFS = nativeBar.Name
+        if nameFS and nameFS.GetText then
+            local nameText = nameFS:GetText()
+            if IsSecretValue(nameText) then -- @secret-policy: passthrough-invalidate-cache
+                if not bar._active and bar._lastNameText ~= CACHE_UNSET then
+                    bar.NameText.SetText(bar.NameText, nameText)
+                    bar._lastNameText = CACHE_UNSET
+                    bar._mirrorNameDirty = nil
+                else
+                    bar._mirrorNameDirty = true
                 end
-                if not bar._nativeAuraRun then MirrorPairedBarVisuals(bar, blz) end
+            else
+                if nameText ~= bar._lastNameText then
+                    bar.NameText.SetText(bar.NameText, nameText)
+                    bar._lastNameText = nameText
+                end
+                bar._mirrorNameDirty = nil
             end
         end
     end
-    if not anyPaired then
-        self:Hide()
-    end
-    if activeChanged then
-        for _, state in pairs(poolsByKey) do
-            if state.settings then CDMBars:LayoutBars(state.container, state.settings) end
+    if fieldOnly ~= "name" and bar.IconTexture then
+        local iconRegion = blz.Icon
+        local iconTex = iconRegion and (iconRegion.Icon or iconRegion.icon or iconRegion.texture)
+        if iconTex and iconTex.GetTexture then
+            local tex = iconTex:GetTexture()
+            if IsSecretValue(tex) then -- @secret-policy: passthrough-invalidate-cache
+                if not bar._active and bar._lastIconTex ~= CACHE_UNSET then
+                    bar.IconTexture.SetTexture(bar.IconTexture, tex)
+                    bar._lastIconTex = CACHE_UNSET
+                    bar._mirrorIconDirty = nil
+                else
+                    bar._mirrorIconDirty = true
+                end
+            else
+                if tex ~= bar._lastIconTex then
+                    bar.IconTexture.SetTexture(bar.IconTexture, tex)
+                    bar._lastIconTex = tex
+                end
+                bar._mirrorIconDirty = nil
+            end
         end
+    end
+end
+
+local function OnBlzChildIdentitySignal(blz, field)
+    if #pairedBars == 0 or not Helpers.CanAccessFrame(blz) then return end
+    local bucket = pairedBarsByBlzChild[blz]
+    if not bucket or #bucket == 0 then
+        SyncPairedBarsState(blz)
+        return
+    end
+    -- Blizzard's SetCooldownID updates cooldownID and calls RefreshData ->
+    -- RefreshSpellTexture/RefreshName before SetCooldownID's post-hook runs.
+    -- Never forward a recycled child's identity onto a bar paired to another cooldownID.
+    local rawCid = blz.cooldownID
+    if IsSecretValue(rawCid) or rawCid == nil then
+        SyncPairedBarsState(blz, true)
+        return -- @secret-policy: reject-secret-value
+    end
+    for i = #bucket, 1, -1 do
+        local bar = bucket[i]
+        if bar and bar._blzCooldownID ~= rawCid then
+            SyncPairedBarsState(blz, true)
+            return
+        end
+    end
+    local blzActive = ReadPairedBarActive(blz)
+    for i = #bucket, 1, -1 do
+        local bar = bucket[i]
+        if bar then
+            if blzActive ~= bar._active then
+                SyncPairedBarsState(blz)
+                return
+            elseif bar._active then
+                if bar._blzChild ~= blz or bar._lastMirroredBlz ~= blz then
+                    bar._mirrorStaticSynced = nil
+                    MirrorPairedBarVisuals(bar, blz)
+                else
+                    -- Keep active-bar fill writes strictly on the mirror cadence;
+                    -- apply plain identity changes immediately and coalesce secret
+                    -- identity refreshes onto the next cadence tick.
+                    MirrorPairedBarPlainIdentityNow(bar, blz, field)
+                end
+            else
+                if bar._layoutIdentityVisible ~= false then
+                    if bar._blzChild == blz and bar._lastMirroredBlz == blz and bar._mirrorStaticSynced == true then
+                        MirrorPairedBarPlainIdentityNow(bar, blz, field)
+                    else
+                        MirrorPairedBarIdentity(bar, blz, true, field)
+                    end
+                else
+                    bar._mirrorStaticSynced = nil
+                end
+            end
+        end
+    end
+end
+
+local function SecureBlzChildNameSignal(blz)
+    _securecall(OnBlzChildIdentitySignal, blz, "name")
+end
+
+local function SecureBlzChildIconSignal(blz)
+    _securecall(OnBlzChildIdentitySignal, blz, "icon")
+end
+
+local BLZ_CHILD_STATE_HOOKS = {
+    "OnActiveStateChanged",
+    "SetCooldownID",
+}
+
+local function EnsureBlzChildWakeHooks(blz)
+    if not blz or hookedBlzChildren[blz] then return end
+    local hooked = false
+    if hooksecurefunc then
+        for i = 1, #BLZ_CHILD_STATE_HOOKS do
+            local method = BLZ_CHILD_STATE_HOOKS[i]
+            if blz[method] then
+                hooksecurefunc(blz, method, SecureBlzChildSignal)
+                hooked = true
+            end
+        end
+        if blz.RefreshData then
+            hooksecurefunc(blz, "RefreshData", SecureBlzChildRefreshDataSignal)
+            hooked = true
+        end
+        if blz.RefreshName then
+            hooksecurefunc(blz, "RefreshName", SecureBlzChildNameSignal)
+            hooked = true
+        end
+        if blz.RefreshSpellTexture then
+            hooksecurefunc(blz, "RefreshSpellTexture", SecureBlzChildIconSignal)
+            hooked = true
+        end
+    end
+    if blz.HookScript then
+        blz:HookScript("OnShow", SecureBlzChildSignal)
+        blz:HookScript("OnHide", SecureBlzChildSignal)
+        hooked = true
+    end
+    if hooked then
+        hookedBlzChildren[blz] = true
+    end
+end
+
+local function SyncSinglePairedBar(bar, triggerBlz, bypassMissCache, deferSecretIdentity)
+    if not (bar._isOwnedBar and bar._blzCooldownID) then
+        UnregisterPairedBar(bar)
+        return false
+    end
+    local prevBlz = bar._blzChild
+    if triggerBlz then
+        local tCid = triggerBlz.cooldownID
+        if not IsSecretValue(tCid) and tCid == bar._blzCooldownID then
+            SetBarBlzChild(bar, triggerBlz)
+            bar._blzChildMissAt = nil
+            bar._blzResolveRetries = 0
+            bar._blzHookRetries = nil
+            bar._blzHookRetryAt = nil
+        end
+    end
+    local canBypass = bypassMissCache and ((bar._blzResolveRetries or 0) < MAX_BLZ_RESOLVE_RETRIES)
+    local blz = ResolvePairedBlzChild(bar, canBypass)
+    if not blz then
+        return HandleLostPairedBarMiss(bar)
+    end
+    EnsureBlzChildWakeHooks(blz)
+    if hookedBlzChildren[blz] then
+        bar._blzHookRetries = nil
+        bar._blzHookRetryAt = nil
+    end
+    local blzChanged = (blz ~= prevBlz) or (bar._lastMirroredBlz ~= blz)
+    if ReadPairedBarActive(blz) ~= bar._active then
+        UpdatePairedBarState(bar, blz)
+        MarkBarPoolDirtyForLayout(bar)
+        return true
+    elseif bar._active then
+        if blzChanged then
+            bar._mirrorStaticSynced = nil
+            MirrorPairedBarVisuals(bar, blz)
+        elseif triggerBlz == nil or blz == triggerBlz then
+            -- Active bar on unchanged blz: keep fill writes strictly on the mirror
+            -- cadence; coalesce secret identity on RefreshData while applying state-change
+            -- identity signals immediately.
+            if deferSecretIdentity then
+                MirrorPairedBarPlainIdentityNow(bar, blz, nil)
+            else
+                bar._mirrorStaticSynced = nil
+                MirrorPairedBarIdentity(bar, blz, true)
+            end
+        end
+    elseif blz == triggerBlz or blzChanged or not bar._mirrorStaticSynced then
+        if bar._layoutIdentityVisible ~= false then
+            if not blzChanged and bar._mirrorStaticSynced == true and deferSecretIdentity then
+                MirrorPairedBarPlainIdentityNow(bar, blz, nil)
+            else
+                bar._mirrorStaticSynced = nil
+                MirrorPairedBarIdentity(bar, blz, true)
+            end
+        else
+            bar._mirrorStaticSynced = nil
+        end
+    end
+    SyncBarMirrorCounts(bar)
+    return false
+end
+
+SyncPairedBarsState = function(triggerBlz, deferSecretIdentity)
+    if triggerBlz and not Helpers.CanAccessFrame(triggerBlz) then return end
+    local activeChanged = false
+    if triggerBlz then
+        local tCid = triggerBlz.cooldownID
+        local plainCid = (not IsSecretValue(tCid) and tCid ~= nil) and tCid or nil
+        if blzChildIndexAt ~= nil and plainCid ~= nil and triggerBlz.Bar then
+            blzChildIndexByCid[plainCid] = triggerBlz
+        end
+        local prevBucket = pairedBarsByBlzChild[triggerBlz]
+        if prevBucket and #prevBucket > 0 then
+            for i = #prevBucket, 1, -1 do
+                local bar = prevBucket[i]
+                if bar and bar._blzCooldownID ~= plainCid then
+                    if blzChildIndexByCid[bar._blzCooldownID] == triggerBlz then
+                        blzChildIndexByCid[bar._blzCooldownID] = nil
+                    end
+                    if SyncSinglePairedBar(bar, triggerBlz, true, deferSecretIdentity) then
+                        activeChanged = true
+                    end
+                end
+            end
+        end
+        local cidBucket = plainCid and pairedBarsByCid[plainCid] or nil
+        if cidBucket and #cidBucket > 0 then
+            for i = #cidBucket, 1, -1 do
+                local bar = cidBucket[i]
+                if bar and SyncSinglePairedBar(bar, triggerBlz, true, deferSecretIdentity) then
+                    activeChanged = true
+                end
+            end
+        end
+    else
+        for i = #pairedBars, 1, -1 do
+            local bar = pairedBars[i]
+            if SyncSinglePairedBar(bar, nil, true, false) then
+                activeChanged = true
+            end
+        end
+    end
+    RefreshPairedMirrorRunState()
+    if activeChanged then
+        ScheduleCoalescedPairedLayouts()
+    end
+end
+
+if ns.AuraEvents and ns.AuraEvents.Subscribe then
+    ns.AuraEvents:Subscribe("player", function()
+        if #pairedBars == 0 then return end
+        if pairedMirrorHasActive and pairedMirrorFrame.IsShown and pairedMirrorFrame:IsShown() then
+            return
+        end
+        SyncPairedBarsState(nil)
+    end)
+end
+
+pairedMirrorFrame:SetScript("OnUpdate", function(self, elapsed)
+    local interval = pairedMirrorHasActive and PAIRED_MIRROR_INTERVAL or PAIRED_RETRY_INTERVAL
+    pairedMirrorAccum = pairedMirrorAccum + elapsed
+    if pairedMirrorAccum < interval then return end
+    pairedMirrorAccum = 0
+    local now = GetTime()
+    local activeChanged = false
+    for i = #pairedBars, 1, -1 do
+        local bar = pairedBars[i]
+        if bar._isOwnedBar and bar._blzCooldownID then
+            local prevBlz = bar._blzChild
+            local blz = ResolvePairedBlzChild(bar, false)
+            if blz then
+                EnsureBlzChildWakeHooks(blz)
+                if hookedBlzChildren[blz] then
+                    bar._blzHookRetries = nil
+                    bar._blzHookRetryAt = nil
+                end
+                if ReadPairedBarActive(blz) ~= bar._active then
+                    UpdatePairedBarState(bar, blz)
+                    MarkBarPoolDirtyForLayout(bar)
+                    activeChanged = true
+                elseif bar._active then
+                    MirrorPairedBarVisuals(bar, blz)
+                elseif blz ~= prevBlz or bar._lastMirroredBlz ~= blz or not bar._mirrorStaticSynced then
+                    if bar._layoutIdentityVisible ~= false then
+                        MirrorPairedBarIdentity(bar, blz, false)
+                    else
+                        bar._mirrorStaticSynced = nil
+                    end
+                end
+                if not bar._active and not hookedBlzChildren[blz] then
+                    local hookAt = bar._blzHookRetryAt
+                    if not hookAt or (now - hookAt) >= PAIRED_RETRY_INTERVAL then
+                        bar._blzHookRetryAt = now
+                        bar._blzHookRetries = (bar._blzHookRetries or 0) + 1
+                    end
+                end
+                SyncBarMirrorCounts(bar)
+            else
+                if HandleLostPairedBarMiss(bar) then
+                    activeChanged = true
+                end
+            end
+        else
+            UnregisterPairedBar(bar)
+        end
+    end
+    RefreshPairedMirrorRunState()
+    if activeChanged or next(dirtyLayoutPools) ~= nil then
+        ScheduleCoalescedPairedLayouts()
+        FlushDirtyPairedLayouts()
     end
 end)
 
 UpdatePairedBarState = function(bar, blz)
+    local prevBlz = bar._blzChild
+    SetBarBlzChild(bar, blz)
+    bar._blzResolveRetries = 0
+    bar._blzChildMissAt = nil
+    RegisterPairedBar(bar)
+    EnsureBlzChildWakeHooks(blz)
+    if hookedBlzChildren[blz] then
+        bar._blzHookRetries = nil
+        bar._blzHookRetryAt = nil
+    end
+    local wasActive = bar._active
     local active = ReadPairedBarActive(blz)
-    bar._active = active
+    local prevHideDuration = bar._hideDurationText
     bar._hideDurationText = GetBarSpellHideDurationOverride(bar)
     if bar._boundDurObj then DisableBarDurationBinding(bar) end
     bar._durObj = nil
@@ -1796,13 +2574,46 @@ UpdatePairedBarState = function(bar, blz)
     if bar.PermanentFill then
         bar.PermanentFill.SetAlpha(bar.PermanentFill, 0)
     end
-    if not active then
-        bar._mirrorWasShown = nil
+    local sameActiveBlz = active and wasActive
+        and blz == prevBlz and bar._lastMirroredBlz == blz
+        and bar._mirrorStaticSynced == true
+        and bar._hideDurationText == prevHideDuration
+    local sameInactiveBlz = (not active) and (not wasActive)
+        and blz == prevBlz and bar._lastMirroredBlz == blz
+        and bar._mirrorStaticSynced == true
+        and bar._hideDurationText == prevHideDuration
+    if sameActiveBlz then
+        -- Already active on the same Blizzard child: keep fill and secret-identity
+        -- writes strictly on the 30 Hz mirror cadence; apply plain identity immediately.
+        MirrorPairedBarPlainIdentityNow(bar, blz, nil)
+    elseif sameInactiveBlz then
+        -- Already inactive on the same Blizzard child: keep secret identity synced once
+        -- without rewriting every aura update; still apply plain identity changes immediately.
+        if bar._layoutIdentityVisible ~= false then
+            MirrorPairedBarPlainIdentityNow(bar, blz, nil)
+        end
+    else
+        bar._mirrorStaticSynced = nil
+        bar._mirrorNameDirty = nil
+        bar._mirrorIconDirty = nil
+        if active then
+            MirrorPairedBarVisuals(bar, blz, true)
+        else
+            if wasActive and not bar._editModePreviewed then
+                ResetInactivePairedBarVisuals(bar)
+            end
+            if bar._layoutIdentityVisible ~= false then
+                MirrorPairedBarIdentity(bar, blz, true)
+            end
+        end
     end
     StoreBarRuntimeState(bar, active and "aura" or "inactive", active, nil)
-    if pairedMirrorFrame.Show then
-        pairedMirrorFrame:Show()
+    if active ~= wasActive then
+        MarkBarPoolDirtyForLayout(bar)
     end
+    bar._active = active
+    SyncBarMirrorCounts(bar)
+    RefreshPairedMirrorRunState()
 end
 
 function CDMBars:UpdateOwnedBarAura(bar)
@@ -1816,7 +2627,12 @@ function CDMBars:UpdateOwnedBarAura(bar)
         UpdatePairedBarState(bar, blz)
         return
     end
-    if bar._blzCooldownID then return end
+    if bar._blzCooldownID then
+        RegisterPairedBar(bar)
+        HandleLostPairedBarMiss(bar)
+        RefreshPairedMirrorRunState()
+        return
+    end
 
     if not bar._isTotemInstance and IsNativeAuraEntry(entry) then return end
     if entry and (entry.type == "item" or entry.type == "trinket" or entry.type == "slot") then
@@ -2010,6 +2826,7 @@ function CDMBars:LayoutBars(container, settings)
     if not container then return end
     if not settings then return end
     local state = GetBarState(container)
+    state.settings = settings
     state.inCombat = InCombatLockdown()
     local barPool = state.bars
 
@@ -2035,7 +2852,7 @@ function CDMBars:LayoutBars(container, settings)
     local growFromBottom = (settings.growUp ~= false)
     local orientation = settings.orientation or "horizontal"
     local isVertical = (orientation == "vertical")
-    local inactiveMode = settings.inactiveMode or "hide"
+    local inactiveMode, inactiveAlpha = NormalizeInactiveSettings(settings)
     local reserveSlotWhenInactive = (settings.reserveSlotWhenInactive == true)
 
     local effectiveBarWidth, effectiveBarHeight
@@ -2072,10 +2889,18 @@ function CDMBars:LayoutBars(container, settings)
             bar._cfgFingerprint = fingerprint
         end
         if editModeActive then
+            bar._editModePreviewed = true
+            bar._mirrorWasShown = nil
+            ClearPairedBarMirrorCache(bar)
             SetStatusBarValue(bar.StatusBar, 0.65)
             DisableBarDurationBinding(bar)
             if bar.DurationText then
                 bar.DurationText:SetText("0:32")
+            end
+        elseif bar._editModePreviewed then
+            bar._editModePreviewed = nil
+            if bar._blzCooldownID and not bar._active then
+                ResetInactivePairedBarVisuals(bar)
             end
         end
 
@@ -2086,21 +2911,38 @@ function CDMBars:LayoutBars(container, settings)
             or fingerprint.barOpacity ~= (settings.barOpacity or 1)
             or fingerprint.useClassColor ~= (settings.useClassColor and 1 or 0)
             or fingerprint.borderSource ~= settings.borderColorSource
+            or fingerprint.inactiveMode ~= inactiveMode
+            or fingerprint.inactiveAlpha ~= inactiveAlpha
         local displayActive = editModeActive or (not bar._nativeAuraRun and bar._active)
-        fingerprint.barHeight = settings.barHeight or 0
-        fingerprint.barWidth = barWidth or 0
-        fingerprint.borderSize = settings.borderSize or 0
-        fingerprint.textSize = settings.textSize or 0
-        fingerprint.barOpacity = settings.barOpacity or 1
-        fingerprint.useClassColor = settings.useClassColor and 1 or 0
-        fingerprint.borderSource = settings.borderColorSource
         configChanged = ColorStateChanged(fingerprint.border, settings.borderColor) or configChanged
         configChanged = ColorStateChanged(fingerprint.bar, settings.barColor) or configChanged
         configChanged = ColorStateChanged(fingerprint.override,
             GetTrackedBarOverrideColorForEntry(settings, bar._spellEntry)) or configChanged
         if configChanged or bar._cfgActive ~= displayActive then
-            bar._cfgActive = displayActive
+            -- Invalidate cached config state before ConfigureBar so a mid-call
+            -- error cannot leave a bar stranded as configured/invisible.
+            fingerprint.barHeight = nil
+            bar._cfgActive = nil
             CDMBars.ConfigureBar(bar, settings, barWidth, displayActive)
+            fingerprint.barHeight = settings.barHeight or 0
+            fingerprint.barWidth = barWidth or 0
+            fingerprint.borderSize = settings.borderSize or 0
+            fingerprint.textSize = settings.textSize or 0
+            fingerprint.barOpacity = settings.barOpacity or 1
+            fingerprint.useClassColor = settings.useClassColor and 1 or 0
+            fingerprint.borderSource = settings.borderColorSource
+            fingerprint.inactiveMode = inactiveMode
+            fingerprint.inactiveAlpha = inactiveAlpha
+            bar._cfgActive = displayActive
+            if configChanged and bar._blzCooldownID then
+                ClearPairedBarMirrorCache(bar)
+                if bar._active and not editModeActive then
+                    local blz = GetPairedBlzChild(bar)
+                    if blz then
+                        MirrorPairedBarVisuals(bar, blz)
+                    end
+                end
+            end
         end
 
         if bar._lastFrameLevel ~= frameLevel then
@@ -2161,8 +3003,23 @@ function CDMBars:LayoutBars(container, settings)
             bar._nativeAuraOverlay.container:SetFrameLevel(frameLevel + 5)
         end
 
+        local isInactiveInvisible = (not editModeActive) and (not bar._active)
+            and ((inactiveMode == "hide" and reserveSlotWhenInactive)
+                or (inactiveMode == "fade" and inactiveAlpha <= 0))
+        local identityVisible = shouldShow and not isInactiveInvisible
+        local wasIdentityVisible = bar._layoutIdentityVisible
         if shouldShow then
             local wasShown = bar:IsShown()
+            if identityVisible and not bar._active and not editModeActive and bar._blzCooldownID
+                and (not bar._mirrorStaticSynced or wasIdentityVisible == false)
+            then
+                local blz = GetPairedBlzChild(bar)
+                if blz then
+                    MirrorPairedBarIdentity(bar, blz, true)
+                end
+            elseif not identityVisible and not bar._active then
+                bar._mirrorStaticSynced = nil
+            end
             local offsetIndex = visibleIndex
 
             local anchor, relAnchor, offsetX, offsetY
@@ -2191,13 +3048,17 @@ function CDMBars:LayoutBars(container, settings)
             local posKey = offsetIndex
             if bar._lastPosKey ~= posKey or bar._lastAnchor ~= anchor
                 or not bar:IsShown() then
-                bar._lastPosKey = posKey
-                bar._lastAnchor = anchor
+                bar._lastPosKey = nil
+                bar._lastAnchor = nil
                 bar:ClearAllPoints()
                 bar:SetPoint(anchor, container, relAnchor, offsetX, offsetY)
+                bar._lastPosKey = posKey
+                bar._lastAnchor = anchor
             end
 
             bar:Show()
+            bar._layoutShown = true
+            bar._layoutIdentityVisible = identityVisible
             if not wasShown then
                 RearmVisibleDurationBarTimer(bar, true)
             end
@@ -2208,6 +3069,8 @@ function CDMBars:LayoutBars(container, settings)
                 bar._lastAnchor = nil
                 bar:Hide()
             end
+            bar._layoutShown = false
+            bar._layoutIdentityVisible = false
         end
     end
 
@@ -2228,6 +3091,10 @@ function CDMBars:LayoutBars(container, settings)
     ResizeContainer(container, totalW, totalH)
     if state.runs[1] or (state.overlays and state.overlays[1]) then
         LayoutNativeRuns(state, settings, editModeActive)
+    end
+    dirtyLayoutPools[state] = nil
+    if next(dirtyLayoutPools) == nil and pairedLayoutCoalesceFrame.Hide then
+        pairedLayoutCoalesceFrame:Hide()
     end
 end
 
@@ -2261,6 +3128,7 @@ function CDMBars:Refresh(container, settings, overrideWidth, containerKey, runti
     end
     ConfigureNativeRuns(state, settings)
     ConfigureItemAuraOverlays(state, settings)
+    MarkPoolDirtyForLayout(state)
     self:LayoutBars(container, settings)
 end
 
@@ -2283,15 +3151,17 @@ function CDMBars:UpdateOwnedBars()
             if bar._active ~= wasPreviouslyActive then
                 anyChanged = true
             end
-            if bar._active then anyActive = true end
+            if bar._active and not bar._blzCooldownID then anyActive = true end
         end
     end
+    RefreshPairedMirrorRunState()
     if anyActive and not barTimerGroup:IsPlaying() then
         barTimerGroup:Play()
     end
     for _, state in pairs(poolsByKey) do
         if state.settings and (anyChanged or (state.settings.iconDisplayMode == "combat"
             and state.inCombat ~= InCombatLockdown())) then
+            MarkPoolDirtyForLayout(state)
             self:LayoutBars(state.container, state.settings)
         end
     end

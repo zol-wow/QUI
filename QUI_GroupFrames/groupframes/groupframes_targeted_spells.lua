@@ -3,14 +3,17 @@ local Helpers = ns.Helpers
 local GroupFrames = ns.QUI_GroupFrames
 if not GroupFrames then return end
 
+local CanCompareUnitTokens = C_Secrets and C_Secrets.CanCompareUnitTokens
 local CreateFrame = CreateFrame
-local GetTime = GetTime
 local InCombatLockdown = InCombatLockdown
 local IsInGroup = IsInGroup
 local IsInRaid = IsInRaid
+local ShouldUnitComparisonBeSecret = C_Secrets and C_Secrets.ShouldUnitComparisonBeSecret
 local UnitClass = UnitClass
 local UnitExists = UnitExists
 local UnitGroupRolesAssigned = UnitGroupRolesAssigned
+local UnitInAnyGroup = _G.UnitInAnyGroup
+local UnitIsUnit = UnitIsUnit
 local UnitRace = UnitRace
 local UnitSex = UnitSex
 local math_floor = math.floor
@@ -70,17 +73,24 @@ for i = 1, 40 do
 end
 
 local function ReadableString(value)
-    if IsSecretValue(value) or type(value) ~= "string" then
+    if IsSecretValue(value) or type(value) ~= "string" or value == "" then
         return nil
     end
     return value
 end
 
-local function ReadableNumber(value)
-    if IsSecretValue(value) or type(value) ~= "number" then
+local function ReadableSex(value)
+    if IsSecretValue(value) or (value ~= 2 and value ~= 3) then
         return nil
     end
     return value
+end
+
+local function ReadableRole(value)
+    local role = ReadableString(value)
+    if role ~= "NONE" then
+        return role
+    end
 end
 
 local function ReadableTruthy(value)
@@ -156,7 +166,8 @@ local function CurrentRosterTokens()
 end
 
 local Roster = {
-    byClass = {},
+    units = {},
+    class = {},
     role = {},
     race = {},
     sex = {},
@@ -164,20 +175,12 @@ local Roster = {
 }
 
 local function ClearRosterIndex()
-    wipe(Roster.byClass)
+    wipe(Roster.units)
+    wipe(Roster.class)
     wipe(Roster.role)
     wipe(Roster.race)
     wipe(Roster.sex)
     wipe(Roster.candidates)
-end
-
-local function AddUnitToClassBucket(unit, classToken)
-    local bucket = Roster.byClass[classToken]
-    if not bucket then
-        bucket = {}
-        Roster.byClass[classToken] = bucket
-    end
-    bucket[#bucket + 1] = unit
 end
 
 local function IndexRoster()
@@ -187,103 +190,100 @@ local function IndexRoster()
     for i = 1, #roster do
         local unit = roster[i]
         if ReadableTruthy(UnitExists(unit)) then
+            Roster.units[#Roster.units + 1] = unit
             local _, classToken = UnitClass(unit)
-            classToken = ReadableString(classToken)
-            if classToken then
-                AddUnitToClassBucket(unit, classToken)
-            end
-
-            local role = ReadableString(UnitGroupRolesAssigned(unit))
-            if role and role ~= "NONE" then
-                Roster.role[unit] = role
-            end
-
+            Roster.class[unit] = ReadableString(classToken)
+            Roster.role[unit] = ReadableRole(UnitGroupRolesAssigned(unit))
             local _, raceToken = UnitRace(unit)
-            raceToken = ReadableString(raceToken)
-            if raceToken then
-                Roster.race[unit] = raceToken
-            end
-
-            local sex = ReadableNumber(UnitSex(unit))
-            if sex then
-                Roster.sex[unit] = sex
-            end
+            Roster.race[unit] = ReadableString(raceToken)
+            Roster.sex[unit] = ReadableSex(UnitSex(unit))
         end
     end
-end
-
-local function LoadClassCandidates(classToken)
-    local out = Roster.candidates
-    wipe(out)
-
-    local bucket = Roster.byClass[classToken]
-    if not bucket then
-        return out
-    end
-
-    for i = 1, #bucket do
-        out[i] = bucket[i]
-    end
-    return out
 end
 
 local function NarrowCandidates(targetValue, indexedValues)
+    if targetValue == nil then
+        return
+    end
+
+    -- Unknown attributes on either side cannot rule a member out. A known
+    -- disagreement rules them out even if they were the last candidate.
     local candidates = Roster.candidates
-    if targetValue == nil or #candidates <= 1 then
-        return
-    end
-
-    local hasMatch = false
-    for i = 1, #candidates do
-        if indexedValues[candidates[i]] == targetValue then
-            hasMatch = true
-            break
-        end
-    end
-    if not hasMatch then
-        return
-    end
-
     for i = #candidates, 1, -1 do
-        if indexedValues[candidates[i]] ~= targetValue then
+        local value = indexedValues[candidates[i]]
+        if value ~= nil and value ~= targetValue then
             table_remove(candidates, i)
         end
     end
 end
 
-local function CompoundTargetAttribute(reader, unit)
-    local ok, a, b = pcall(reader, unit)
+local function CompoundTargetAttribute(reader, ...)
+    local ok, a, b = pcall(reader, ...)
     if not ok then
         return nil
     end
     return a, b
 end
 
+local function TargetBoolean(reader, ...)
+    local value = CompoundTargetAttribute(reader, ...)
+    if not IsSecretValue(value) and type(value) == "boolean" then
+        return value
+    end
+end
+
+local function MatchesUnit(target, unit)
+    if not UnitIsUnit
+        or (CanCompareUnitTokens and TargetBoolean(CanCompareUnitTokens, target, unit) ~= true)
+        or (ShouldUnitComparisonBeSecret and TargetBoolean(ShouldUnitComparisonBeSecret, target, unit) ~= false) then
+        return nil
+    end
+    return TargetBoolean(UnitIsUnit, target, unit)
+end
+
 local function UnitFromCasterTarget(caster)
     local target = caster .. "target"
+    if UnitInAnyGroup and TargetBoolean(UnitInAnyGroup, target) == false then
+        return false
+    end
+
     local _, classToken = CompoundTargetAttribute(UnitClass, target)
     classToken = ReadableString(classToken)
+
+    -- An unreadable class must not make another member look unique. Keep
+    -- those units in contention, but only infer a match from a known class.
+    local candidates = Roster.candidates
+    wipe(candidates)
+    for i = 1, #Roster.units do
+        local unit = Roster.units[i]
+        local class = Roster.class[unit]
+        if not classToken or not class or classToken == class then
+            local matched = MatchesUnit(target, unit)
+            if matched then
+                return unit
+            elseif matched == nil then
+                candidates[#candidates + 1] = unit
+            end
+        end
+    end
+    if #candidates == 0 then
+        return false
+    end
     if not classToken then
         return nil
     end
 
-    local candidates = LoadClassCandidates(classToken)
-    if #candidates == 0 then
-        return nil
-    end
-
-    local role = ReadableString((CompoundTargetAttribute(UnitGroupRolesAssigned, target)))
-    if role == "NONE" then
-        role = nil
-    end
-    NarrowCandidates(role, Roster.role)
+    NarrowCandidates(ReadableRole(CompoundTargetAttribute(UnitGroupRolesAssigned, target)), Roster.role)
 
     local _, raceToken = CompoundTargetAttribute(UnitRace, target)
     NarrowCandidates(ReadableString(raceToken), Roster.race)
 
-    NarrowCandidates(ReadableNumber((CompoundTargetAttribute(UnitSex, target))), Roster.sex)
+    NarrowCandidates(ReadableSex(CompoundTargetAttribute(UnitSex, target)), Roster.sex)
 
     if #candidates ~= 1 then
+        return false
+    end
+    if not Roster.class[candidates[1]] then
         return nil
     end
     return candidates[1]
@@ -294,7 +294,10 @@ local markerPools = setmetatable({}, { __mode = "k" })
 local markerListsByCaster = {}
 local activeByCaster = {}
 local markerListCapacity = 0
-local poolGrowthPending = false
+local GrowPoolsAfterCombat
+local function QueuePoolGrowth()
+    ns.CombatQueue.Enqueue("GroupFrames.TargetedSpellPools", GrowPoolsAfterCombat, "immediate")
+end
 
 for i = 1, MAX_NAMEPLATE_CASTERS do
     local caster = "nameplate" .. i
@@ -390,7 +393,7 @@ local function PrepareFrame(frame, frameCopies)
         return
     end
     if InCombatLockdown() then
-        poolGrowthPending = true
+        QueuePoolGrowth()
         return
     end
 
@@ -405,11 +408,11 @@ end
 
 local function PrepareMarkerPools()
     if InCombatLockdown() then
-        poolGrowthPending = true
+        QueuePoolGrowth()
         return
     end
 
-    poolGrowthPending = false
+    ns.CombatQueue.Cancel("GroupFrames.TargetedSpellPools")
     for _, frameList in pairs(GroupFrames.unitFrameMap or {}) do
         for i = 1, #frameList do
             PrepareFrame(frameList[i], #frameList)
@@ -421,7 +424,7 @@ local function AcquireMarker(frame, isRaid)
     local pool = markerPools[frame]
     if not pool then
         if InCombatLockdown() then
-            poolGrowthPending = true
+            QueuePoolGrowth()
             return nil
         end
         pool = MarkerPool(frame, isRaid)
@@ -432,7 +435,7 @@ local function AcquireMarker(frame, isRaid)
         local marker = pool[i]
         if not marker then
             if InCombatLockdown() then
-                poolGrowthPending = true
+                QueuePoolGrowth()
                 return nil
             end
             marker = NewMarker(frame, isRaid)
@@ -562,15 +565,8 @@ local function StartCooldown(cooldown, durationObject, startMS, endMS)
         return
     end
 
-    local start = startMS
-    local duration = endMS - startMS
-    if start > 100000 then
-        start = start / 1000
-        duration = duration / 1000
-    end
-
     if cooldown.SetCooldown then
-        cooldown:SetCooldown(start, duration)
+        cooldown:SetCooldown(startMS / 1000, (endMS - startMS) / 1000)
         cooldown:SetAlpha(1)
         cooldown:Show()
     else
@@ -622,7 +618,7 @@ local function ShowCastOnUnit(caster, unit, texture, durationObject, startMS, en
     local markers = markerListsByCaster[caster]
     if not markers then
         if InCombatLockdown() then
-            poolGrowthPending = true
+            QueuePoolGrowth()
             return
         end
         markers = { count = 0, unit = false }
@@ -638,7 +634,7 @@ local function ShowCastOnUnit(caster, unit, texture, durationObject, startMS, en
         if frame and frame:IsShown() then
             if markerCount >= markerListCapacity then
                 if InCombatLockdown() then
-                    poolGrowthPending = true
+                    QueuePoolGrowth()
                     break
                 end
                 EnsureMarkerListCapacity(markerCount + 1)
@@ -691,13 +687,6 @@ local function OnCastHide(caster)
     end
 end
 
-local function ResolveGroupTarget(caster)
-    -- The narrowing cascade cannot distinguish "not a group member" from
-    -- "unreadable", so it never returns false; markers persist until the cast
-    -- ends or the target resolves to a different member.
-    return UnitFromCasterTarget(caster)
-end
-
 local function FeatureShouldRun()
     local db = GetGroupDB()
     if type(db) ~= "table" or db.enabled == false then
@@ -708,7 +697,8 @@ local function FeatureShouldRun()
     end
 
     local isRaid = IsInRaid() and true or false
-    return Option(isRaid, "enabled") ~= false
+    local context = ContextDB(isRaid)
+    return (not context or context.enabled ~= false) and Option(isRaid, "enabled") ~= false
 end
 
 local function RefreshRuntimeState()
@@ -724,7 +714,8 @@ local function RefreshRuntimeState()
     if shouldRun and not subscribed then
         IndexRoster()
         subscribed = IncomingCasts.Subscribe(SUBSCRIBER_KEY, {
-            resolveTarget = ResolveGroupTarget,
+            resolveTarget = UnitFromCasterTarget,
+            clearOnTargetChange = true,
             onShow = OnCastShow,
             onHide = OnCastHide,
         }) == true
@@ -768,7 +759,7 @@ function TargetedSpells:PrepareFrame(frame, frameCopies)
     end
 end
 
--- Roster shape, roles, and world changes invalidate both the class-bucket
+-- Roster shape, roles, and world changes invalidate both the attribute
 -- index and any marker-to-frame mapping; markers rebuild from the engine's
 -- in-flight casts via ResetSubscriber.
 local function HandleContextChanged()
@@ -779,22 +770,13 @@ local function HandleContextChanged()
     end
 end
 
+GrowPoolsAfterCombat = function()
+    if FeatureShouldRun() then PrepareMarkerPools() end
+end
+
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-eventFrame:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if poolGrowthPending then
-            if FeatureShouldRun() then
-                PrepareMarkerPools()
-            else
-                poolGrowthPending = false
-            end
-        end
-        return
-    end
-    HandleContextChanged()
-end)
+eventFrame:SetScript("OnEvent", HandleContextChanged)

@@ -51,6 +51,7 @@ local COMPAT_BAR_BUTTON_SUFFIX_C = "Button"
 local macroNameToIndex = {}
 
 local pendingRebuild = false
+local QueueRebuildAfterCombat
 
 local rotationHelperEnabled = false
 local currentRotationSpellID = nil
@@ -886,7 +887,7 @@ local function RebuildCache()
     end
 
     if InCombatLockdown() then
-        pendingRebuild = true
+        QueueRebuildAfterCombat()
         return
     end
 
@@ -1483,6 +1484,17 @@ local updateTimer
 local lastUpdateRequest = 0
 local UPDATE_THROTTLE = 0.5
 
+local function ResumePendingRebuild()
+    if pendingRebuild and IsAnyKeybindFeatureEnabled() then
+        C_Timer.After(0.2, UpdateAllKeybinds)
+    end
+end
+
+QueueRebuildAfterCombat = function()
+    pendingRebuild = true
+    QUI.CombatQueue.Enqueue("Keybinds.Rebuild", ResumePendingRebuild, "immediate")
+end
+
 local function RunThrottledUpdate()
     local remaining = UPDATE_THROTTLE - (GetTime() - lastUpdateRequest)
     if remaining > 0 then
@@ -1492,7 +1504,7 @@ local function RunThrottledUpdate()
 
     updateTimer = nil
     if InCombatLockdown() then
-        pendingRebuild = true
+        QueueRebuildAfterCombat()
         return
     end
     UpdateAllKeybinds()
@@ -1542,19 +1554,9 @@ eventFrame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
 eventFrame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
 eventFrame:RegisterEvent("UPDATE_POSSESS_BAR")
 eventFrame:RegisterEvent("UPDATE_MULTI_CAST_ACTIONBAR")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 eventFrame:SetScript("OnEvent", function(self, event)
-    if event ~= "PLAYER_ENTERING_WORLD" and event ~= "PLAYER_REGEN_ENABLED" then
-        if not IsAnyKeybindFeatureEnabled() then return end
-    end
-
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingRebuild and IsAnyKeybindFeatureEnabled() then
-            C_Timer.After(0.2, UpdateAllKeybinds)
-        end
-        return
-    end
+    if event ~= "PLAYER_ENTERING_WORLD" and not IsAnyKeybindFeatureEnabled() then return end
 
     if event == "PLAYER_ENTERING_WORLD" then
         ClearPressedSpellCandidates()

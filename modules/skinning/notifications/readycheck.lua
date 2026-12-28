@@ -316,6 +316,9 @@ local function SkinReadyCheckFrame()
             if not InCombatLockdown() and _G.QUI_ApplyFrameAnchor then
                 _G.QUI_ApplyFrameAnchor("readyCheck")
             end
+            if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                ns.UIKit.RefreshRoundedSurfaces(self)
+            end
         end)
     end)
 

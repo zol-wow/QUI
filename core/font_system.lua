@@ -1,7 +1,6 @@
 local ADDON_NAME, ns = ...
 local QUICore = ns.Addon
 
-local LSM = ns.LSM
 local Helpers = ns.Helpers
 
 function QUICore:SafeSetFont(fontString, fontPath, size, flags)
@@ -30,7 +29,7 @@ local function GetGlobalFontPath()
         return QUAZII_FONT_PATH
     end
     local fontName = QUICore.db.profile.general.font or "Quazii"
-    local fontPath = LSM:Fetch("font", fontName)
+    local fontPath = Helpers.FetchMedia("font", fontName)
     return fontPath or QUAZII_FONT_PATH
 end
 

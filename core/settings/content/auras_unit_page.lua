@@ -57,10 +57,14 @@ local function BuildAurasUnitContent(host, ctx, section)
         UF.RenderIconsTab(editorHost, unitKey)
     end
 
-    local total = y + ((editorHost.GetHeight and editorHost:GetHeight()) or 1)
-    host:SetHeight(total)
-
-    return total
+    local function ResizePage()
+        local total = y + editorHost:GetHeight()
+        host:SetHeight(total)
+        return total
+    end
+    -- Expanding an element can put its controls beyond the initial scroll range.
+    editorHost:HookScript("OnSizeChanged", ResizePage)
+    return ResizePage()
 end
 
 Registry:RegisterFeature(Schema.Feature({

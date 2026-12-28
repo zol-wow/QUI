@@ -84,6 +84,12 @@ function RecipeLearning.MarkAllDirty()
     dirty = true
 end
 
+function RecipeLearning.IsDirty()
+    return dirty
+        and C_TooltipInfo ~= nil and C_TooltipInfo.GetBagItem ~= nil
+        and C_Container ~= nil and C_Container.GetContainerItemInfo ~= nil
+end
+
 local function ScanContainers(containers)
     for bagID, container in pairs(containers or {}) do
         for slot, entry in pairs(container.slots or {}) do

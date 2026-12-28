@@ -11,6 +11,10 @@ function ScanCharacter.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanCharacter.IsDirty()
+    return hasDirty
+end
+
 function ScanCharacter.OnTimePlayed(total, thisLevel)
     local rec = Storage.Store.GetCurrentCharacter()
     if not rec then return end

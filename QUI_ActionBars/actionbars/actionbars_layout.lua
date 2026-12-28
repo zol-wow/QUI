@@ -187,6 +187,10 @@ LayoutNativeButtons = function(barKey)
         end
     end
     ActionBarsOwned._visibleButtonCounts[barKey] = numVisible
+    local removeActive = ActionBarsOwned._RemoveActiveButton
+    local setActive = ActionBarsOwned._SetActiveButton
+    local visibleMap = ActionBarsOwned._visibleInLayout
+    local isStandardBar = STANDARD_BAR_KEY_SET[barKey]
     if numVisible == 0 then
         if ActionBarsOwned.useNativeButtons and SKINNABLE_BAR_KEYS[barKey] then
             for _, button in ipairs(buttons) do SetNativeButtonLayoutVisible(button, false) end
@@ -194,17 +198,71 @@ LayoutNativeButtons = function(barKey)
             for _, button in ipairs(buttons) do button:Hide() end
             if barKey == "microbar" and _G.HelpMicroButton then _G.HelpMicroButton:Hide() end
         end
-        for _, btn in ipairs(buttons) do
-            ActionBarsOwned._activeButtons[btn] = nil
-            ActionBarsOwned._activeStandardButtons[btn] = nil
+        local visibilityChanged = false
+        for i = 1, #buttons do
+            local btn = buttons[i]
+            if isStandardBar and visibleMap then
+                if visibleMap[btn] ~= false then
+                    visibilityChanged = true
+                end
+                visibleMap[btn] = false
+            end
+            if removeActive then
+                removeActive(btn)
+            else
+                ActionBarsOwned._activeButtons[btn] = nil
+                ActionBarsOwned._activeStandardButtons[btn] = nil
+            end
+        end
+        if isStandardBar and visibilityChanged and ActionBarsOwned.RefreshUsabilityForButtons then
+            ActionBarsOwned.RefreshUsabilityForButtons(buttons, #buttons)
         end
         return
     end
-    if STANDARD_BAR_KEY_SET[barKey] then
+    if isStandardBar then
+        local activeButtons = ActionBarsOwned._activeButtons
+        local visibilityChanged = false
+        for i = 1, numVisible do
+            local btn = buttons[i]
+            local wasVisible = visibleMap and visibleMap[btn]
+            if visibleMap then
+                if wasVisible == false then
+                    visibilityChanged = true
+                end
+                visibleMap[btn] = true
+            end
+            if wasVisible == false and (not activeButtons or not activeButtons[btn]) then
+                local action = GetSafeActionSlot and GetSafeActionSlot(btn)
+                local hasActionFn = SafeHasAction or HasAction
+                local hasContent = (action and hasActionFn and hasActionFn(action))
+                    or (btn.GetAttribute and btn:GetAttribute("gse-button"))
+                if hasContent then
+                    if setActive then
+                        setActive(btn, true, true)
+                    else
+                        ActionBarsOwned._activeButtons[btn] = true
+                        ActionBarsOwned._activeStandardButtons[btn] = true
+                    end
+                end
+            end
+        end
         for i = numVisible + 1, #buttons do
             local btn = buttons[i]
-            ActionBarsOwned._activeButtons[btn] = nil
-            ActionBarsOwned._activeStandardButtons[btn] = nil
+            if visibleMap then
+                if visibleMap[btn] ~= false then
+                    visibilityChanged = true
+                end
+                visibleMap[btn] = false
+            end
+            if removeActive then
+                removeActive(btn)
+            else
+                ActionBarsOwned._activeButtons[btn] = nil
+                ActionBarsOwned._activeStandardButtons[btn] = nil
+            end
+        end
+        if visibilityChanged and ActionBarsOwned.RefreshUsabilityForButtons then
+            ActionBarsOwned.RefreshUsabilityForButtons(buttons, #buttons)
         end
     end
 

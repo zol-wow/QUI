@@ -97,6 +97,12 @@ function AD.GetDisplay(id)
     return store and store.displays[id] or nil
 end
 
+-- For a host that is deleted, or placed and shown by its group from now on.
+local function RetireHost(host)
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(host) end
+end
+
 function AD.DeleteDisplay(id)
     local store = Store()
     if not store or not store.displays[id] then return false end
@@ -109,6 +115,8 @@ function AD.DeleteDisplay(id)
     if profile and type(profile.frameAnchoring) == "table" then
         profile.frameAnchoring[AD.ANCHOR_PREFIX .. id] = nil
     end
+    -- The host stays registered until the next Refresh parks it.
+    RetireHost(AD.HostFor(id))
     return true
 end
 
@@ -2116,6 +2124,7 @@ function AD.UnregisterLayoutElement(id, keepHost)
         _G.QUI_UnregisterFrameResolver(AD.ANCHOR_PREFIX .. id)
     end
     local host = hosts[id]
+    RetireHost(host)
     if host and not keepHost then
         host:Hide()
         hosts[id] = nil
@@ -2137,6 +2146,7 @@ function AD.UnregisterGroupLayoutElement(groupOrName, keepHost)
         _G.QUI_UnregisterFrameResolver(anchorKey)
     end
     local host = groupHosts[group.id]
+    RetireHost(host)
     if host and not keepHost then
         host:Hide()
         groupHosts[group.id] = nil

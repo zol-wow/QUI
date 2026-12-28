@@ -61,10 +61,21 @@ local WHAT_TO_SHOW_LABELS = {
     custom       = ns.L["Custom…"],
 }
 
-local function WhatToShowOptions(auraType)
+local DEBUFF_RANK_OPTIONS = {
+    { value = 1, text = ns.L["1 (First)"] },
+    { value = 2, text = "2" },
+    { value = 3, text = "3" },
+    { value = 4, text = ns.L["4 (Last)"] },
+    { value = 0, text = ns.L["Independent"] },
+}
+
+local function WhatToShowOptions(auraType, debuffPriority)
     local out = {}
     for _, key in ipairs(E.WhatToShowKeys(auraType)) do
         out[#out + 1] = { value = key, text = WHAT_TO_SHOW_LABELS[key] or key }
+    end
+    if debuffPriority and auraType == "HARMFUL" then
+        out[#out + 1] = { value = "bossMagic", text = ns.L["Boss Magic debuffs"] }
     end
     out[#out + 1] = { value = "custom", text = WHAT_TO_SHOW_LABELS.custom }
     return out
@@ -264,6 +275,20 @@ local function GetSpellName(spellID)
     return nil
 end
 
+local function IsSecretSpellID(spellID)
+    local isSecret = ns.Helpers and ns.Helpers.IsSecretValue
+    return isSecret and isSecret(spellID) or false
+end
+
+-- Whether an element's spell can get a row: neither a secret nor NaN can be a table key, and only numbers sort next
+-- to each other. An ID that tracks nothing gets one too, so that it can be removed.
+local function IsListableSpellID(spellID)
+    if IsSecretSpellID(spellID) then
+        return false -- @secret-policy: reject-secret-ids
+    end
+    return type(spellID) == "number" and spellID == spellID
+end
+
 local function GetSpellTexture(spellID)
     if C_Spell and C_Spell.GetSpellTexture then
         local ok, texture = ns.SafeCall("best-effort-style", C_Spell.GetSpellTexture, spellID)
@@ -313,14 +338,27 @@ local function GetElementLabel(element)
 
     local spells = element.spells or {}
     local first = spells[1]
-    if not first then
+    local more = #spells > 1 and " +" .. tostring(#spells - 1) or ""
+    if IsSecretSpellID(first) then
+        return ns.L["Spell"] .. more, FALLBACK_ICON -- @secret-policy: reject-secret-ids
+    elseif not first then
         return ns.L["Tracked (empty)"], FALLBACK_ICON
     end
-    local name = GetSpellName(first) or (ns.L["Spell"] .. " " .. tostring(first))
-    if #spells > 1 then
-        name = name .. " +" .. tostring(#spells - 1)
-    end
+    local name = (GetSpellName(first) or (ns.L["Spell"] .. " " .. tostring(first))) .. more
     return name, GetSpellTexture(first)
+end
+
+local function IsBossMagic(element)
+    if element.auraType == "HARMFUL" and element.gateBossAura
+        and element.dispelFilterMode == "include" and type(element.dispelTypes) == "table"
+        and element.dispelTypes.Magic and element.filterMode == "off"
+        and not (element.gateRoleAura or element.gatePriorityAura or element.gateEncounterDebuffs
+            or element.gateBossOrRoleAura or element.onlyMine or element.gateStealable) then
+        for key, enabled in pairs(element.dispelTypes) do
+            if key ~= "Magic" and enabled then return false end
+        end
+        return true
+    end
 end
 
 local function EffectiveWhatToShow(element)
@@ -782,6 +820,11 @@ local function AddTextRegionWidgets(ctx, element, key, label)
     end
 end
 
+local function BeginListEdit(ctx)
+    local begin = rawget(ctx.host, "_quiBeginFormEdit")
+    if begin then return begin(ctx.host) end
+end
+
 local function AddSpellMapEditor(ctx, map, headerText, onMutate, browseCfg)
     local GUI = ctx.GUI
     local C = ctx.C
@@ -843,7 +886,7 @@ local function AddSpellMapEditor(ctx, map, headerText, onMutate, browseCfg)
             ed.notify()
         end, function(_, newHeight)
             ctx.UpdateDetailWidgetHeight(listFrame, newHeight)
-        end)
+        end, rawget(ctx.host, "_quiBeginFormEdit"))
 
         ed.RefreshList = function()
             if listFrame and type(listFrame.Refresh) == "function" then
@@ -855,11 +898,14 @@ local function AddSpellMapEditor(ctx, map, headerText, onMutate, browseCfg)
 
         local function CommitManual()
             local spellID = tonumber(inputBox:GetText())
-            if spellID and spellID > 0 then
+            -- Spell IDs are whole numbers, and a tint with any other one never compiles.
+            if spellID and spellID > 0 and spellID % 1 == 0 then
+                local finishEdit = BeginListEdit(ctx)
                 map[spellID] = true
                 inputBox:SetText("")
                 inputBox:ClearFocus()
-                ed.notify()
+                ed.notify(spellID)
+                if finishEdit then finishEdit() end
                 ed.RefreshList()
             end
         end
@@ -887,6 +933,14 @@ local function AddSpellMapEditor(ctx, map, headerText, onMutate, browseCfg)
             end
             notify()
         end
+        local function WithListEdit(edit)
+            return function(spellID)
+                local finishEdit = BeginListEdit(ctx)
+                edit(spellID)
+                if finishEdit then finishEdit() end
+                ed.RefreshList()
+            end
+        end
         local browseOpts = {
             title = browseCfg.title or headerText,
             presets = browseCfg.presets or {},
@@ -894,10 +948,9 @@ local function AddSpellMapEditor(ctx, map, headerText, onMutate, browseCfg)
             isSelected = browseCfg.isSelected or function(spellID)
                 return map[spellID] == true
             end,
-            onToggle = function(spellID)
-                toggleSpell(spellID)
-                ed.RefreshList()
-            end,
+            onToggle = WithListEdit(toggleSpell),
+            onAdd = browseCfg.onAdd and WithListEdit(browseCfg.onAdd),
+            onRemove = browseCfg.onRemove and WithListEdit(browseCfg.onRemove),
             onClose = browseCfg.onClose,
         }
         if browseButton then
@@ -932,61 +985,671 @@ local function AddTrackedSpellListEditor(ctx, element)
     if type(element.spells) ~= "table" then element.spells = {} end
 
     local mapView = ctx._trackedMapViews[element]
-    if mapView then
-        wipe(mapView)
-    else
+    if not mapView then
         mapView = {}
         ctx._trackedMapViews[element] = mapView
     end
-    for _, sid in ipairs(element.spells) do mapView[sid] = true end
+    -- The entries that each spell in mapView stood for when it was listed, what each of those was tracked for by then,
+    -- and all of the element's
+    local rows, listedFor, entries = {}, {}, nil
+
+    local function IsUsableTrackedSpellID(v)
+        if E.IsUsableTrackedSpellID then
+            return E.IsUsableTrackedSpellID(v)
+        end
+        local isSecret = ns.Helpers and ns.Helpers.IsSecretValue
+        if isSecret and isSecret(v) then
+            return false -- @secret-policy: reject-secret-ids
+        end
+        return type(v) == "number" and v > 0
+    end
+
+    -- Only a whole number can be a spell ID. Any other one that is saved tracks nothing, but has a row to remove it by.
+    local function IsWholeSpellID(v)
+        return IsUsableTrackedSpellID(v) and v % 1 == 0
+    end
+
+    -- Has to follow every change of element.spells, as edits start from mapView.
+    local function ListTrackedSpells()
+        wipe(mapView)
+        wipe(rows)
+        wipe(listedFor)
+        for _, spellID in ipairs(element.spells) do
+            if IsListableSpellID(spellID) then mapView[spellID] = true end
+        end
+        entries = E.GetTrackedEntries(element)
+        for _, entry in ipairs(entries) do
+            rows[entry.storedID] = rows[entry.storedID] or {}
+            table.insert(rows[entry.storedID], entry)
+            listedFor[entry] = entry.trackedFor
+        end
+    end
+
+    ListTrackedSpells()
+    local missing = type(element.healthTint) == "table" and element.healthTint.missing
+    if ctx.caps.debuffTintConditions and type(missing) == "table" then
+        for id in pairs(missing) do
+            if not mapView[id] then missing[id] = nil end
+        end
+    end
 
     local function ResolveTrackedSpellID(spellID)
-        return E.ResolveTrackedSpellID and E.ResolveTrackedSpellID(spellID) or spellID
+        if E.ResolveTrackedSpellID then
+            local resolved = E.ResolveTrackedSpellID(spellID)
+            if IsUsableTrackedSpellID(resolved) then
+                return resolved
+            end
+            return spellID
+        end
+        return spellID
+    end
+
+    local function HasSourceEntry(tbl, key)
+        if type(tbl) ~= "table" or not IsUsableTrackedSpellID(key) then return false end
+        local v = tbl[key]
+        local isSecret = ns.Helpers and ns.Helpers.IsSecretValue
+        if isSecret and isSecret(v) then
+            return true -- @secret-policy: reject-secret-ids
+        end
+        return v ~= nil
+    end
+
+    -- Only a debuff tint's own filter tells what an entry watches: nil for every other element.
+    local function GetTintWatchedSpells(storedID)
+        return ctx.caps.debuffTintConditions and E.GetTintWatchedSpells(element, storedID) or nil
+    end
+
+    local function WatchesAurasOf(watched, spellID)
+        for auraID in pairs(E.TrackedSpellCandidates(spellID)) do
+            if auraID ~= spellID and not watched[auraID] then return false end
+        end
+        return true
+    end
+
+    local function MatchTrackedSpellTier(storedID, targetID, resolvedTargetID)
+        -- What is no spell ID watches nothing, so it does not stand for its origin either
+        if not IsWholeSpellID(storedID) then return nil end
+        local srcMap = type(element.sourceSpells) == "table" and element.sourceSpells or nil
+        local orig
+        if srcMap then
+            orig = srcMap[storedID]
+        end
+        if not IsUsableTrackedSpellID(orig) then
+            orig = nil
+        end
+        if orig then
+            if orig == targetID then
+                return 1
+            end
+            local viaOrig = E.ResolveTrackedSpellOrigin(orig, storedID)
+            local current = IsUsableTrackedSpellID(viaOrig) and viaOrig ~= orig
+            if current then
+                if viaOrig ~= resolvedTargetID then return nil end
+            elseif storedID ~= targetID and storedID ~= resolvedTargetID and orig ~= resolvedTargetID then
+                return nil
+            end
+            local watched = GetTintWatchedSpells(storedID)
+            if watched and not WatchesAurasOf(watched, targetID) then
+                -- The target also stands for an aura this entry says nothing about.
+                return nil
+            end
+            if current then
+                -- An entry that is held back next to this one stands for the same aura, but is not stored as it.
+                return storedID == targetID and 2 or 3
+            end
+            if watched and not watched[storedID] then
+                -- The tint watches the origin alone, so the stored spell belongs to someone else.
+                return orig == resolvedTargetID and 3 or nil
+            end
+            if storedID == targetID then
+                return 2
+            end
+            if storedID == resolvedTargetID then
+                return 4
+            end
+            return nil
+        end
+        if storedID == targetID then
+            return 1
+        end
+        if storedID == resolvedTargetID or E.ResolveTrackedSpellIdentity(storedID) == resolvedTargetID then
+            -- A tint only watches the aura itself while abilities on several cooldowns share it. Entering one
+            -- of them makes it the origin, which tells the tint what else to watch. An ability that is on a second
+            -- cooldown as well can also stand for an aura this entry says nothing about.
+            local watched = GetTintWatchedSpells(storedID)
+            return (not watched or (watched[targetID] and WatchesAurasOf(watched, targetID))) and 3 or nil
+        end
+        return nil
+    end
+
+    local function RebaseTrackedSpells()
+        local preparedMove = E.PrepareTrackedMove(element, entries)
+        local arr = element.spells
+        local normalized = {}
+        local prevSources = type(element.sourceSpells) == "table" and element.sourceSpells or nil
+        local nextSources
+        local prevMissing = type(element.healthTint) == "table" and type(element.healthTint.missing) == "table"
+            and element.healthTint.missing or nil
+        local nextMissing = prevMissing and {} or nil
+        local prevOnlyMine = type(element.onlyMineSpells) == "table" and element.onlyMineSpells or nil
+        local nextOnlyMine = prevOnlyMine and {} or nil
+        local prevAuraSounds = type(element.auraSounds) == "table" and element.auraSounds or nil
+        local nextAuraSounds = prevAuraSounds and {} or nil
+        local prevSpellsSet = {}
+        for i = 1, #arr do
+            local existingID = arr[i]
+            if IsUsableTrackedSpellID(existingID) then
+                prevSpellsSet[existingID] = true
+            end
+        end
+
+        local rawSids = {}
+        for sid in pairs(mapView) do
+            if IsUsableTrackedSpellID(sid) then
+                rawSids[#rawSids + 1] = sid
+            end
+        end
+        table.sort(rawSids)
+
+        local n = #rawSids
+        local origList = {}
+        local added = {}
+        for i = 1, n do
+            local sid = rawSids[i]
+            added[i] = not prevSpellsSet[sid]
+            local prevOrig
+            if prevSources then
+                prevOrig = prevSources[sid]
+            end
+            if not IsUsableTrackedSpellID(prevOrig) then
+                prevOrig = nil
+            end
+            origList[i] = prevOrig
+        end
+
+        local pendingRemap, pendingRanks
+        if nextAuraSounds then
+            pendingRemap, pendingRanks = E.ReadPendingSoundRemap(element)
+        end
+        local isSecret = ns.Helpers and ns.Helpers.IsSecretValue
+        local function SoundKeyID(rawKey)
+            local keyID = not (isSecret and isSecret(rawKey)) and (tonumber(rawKey) or rawKey) or nil
+            return IsUsableTrackedSpellID(keyID) and keyID or nil
+        end
+
+        -- What each spell is stored as, and what those are stored as that are not tracked but have sounds
+        local resolvedList, resolvedSoundIDs = E.AskCatalog(function()
+            local resolvedIDs, soundIDs, validCurrentClaim = {}, {}, {}
+            for i = 1, n do
+                local sid = rawSids[i]
+                local prevOrig = origList[i]
+                -- Whatever an unusable ID was saved for, it must not turn into a spell and hand over its settings.
+                local resolved = not IsWholeSpellID(sid) and sid or nil
+                local viaOrigFlag = false
+                if prevOrig and not resolved then
+                    local viaOrig = E.ResolveTrackedSpellOrigin(prevOrig, sid)
+                    if IsUsableTrackedSpellID(viaOrig) and viaOrig ~= prevOrig then
+                        resolved = viaOrig
+                        viaOrigFlag = true
+                    end
+                end
+                if not resolved then
+                    resolved = ResolveTrackedSpellID(sid)
+                    if not IsUsableTrackedSpellID(resolved) then
+                        resolved = sid
+                    elseif prevOrig and resolved ~= sid and E.IsAliasCycle(sid, resolved) then
+                        -- Keep cyclic aliases stable when saved origin is unknown in current catalog.
+                        resolved = sid
+                    end
+                end
+                resolvedIDs[i] = resolved
+                validCurrentClaim[i] = viaOrigFlag and resolved == sid
+            end
+            E.SettleTrackedSpells(n, rawSids, resolvedIDs, origList, validCurrentClaim, element, added)
+
+            for rawKey in pairs(prevAuraSounds or {}) do
+                local keyID = SoundKeyID(rawKey)
+                local lookupID = keyID and pendingRemap and pendingRemap[keyID] or keyID
+                if lookupID and not prevSpellsSet[lookupID] then
+                    soundIDs[lookupID] = ResolveTrackedSpellID(lookupID)
+                end
+            end
+            return resolvedIDs, soundIDs
+        end)
+
+        -- Map saved origins to their entry's final stored ID so manual re-entry of a raw origin
+        -- merges into that entry instead of creating a duplicate. One that was stored next to it
+        -- before is an entry with settings of its own and stays.
+        local originToStored
+        for i = 1, n do
+            local prevOrig = origList[i]
+            if prevOrig and prevOrig ~= rawSids[i] and IsWholeSpellID(rawSids[i]) then
+                originToStored = originToStored or {}
+                originToStored[prevOrig] = resolvedList[i]
+            end
+        end
+
+        for i = #arr, 1, -1 do arr[i] = nil end
+        local sidToResolved = {}
+        for i = 1, n do
+            local sid = rawSids[i]
+            local prevOrig = origList[i]
+            local resolved = resolvedList[i]
+            if added[i] and not prevOrig and originToStored and originToStored[sid] then
+                resolved = originToStored[sid]
+            end
+            sidToResolved[sid] = resolved
+            normalized[resolved] = true
+            if nextMissing and prevMissing[sid] then
+                nextMissing[resolved] = true
+            end
+            if nextOnlyMine and prevOnlyMine[sid] ~= nil then
+                if nextOnlyMine[resolved] == nil or sid == resolved then
+                    nextOnlyMine[resolved] = prevOnlyMine[sid]
+                end
+            end
+            local origin = prevOrig or (resolved ~= sid and sid or nil)
+            if origin and origin ~= resolved then
+                nextSources = nextSources or {}
+                if nextSources[resolved] == nil or sid == resolved then
+                    nextSources[resolved] = origin
+                end
+            end
+        end
+        if nextAuraSounds then
+            local origToTracked
+            local removedOrigins
+            if prevSources then
+                for storedID, origID in pairs(prevSources) do
+                    if IsUsableTrackedSpellID(storedID) and IsUsableTrackedSpellID(origID) then
+                        local finalStored = sidToResolved[storedID]
+                        if IsUsableTrackedSpellID(finalStored) and normalized[finalStored] then
+                            if not prevSpellsSet[origID] then
+                                origToTracked = origToTracked or {}
+                                if origToTracked[origID] == nil or finalStored < origToTracked[origID] then
+                                    origToTracked[origID] = finalStored
+                                end
+                            end
+                        else
+                            removedOrigins = removedOrigins or {}
+                            removedOrigins[origID] = true
+                        end
+                    end
+                end
+            end
+            local bestPrio = {}
+            local bestRank = {}
+            local bestKey = {}
+            local bestIsNum = {}
+            for rawKey, sounds in pairs(prevAuraSounds) do
+                local isNumKey = (not (isSecret and isSecret(rawKey))) and (type(rawKey) == "number")
+                local keyID = SoundKeyID(rawKey)
+                if keyID then
+                    local lookupID = (pendingRemap and pendingRemap[keyID]) or keyID
+                    local targetID
+                    local prio = 0
+                    local rank = 0
+                    if prevSpellsSet[lookupID] then
+                        -- Previously tracked spell: migrate if kept, DROP if user removed it
+                        -- (unless the user explicitly re-added raw keyID, which was NOT already tracked).
+                        targetID = sidToResolved[lookupID]
+                        if targetID ~= nil then
+                            if keyID == lookupID then
+                                prio = 3
+                            else
+                                prio = 2
+                                rank = (pendingRanks and pendingRanks[keyID]) or 1
+                            end
+                        elseif keyID ~= lookupID and not prevSpellsSet[keyID] and sidToResolved[keyID] ~= nil then
+                            targetID = sidToResolved[keyID]
+                            prio = 3
+                        end
+                    else
+                        if origToTracked and origToTracked[lookupID] ~= nil then
+                            targetID = origToTracked[lookupID]
+                            prio = 1
+                            rank = (keyID == lookupID) and 0
+                                or ((pendingRanks and pendingRanks[keyID]) or 1)
+                        elseif sidToResolved[lookupID] ~= nil then
+                            -- Exact raw-ID match kept or explicitly added in this commit
+                            -- (takes precedence over removedOrigins when user swaps 344<-300 for raw 300).
+                            targetID = sidToResolved[lookupID]
+                            if keyID == lookupID then
+                                prio = 3
+                            else
+                                prio = 2
+                                rank = (pendingRanks and pendingRanks[keyID]) or 1
+                            end
+                        elseif removedOrigins and removedOrigins[lookupID] then
+                            -- Origin belonged to a removed entry and was not re-added: drop instead
+                            -- of transferring via catalog resolution to an unrelated kept entry.
+                            targetID = nil
+                        elseif keyID == lookupID and normalized[keyID] then
+                            -- Exact final tracked key (not owned by a removed spell or removed origin):
+                            -- match it directly before catalog fallback (aligned with NormalizeAuraSounds).
+                            targetID = keyID
+                            prio = 4
+                        else
+                            local r = resolvedSoundIDs[lookupID]
+                            if IsUsableTrackedSpellID(r) and normalized[r] then
+                                targetID = r
+                                prio = 0
+                            end
+                        end
+                    end
+                    if targetID and normalized[targetID] then
+                        if keyID == targetID then
+                            prio = 4
+                            rank = 0
+                        end
+                        if bestPrio[targetID] == nil
+                            or prio > bestPrio[targetID]
+                            or (prio == bestPrio[targetID] and (rank < bestRank[targetID]
+                                or (rank == bestRank[targetID] and (keyID < bestKey[targetID]
+                                    or (keyID == bestKey[targetID] and isNumKey and not bestIsNum[targetID])))))
+                        then
+                            nextAuraSounds[targetID] = sounds
+                            bestPrio[targetID] = prio
+                            bestRank[targetID] = rank
+                            bestKey[targetID] = keyID
+                            bestIsNum[targetID] = isNumKey
+                        end
+                    end
+                end
+            end
+            -- Not any sooner, as the lookups can fail
+            E.ConsumePendingSoundRemap(element)
+            element.auraSounds = next(nextAuraSounds) ~= nil and nextAuraSounds or nil
+        end
+        if nextMissing then
+            element.healthTint.missing = nextMissing
+        end
+        if nextOnlyMine then
+            element.onlyMineSpells = nextOnlyMine
+        end
+        element.sourceSpells = nextSources
+        if E.SyncTrackedSpellAliases then
+            E.SyncTrackedSpellAliases(element, prevSources, sidToResolved, nextSources)
+        end
+        for sid in pairs(normalized) do
+            arr[#arr + 1] = sid
+        end
+        table.sort(arr)
+        E.FinishTrackedMove(element, preparedMove, sidToResolved)
+        ListTrackedSpells()
+    end
+
+    -- A refresh or another editor can change the element behind the open editor, so mapView may still list spells that
+    -- are stored as others by now, or not at all. Swaps them for the stored ones, less the removed ones.
+    local function CarryOverRemovals()
+        entries = E.GetTrackedEntries(element)
+        local gone = {}
+        -- Whether an entry for that spell was added since the list was made, which is then gone as well
+        local function RemoveAdded(trackedFor)
+            local wasAdded = false
+            for _, entry in ipairs(entries) do
+                if entry.trackedFor == trackedFor and not listedFor[entry] then
+                    wasAdded = true
+                    if not gone[entry] then
+                        gone[entry] = true
+                        break
+                    end
+                end
+            end
+            return wasAdded
+        end
+        for spellID, row in pairs(rows) do
+            if not mapView[spellID] then
+                local wasFound = false
+                for _, entry in ipairs(row) do
+                    if entry.storedID then
+                        gone[entry], wasFound = true, true
+                    elseif RemoveAdded(listedFor[entry]) then
+                        -- Another editor removed it before, so only one that was added again since can be meant. What
+                        -- merely is stored as the same spell by now is somebody else's, and so is another spell that it
+                        -- was tracked for in the end.
+                        wasFound = true
+                    end
+                end
+                if not wasFound then RemoveAdded(spellID) end
+            end
+        end
+        E.RemoveTrackedEntries(element, gone)
+        for spellID in pairs(rows) do mapView[spellID] = nil end
+        for _, entry in ipairs(entries) do mapView[entry.storedID] = true end
+    end
+
+    local function HasEntryFor(spellID)
+        local matchID = E.ResolveTrackedSpellIdentity(spellID)
+        for _, sid in ipairs(element.spells) do
+            if MatchTrackedSpellTier(sid, spellID, matchID) ~= nil then return true end
+        end
+        return false
+    end
+
+    local function IsTrackedSpellSelected(spellID)
+        return E.AskCatalog(HasEntryFor, spellID)
+    end
+
+    -- How well each of the stored spells stands for `spellID`, and the best of that. Nil if none does.
+    local function FindTiers(spellID)
+        local matchID = E.ResolveTrackedSpellIdentity(spellID)
+        local bestTier
+        local tiers = {}
+        for i, storedID in ipairs(element.spells) do
+            local tier = MatchTrackedSpellTier(storedID, spellID, matchID)
+            if tier then
+                tiers[i] = tier
+                if not bestTier or tier < bestTier then
+                    bestTier = tier
+                end
+            end
+        end
+        return bestTier, tiers
+    end
+
+    -- Materialize origin-keyed and pending-remapped sounds onto their current
+    -- stored spell IDs before mutating element.spells so removals drop their own
+    -- sound and additions never steal an existing entry's origin-keyed sound.
+    local function MaterializeAuraSounds()
+        if type(element.auraSounds) == "table" and E.NormalizeAuraSounds then
+            E.NormalizeAuraSounds(element)
+        end
+    end
+
+    -- Where a spell that no entry stands for yet can be stored. Nil if there is no room for it. Some of the entries can
+    -- have to make room: they are returned as well, and which one ends up where nothing is stored yet.
+    local function FindSlot(spellID)
+        local resolvedID = E.ResolveFreeTrackedSpellID(spellID, mapView) or ResolveTrackedSpellID(spellID)
+        -- An entry that tracks the aura without an origin takes the added spell as its origin.
+        if not mapView[resolvedID] or (not HasSourceEntry(element.sourceSpells, resolvedID)
+            and E.ResolveTrackedSpellIdentity(spellID) == resolvedID)
+        then
+            return resolvedID
+        end
+        -- Target resolvedID remains occupied by a held-back entry with a distinct/stale
+        -- origin: retain the raw addition so Browse matches manual entry.
+        if not mapView[spellID] then return spellID end
+        if type(element.sourceSpells) ~= "table" then return nil end
+        -- Requested slot spellID is occupied by a held-back squatter whose saved origin
+        -- is a different spell (possibly chaining through other held-back squatters):
+        -- follow the chain from spellID to a free origin slot and shift each squatter
+        -- back to its own origin so the newly added spellID occupies its raw slot cleanly
+        -- without disturbing unrelated entries (e.g. a distinct squatter at resolvedID).
+        local chain = {}
+        local seenSlots = { [spellID] = true }
+        local curSlot = spellID
+        while true do
+            local squatOrig = element.sourceSpells[curSlot]
+            if not IsUsableTrackedSpellID(squatOrig) or squatOrig == curSlot or seenSlots[squatOrig] then
+                return nil
+            end
+            chain[#chain + 1] = { from = curSlot, to = squatOrig }
+            if not mapView[squatOrig] then
+                return spellID, chain, squatOrig
+            end
+            seenSlots[squatOrig] = true
+            curSlot = squatOrig
+        end
+    end
+
+    -- Moves the entries of a chain that FindSlot returned to where they make room
+    local function ShiftSquatters(chain)
+        for idx = #chain, 1, -1 do
+            local step = chain[idx]
+            local fromID, toID = step.from, step.to
+            element.sourceSpells[fromID] = nil
+            if E.PruneTrackedSpellAliases then
+                E.PruneTrackedSpellAliases(element, fromID)
+            end
+            E.MoveTrackedSpell(element, fromID, toID)
+            if type(element.healthTint) == "table" and type(element.healthTint.missing) == "table"
+                and element.healthTint.missing[fromID] ~= nil
+            then
+                element.healthTint.missing[toID] = element.healthTint.missing[fromID]
+                element.healthTint.missing[fromID] = nil
+            end
+            if type(element.onlyMineSpells) == "table" and element.onlyMineSpells[fromID] ~= nil then
+                element.onlyMineSpells[toID] = element.onlyMineSpells[fromID]
+                element.onlyMineSpells[fromID] = nil
+            end
+            if type(element.auraSounds) == "table" and element.auraSounds[fromID] ~= nil then
+                element.auraSounds[toID] = element.auraSounds[fromID]
+                element.auraSounds[fromID] = nil
+            end
+        end
+        if next(element.sourceSpells) == nil then
+            element.sourceSpells = nil
+        end
+    end
+
+    -- Adds a spell that no entry stands for yet. Sounds have to be materialized before.
+    local function AddTrackedSpell(spellID)
+        -- The saved entries get their slots first, as the spell must not take one that a refresh would give them.
+        ListTrackedSpells()
+        RebaseTrackedSpells()
+        local slotID, chain, freeID = FindSlot(spellID)
+        -- A spell that is merged with others stays one of them if there is nowhere else to store it
+        if not slotID then return end
+        local ownSettings = E.ReleaseTrackedSpell(element, spellID)
+        local arr = element.spells
+        if chain then
+            ShiftSquatters(chain)
+            arr[#arr + 1] = freeID
+        else
+            if not mapView[slotID] then arr[#arr + 1] = slotID end
+            if slotID ~= spellID then
+                E.SetTrackedOrigin(element, slotID, spellID)
+            end
+        end
+        E.GiveTrackedSettings(element, slotID, ownSettings)
+        table.sort(arr)
+        ListTrackedSpells()
+    end
+
+    -- Removes the entries that stand best for `spellID`. Returns whether there are any, and does nothing else if not.
+    local function RemoveBestMatches(spellID)
+        local bestTier, tiers = E.AskCatalog(FindTiers, spellID)
+        if not bestTier then return false end
+        MaterializeAuraSounds()
+        local arr = element.spells
+        entries = E.GetTrackedEntries(element)
+        local isShared = {}
+        for i = 1, #arr do
+            local storedID = arr[i]
+            if tiers[i] == bestTier and isShared[storedID] == nil then
+                isShared[storedID] = E.RemoveTrackedSpell(element, storedID, spellID)
+            end
+        end
+        for i = #arr, 1, -1 do
+            if tiers[i] == bestTier and not isShared[arr[i]] then
+                local storedID = arr[i]
+                table.remove(arr, i)
+                if type(element.sourceSpells) == "table" then
+                    element.sourceSpells[storedID] = nil
+                end
+                if E.PruneTrackedSpellAliases then
+                    E.PruneTrackedSpellAliases(element, storedID)
+                end
+                if type(element.onlyMineSpells) == "table" then
+                    element.onlyMineSpells[storedID] = nil
+                end
+                if type(element.healthTint) == "table" and type(element.healthTint.missing) == "table" then
+                    element.healthTint.missing[storedID] = nil
+                end
+                if type(element.auraSounds) == "table" then
+                    element.auraSounds[storedID] = nil
+                end
+            end
+        end
+        if type(element.sourceSpells) == "table" and next(element.sourceSpells) == nil then
+            element.sourceSpells = nil
+        end
+        if type(element.auraSounds) == "table" and next(element.auraSounds) == nil then
+            element.auraSounds = nil
+        end
+        ListTrackedSpells()
+        return true
+    end
+
+    local function Edits(callback)
+        return function(spellID) E.EditElement(element, callback, spellID) end
     end
 
     AddSpellMapEditor(ctx, mapView,
         ns.L["Tracked Spells (add at least one Spell ID):"],
-        function()
-            local arr = element.spells
-            local normalized = {}
-            for i = #arr, 1, -1 do arr[i] = nil end
-            for sid in pairs(mapView) do normalized[ResolveTrackedSpellID(sid)] = true end
-            for sid in pairs(normalized) do arr[#arr + 1] = sid end
-            table.sort(arr)
+        Edits(function(enteredID)
+            if enteredID == nil then
+                CarryOverRemovals()
+                RebaseTrackedSpells()
+            elseif IsTrackedSpellSelected(enteredID) then
+                -- An entry that stands for this spell already is enough: a second one could contradict its
+                -- Missing flag. Only the map holds the entered ID, so listing the stored ones drops it.
+                ListTrackedSpells()
+                RebaseTrackedSpells()
+            else
+                MaterializeAuraSounds()
+                AddTrackedSpell(enteredID)
+            end
+            E.FinishEdit(element)
             ctx.onChange()
             ctx.rebuild()
-        end,
+        end),
         {
             key = ctx.browsePrefix .. "tracked:" .. tostring(element.id),
             title = ns.L["Add Tracked Spells"],
             resolveAuraSpellIDs = true,
             presets = (SpellList and SpellList.GetDefaultPresets and SpellList.GetDefaultPresets()) or {},
-            isSelected = function(spellID)
-                local resolvedID = ResolveTrackedSpellID(spellID)
-                for _, sid in ipairs(element.spells) do
-                    if sid == spellID or sid == resolvedID then return true end
-                end
-                return false
-            end,
-            onToggle = function(spellID)
-                local resolvedID = ResolveTrackedSpellID(spellID)
-                local arr = element.spells
-                for i = #arr, 1, -1 do
-                    if arr[i] == spellID or arr[i] == resolvedID then
-                        table.remove(arr, i)
-                        mapView[spellID] = nil
-                        mapView[resolvedID] = nil
+            isSelected = IsTrackedSpellSelected,
+            onToggle = Edits(function(spellID)
+                if #element.spells > 0 then
+                    if RemoveBestMatches(spellID) then
+                        E.FinishEdit(element)
                         ctx.NotifyChanged()
                         ctx.rebuild()
                         return
                     end
                 end
-                arr[#arr + 1] = resolvedID
-                table.sort(arr)
-                mapView[resolvedID] = true
+                MaterializeAuraSounds()
+                AddTrackedSpell(spellID)
+                E.FinishEdit(element)
                 ctx.NotifyChanged()
                 ctx.rebuild()
-            end,
+            end),
+            onAdd = Edits(function(spellID)
+                if IsTrackedSpellSelected(spellID) then return end
+                MaterializeAuraSounds()
+                AddTrackedSpell(spellID)
+                E.FinishEdit(element)
+                ctx.NotifyChanged()
+                ctx.rebuild()
+            end),
+            onRemove = Edits(function(spellID)
+                if not RemoveBestMatches(spellID) then return end
+                E.FinishEdit(element)
+                ctx.NotifyChanged()
+                ctx.rebuild()
+            end),
         })
 end
 
@@ -1013,9 +1676,10 @@ end
 local function AddWhatToShowRow(ctx, element)
     local state = sectionState(element)
     local derived = state.manualCustom and "custom" or EffectiveWhatToShow(element)
+    if not state.manualCustom and ctx.caps.debuffPriority and IsBossMagic(element) then derived = "bossMagic" end
     local whatToShowProxy = { whatToShow = derived, _quiTransientOptionsProxy = true }
     ctx.AddFormRow(ns.L["What to Show"], ctx.GUI:CreateFormDropdown(ctx.detailArea, nil,
-        WhatToShowOptions(element.auraType), "whatToShow", whatToShowProxy, function()
+        WhatToShowOptions(element.auraType, ctx.caps.debuffPriority), "whatToShow", whatToShowProxy, function()
             local key = whatToShowProxy.whatToShow
             if key == "custom" then
                 state.manualCustom = true
@@ -1023,7 +1687,13 @@ local function AddWhatToShowRow(ctx, element)
                 return
             end
             state.manualCustom = false
-            E.ApplyWhatToShow(element, key)
+            if key == "bossMagic" then
+                E.ApplyWhatToShow(element, "boss")
+                element.dispelFilterMode = "include"
+                element.dispelTypes = { Magic = true }
+            else
+                E.ApplyWhatToShow(element, key)
+            end
             ctx.NotifyChanged()
             ctx.rebuild()
         end, {
@@ -1044,6 +1714,19 @@ local function AddFilterStripConfig(ctx, element)
 
     if caps.fixedAuraType then
         element.auraType = caps.fixedAuraType
+    end
+
+    if caps.debuffPriority and element.auraType == "HARMFUL" then
+        local dropdown = GUI:CreateFormDropdown(ctx.detailArea, nil, DEBUFF_RANK_OPTIONS,
+            "debuffPriority", element, function()
+                ctx.NotifyChanged()
+                rebuild()
+            end, {
+                description = ns.L["Automatic Debuff Priority fills 1 first and 4 last. Equal priorities follow list order. Independent strips can repeat debuffs and never reserve them."],
+                keywords = { "priority", "order", "debuff", "duplicate" },
+            })
+        if dropdown.UpdateVisual and element.debuffPriority == nil then dropdown.UpdateVisual(4) end
+        row(ns.L["Debuff Strip Priority"], dropdown, true)
     end
 
     -- Simple Mode hoists the strip's identity — what it shows and how big —
@@ -1303,6 +1986,72 @@ local function AddFilterStripConfig(ctx, element)
     end
 end
 
+-- Copies and the editor must agree on implicit values before a display
+-- is expanded, including for previously unopened specialization buckets.
+function AurasEditor.PrepareTrackedDisplay(element, groupFrames)
+    local display = element.displayType
+    if display ~= "healthTint" and display ~= "square" and display ~= "bar" and display ~= "border" then return end
+    -- Keep the native color fallback for squares and missing indicators.
+    local implicitColor = groupFrames and (display == "square" or element.showWhenMissing == true)
+    if type(element.color) ~= "table" then
+        if implicitColor then element.color = nil else element.color = { 0.2, 0.8, 0.2, 1 } end
+    end
+    if display == "healthTint" and type(element.healthTint) ~= "table" then
+        element.healthTint = {}
+    elseif display == "bar" and type(element.bar) ~= "table" then
+        element.bar = { thickness = 12, length = 48 }
+    elseif display == "border" and type(element.border) ~= "table" then
+        element.border = { thickness = 2 }
+    end
+end
+
+local TINT_MATCH_OPTIONS = {
+    { value = "any", text = ns.L["Any condition"] },
+    { value = "all", text = ns.L["All conditions"] },
+}
+local TINT_STATE_OPTIONS = {
+    { value = "active", text = ns.L["Active"] },
+    { value = "missing", text = ns.L["Missing"] },
+}
+
+local function AddDebuffTintConditions(ctx, element)
+    local cfg = element.healthTint
+    if cfg.match ~= "all" then cfg.match = "any" end
+    if type(cfg.priority) ~= "number" then cfg.priority = 0 end
+    if type(cfg.missing) ~= "table" then cfg.missing = {} end
+    local gui = ctx.GUI
+    ctx.AddFormRow(ns.L["Match Debuffs"], gui:CreateFormDropdown(ctx.detailArea, nil,
+        TINT_MATCH_OPTIONS, "match", cfg, ctx.onChange, {
+            description = ns.L["Any needs one matching state. All requires every state at once. For example, choose All with one active debuff and another missing."],
+            keywords = { "health bar tint", "missing debuffs", "active", "any", "all", "combination" },
+        }))
+    ctx.AddFormRow(ns.L["Tint Priority"], gui:CreateFormSlider(ctx.detailArea, nil,
+        0, 5, 1, "priority", cfg, ctx.onChange, { deferOnDrag = true }, {
+            description = ns.L["Higher priorities draw on top. At equal priority the first debuff tint in the list is on top. Lower tints can show through transparent colors."],
+        }))
+    local hint = gui:CreateLabel(ctx.detailArea,
+        ns.L["Only My Cast includes your pet. Missing requires readable aura data and may be unavailable in combat."],
+        11, ctx.C.textMuted)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(true)
+    hint:SetNonSpaceWrap(true)
+    ctx.AddDetailWidget(hint, 34, true)
+    for _, id in ipairs(element.spells) do
+        if IsListableSpellID(id) then
+            local name = GetSpellName(id) or ns.L["Spell"]
+            local selection = { _quiTransientOptionsProxy = true, [id] = cfg.missing[id] and "missing" or "active" }
+            ctx.AddFormRow(name .. " (" .. tostring(id) .. ")", gui:CreateFormDropdown(ctx.detailArea, nil,
+                TINT_STATE_OPTIONS, id, selection, function(value)
+                    cfg.missing[id] = value == "missing" or nil
+                    ctx.onChange()
+                end, {
+                    description = ns.L["Choose whether this debuff must be active or missing for its condition to match."],
+                    searchable = false,
+                }), true)
+        end
+    end
+end
+
 local function AddTrackedTypeConfig(ctx, element, skip)
     local GUI = ctx.GUI
     local row = ctx.AddFormRow
@@ -1311,19 +2060,21 @@ local function AddTrackedTypeConfig(ctx, element, skip)
     local caps = ctx.caps
 
     local displayType = element.displayType or "icon"
+    local missing = caps.showWhenMissing and element.showWhenMissing == true
     if displayType == "healthTint" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.healthTint) ~= "table" then element.healthTint = {} end
+        local conditions = caps.debuffTintConditions and element.auraType == "HARMFUL"
+        if conditions then AddDebuffTintConditions(ctx, element) end
         row(ns.L["Tint Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
-            description = ns.L["Color tint applied across the health bar while the aura is active."],
+            description = conditions and ns.L["Color and opacity applied when the debuff conditions match."]
+                or missing and ns.L["Color applied to the health bar when no tracked buff matches."]
+                or ns.L["Color tint applied across the health bar while the aura is active."],
         }))
-        if caps.healthTintAnimation ~= false then
+        if not missing and caps.healthTintAnimation ~= false then
             row(ns.L["Tint Animation"], GUI:CreateFormDropdown(ctx.detailArea, nil, HEALTH_TINT_ANIMATION_OPTIONS, "animation", element.healthTint, onChange, {
                 description = ns.L["How the health-bar tint appears when the aura is detected."],
             }))
         end
     elseif displayType == "square" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         if not (skip and skip.iconSize) then
             row(ns.L["Square Size"], GUI:CreateFormSlider(ctx.detailArea, nil, 4, 40, 1, "iconSize", element, onChange, { deferOnDrag = true }, {
                 description = ns.L["Pixel size of the colored square."],
@@ -1346,8 +2097,6 @@ local function AddTrackedTypeConfig(ctx, element, skip)
             }))
         end
     elseif displayType == "bar" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.bar) ~= "table" then element.bar = { thickness = 12, length = 48 } end
         if not caps.containerLayout then
             row(ns.L["Anchor"], GUI:CreateFormDropdown(ctx.detailArea, nil, NINE_POINT_OPTIONS, "anchor", element, onChange, {
                 description = ns.L["Where on the frame the bar is anchored."],
@@ -1412,16 +2161,16 @@ local function AddTrackedTypeConfig(ctx, element, skip)
             }))
         end
     elseif displayType == "border" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.border) ~= "table" then element.border = { thickness = 2 } end
         row(ns.L["Border Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
-            description = ns.L["Outline color drawn around the frame while the aura is active."],
+            description = missing and ns.L["Outline color when no tracked buff matches."]
+                or ns.L["Outline color drawn around the frame while the aura is active."],
         }))
         row(ns.L["Thickness"], GUI:CreateFormSlider(ctx.detailArea, nil, 1, 16, 1, "thickness", element.border, onChange, { deferOnDrag = true }, {
             description = ns.L["Pixel thickness of the border outline."],
         }))
     else
         AddPlacementWidgets(ctx, element, true, skip)
+        if missing then return end
         AddSwipeWidgets(ctx, element)
         AddTextRegionWidgets(ctx, element, "duration", ns.L["Duration Text"])
         AddTextRegionWidgets(ctx, element, "stack", ns.L["Stack Text"])
@@ -1447,7 +2196,6 @@ local function AddTrackedEssentialRows(ctx, element)
     if displayType == "icon" then
         AddIconSizeRow(ctx, element)
     elseif displayType == "square" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
         row(ns.L["Square Size"], GUI:CreateFormSlider(ctx.detailArea, nil, 4, 40, 1, "iconSize", element, onChange, { deferOnDrag = true }, {
             description = ns.L["Pixel size of the colored square."],
         }))
@@ -1455,8 +2203,6 @@ local function AddTrackedEssentialRows(ctx, element)
             description = ns.L["Fill color of the colored square."],
         }))
     elseif displayType == "bar" then
-        if type(element.color) ~= "table" then element.color = { 0.2, 0.8, 0.2, 1 } end
-        if type(element.bar) ~= "table" then element.bar = { thickness = 12, length = 48 } end
         row(ns.L["Bar Color"], GUI:CreateFormColorPicker(ctx.detailArea, nil, "color", element, onChange, nil, {
             description = ns.L["Fill color of the bar while the aura is active."],
         }))
@@ -1474,22 +2220,36 @@ local function AddTrackedConfig(ctx, element)
     local caps = ctx.caps
     local simple = caps.simpleMode == true
 
+    AurasEditor.PrepareTrackedDisplay(element, caps.showWhenMissing)
     AddTrackedSpellListEditor(ctx, element)
 
     local displayOptions = BuildTrackedDisplayOptions(caps.trackedDisplayTypes)
-    row(ns.L["Display Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, displayOptions, "displayType", element, function()
+    local function changeType()
+        if caps.showWhenMissing and not E.SupportsMissingIndicator(element) then
+            element.showWhenMissing = false
+        end
         ctx.NotifyChanged()
         rebuild()
-    end, {
+    end
+    row(ns.L["Display Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, displayOptions, "displayType", element, changeType, {
         description = ns.L["How this tracked aura displays: an icon strip, a colored square, a duration bar, or a health-bar tint."],
     }))
-    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, onChange, {
+    row(ns.L["Aura Type"], GUI:CreateFormDropdown(ctx.detailArea, nil, AURA_TYPE_OPTIONS, "auraType", element, caps.showWhenMissing and changeType or function()
+        onChange()
+        if caps.debuffTintConditions and element.displayType == "healthTint" then rebuild() end
+    end, {
         description = ns.L["Whether this tracked aura is a helpful buff or a harmful debuff."],
     }))
     row(ns.L["Only My Cast"], GUI:CreateFormCheckbox(ctx.detailArea, nil, "onlyMine", element, onChange, {
         description = ns.L["Only track this aura when you applied it."],
         keywords = { "Only Mine", "mine only" },
     }))
+    if caps.showWhenMissing and E.SupportsMissingIndicator(element) then
+        row(ns.L["Show When Missing"], GUI:CreateFormCheckbox(ctx.detailArea, nil, "showWhenMissing", element, changeType, {
+            description = ns.L["Show a gray icon or colored square for each missing buff. Tints and borders appear only when none of the tracked buffs match. Only My Cast requires a spell you know."],
+            keywords = { "absent", "missing buff", "HoT" },
+        }))
+    end
 
     if simple then
         -- Essentials stay in view: the spells being tracked (hoisted above)
@@ -1975,6 +2735,12 @@ local function RebuildList(ctx)
         row:Show()
 
         local label, icon = GetElementLabel(element)
+        if ctx.caps.debuffPriority and ctx.auras.automaticDebuffPriority == true
+            and element.mode == "filterStrip" and element.auraType == "HARMFUL" then
+            local rank = element.debuffPriority or 4
+            local title = IsBossMagic(element) and ns.L["Boss Magic debuffs"] or WHAT_TO_SHOW_LABELS[EffectiveWhatToShow(element)]
+            label = (rank == 0 and ns.L["Independent"] or tostring(rank)) .. " · " .. label .. " · " .. title
+        end
         row.name:ClearAllPoints()
         if icon then
             row.icon:SetTexture(icon)
@@ -1998,8 +2764,10 @@ local function RebuildList(ctx)
 
         row.enable:SetToggleState(element.enabled ~= false)
         row.enable:SetScript("OnClick", function()
+            local finishEdit = BeginListEdit(ctx)
             element.enabled = (element.enabled == false)
             ctx.NotifyChanged()
+            if finishEdit then finishEdit() end
             ctx.rebuild()
         end)
 
@@ -2025,6 +2793,7 @@ local function RebuildList(ctx)
             ctx.rebuild()
         end)
         row.delete:SetScript("OnClick", function()
+            local finishEdit = BeginListEdit(ctx)
             table.remove(bucket, index)
             if ctx.selectedIndex == index then
                 ctx.selectedIndex = nil
@@ -2032,6 +2801,7 @@ local function RebuildList(ctx)
                 ctx.selectedIndex = ctx.selectedIndex - 1
             end
             ctx.NotifyChanged()
+            if finishEdit then finishEdit() end
             ctx.rebuild()
         end)
 
@@ -2292,13 +3062,20 @@ function AurasEditor.RenderAuras(host, auras, bucketKey, onChange, opts)
         ReleaseRows(activeRows, rowPool)
     end
 
-    ctx.AddTracked = function(spellID)
-        spellID = tonumber(spellID) or spellID
-        local element = E.NewTrackedElement(spellID and { spellID } or {}, DefaultTrackedDisplay(ctx.caps))
+    local function AppendElement(element)
+        local finishEdit = BeginListEdit(ctx)
+        -- Capture the same defaults that a later editor mount will apply.
+        if finishEdit then E.NormalizeElement(element) end
         ctx.bucket[#ctx.bucket + 1] = element
         ctx.selectedIndex = #ctx.bucket
         NotifyChanged()
         rebuild()
+        if finishEdit then finishEdit() end
+    end
+
+    ctx.AddTracked = function(spellID)
+        spellID = tonumber(spellID) or spellID
+        AppendElement(E.NewTrackedElement(spellID and { spellID } or {}, DefaultTrackedDisplay(ctx.caps)))
     end
 
     ctx.AddFilterStrip = function()
@@ -2308,20 +3085,12 @@ function AurasEditor.RenderAuras(host, auras, bucketKey, onChange, opts)
                 hasBuff = true
             end
         end
-        local element = E.NewFilterStripElement(hasBuff and "HARMFUL" or "HELPFUL")
-        ctx.bucket[#ctx.bucket + 1] = element
-        ctx.selectedIndex = #ctx.bucket
-        NotifyChanged()
-        rebuild()
+        AppendElement(E.NewFilterStripElement(hasBuff and "HARMFUL" or "HELPFUL"))
     end
 
     ctx.AddMissingRaidBuff = function()
         if not E.NewMissingRaidBuffElement then return end
-        local element = E.NewMissingRaidBuffElement()
-        ctx.bucket[#ctx.bucket + 1] = element
-        ctx.selectedIndex = #ctx.bucket
-        NotifyChanged()
-        rebuild()
+        AppendElement(E.NewMissingRaidBuffElement())
     end
 
     if addStripButton then
@@ -2354,6 +3123,21 @@ function AurasEditor.RenderAuras(host, auras, bucketKey, onChange, opts)
 
     if opts and type(opts.forceSelectedIndex) == "number" then
         ctx.selectedIndex = opts.forceSelectedIndex
+    end
+
+    host._quiRevealAura = function(element, part)
+        for index, candidate in ipairs(ctx.bucket) do
+            if candidate == element then
+                if element.mode == "filterStrip" then
+                    sectionState(element)[part and "advanced" or "basics"] = true
+                elseif ctx.caps.simpleMode and part then
+                    sectionState(element).appearance = true
+                end
+                if not ctx.caps.singleStrip then ctx.selectedIndex = index end
+                rebuild()
+                return ctx.detailArea
+            end
+        end
     end
 
     rebuild()

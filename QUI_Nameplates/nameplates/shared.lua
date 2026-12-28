@@ -58,6 +58,9 @@ NP.appearanceGen = 1
 
 function NP.BumpAppearanceGeneration()
     NP.appearanceGen = NP.appearanceGen + 1
+    if NP.Auras and NP.Auras.InvalidateCache then
+        NP.Auras.InvalidateCache()
+    end
 end
 
 NP.SIMPLIFIED_AVAILABLE = (C_NamePlateManager ~= nil
@@ -83,7 +86,7 @@ end
 
 local IsSecretValue = Helpers.IsSecretValue
 function NP.Plain(value, expectedType)
-    if value == nil or IsSecretValue(value) then return nil end
+    if IsSecretValue(value) or value == nil then return nil end
     if type(value) == expectedType then return value end
     return nil
 end

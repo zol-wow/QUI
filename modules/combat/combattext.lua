@@ -21,7 +21,7 @@ local CombatTextState = {
     displayTimer = nil,
 }
 
-local GetSettings = Helpers.CreateDBGetter("combatText")
+local GetSettings = Helpers.CreateDBGetter("combatText", true)
 
 local function GetGlobalFont()
     if QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.general and QUICore.db.profile.general.font then

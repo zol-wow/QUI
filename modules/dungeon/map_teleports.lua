@@ -11,13 +11,18 @@ local panel
 local buttons = {}
 local built = false
 local cooldownRefreshPending = false
+local UpdateCooldowns
+
+local function RefreshDeferredCooldowns()
+    if cooldownRefreshPending then UpdateCooldowns() end
+end
 
 local function Enabled()
     local s = GetSettings()
     return s and s.worldMapTeleports == true
 end
 
-local function UpdateCooldowns()
+UpdateCooldowns = function()
     if not panel or not panel:IsShown() then return end
     if not (C_Spell and C_Spell.GetSpellCooldownDuration) then return end
     cooldownRefreshPending = false
@@ -36,6 +41,9 @@ local function UpdateCooldowns()
                 if updated == false then cooldownRefreshPending = true end
             end
         end
+    end
+    if cooldownRefreshPending then
+        ns.CombatQueue.Enqueue("MapTeleports.Cooldowns", RefreshDeferredCooldowns, "deferred", true)
     end
 end
 
@@ -150,10 +158,7 @@ end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:SetScript("OnEvent", function(_, event)
-    if event ~= "PLAYER_REGEN_ENABLED" or cooldownRefreshPending then UpdateCooldowns() end
-end)
+frame:SetScript("OnEvent", UpdateCooldowns)
 
 if ns.WhenLoggedIn then
     ns.WhenLoggedIn(EnsureHook)

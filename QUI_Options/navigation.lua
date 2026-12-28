@@ -36,7 +36,10 @@ function GUI:StopOptionsPageAnimation(page)
     if UIKit.CancelValueAnimation then UIKit.CancelValueAnimation(page, "options-page") end
     page:SetAlpha(1)
     local anchor = page._optionsEntranceAnchor
-    if anchor then page:SetPoint("TOPLEFT", anchor.relativeTo, "TOPRIGHT", anchor.x, anchor.y) end
+    if anchor then
+        page:SetPoint("TOPLEFT", anchor.relativeTo, "TOPRIGHT", anchor.x, anchor.y)
+        if UIKit.RefreshRoundedSurfaces then UIKit.RefreshRoundedSurfaces(page) end
+    end
 end
 
 function GUI:AnimateOptionsPage(page)
@@ -50,6 +53,9 @@ function GUI:AnimateOptionsPage(page)
             local eased = 1 - (1 - progress) ^ 3
             owner:SetAlpha(0.25 + 0.75 * eased)
             owner:SetPoint("TOPLEFT", anchor.relativeTo, "TOPRIGHT", anchor.x, anchor.y - 3 * (1 - eased))
+        end,
+        onFinish = function(owner)
+            if UIKit.RefreshRoundedSurfaces then UIKit.RefreshRoundedSurfaces(owner) end
         end,
     })
 end
@@ -137,7 +143,8 @@ local function PageCatalog(tile, index)
     tile._navigationCatalog = tile._navigationCatalog or {}
     local cached = tile._navigationCatalog[index]
     if cached and not dynamicSections then return cached.sections, cached.tabs end
-    local catalog = ns.QUI_OptionsNavigationCatalog or {}
+    local catalog = (ns.GetOptionsNavigationCatalog and ns.GetOptionsNavigationCatalog())
+        or ns.QUI_OptionsNavigationCatalog or {}
     local sections, tabs, seen = dynamicSections or {}, {}, {}
     if config.featureIds then
         for _, item in ipairs(config.featureIds) do
@@ -845,6 +852,9 @@ local function LayoutFlyout(frame, flyout, tile)
     local y = (frame:GetTop() or 0) - (frame.sidebar:GetTop() or 0) - top
     flyout._optionsEntranceAnchor = { relativeTo = frame.sidebar, x = 0, y = y }
     flyout:SetPoint("TOPLEFT", frame.sidebar, "TOPRIGHT", 0, y)
+    if UIKit and UIKit.ScheduleRefreshRoundedSurfaces then
+        UIKit.ScheduleRefreshRoundedSurfaces(flyout)
+    end
 end
 
 local function SameNavigationRow(a, b)

@@ -397,18 +397,24 @@ local function RefreshAll()
     end
 end
 
-local pendingCombatReskin = false
-
 local function IsAnyChatLayoutLocked()
     return (type(InCombatLockdown) == "function" and InCombatLockdown())
         or (I.IsChatMessagingLockedDown and I.IsChatMessagingLockedDown())
+end
+
+-- Messaging lockdown can outlast combat. Then wait for the next combat end.
+local function RefreshAfterCombat()
+    if IsAnyChatLayoutLocked() then
+        ns.CombatQueue.Enqueue("Chat.Refresh", RefreshAfterCombat, "deferred", true)
+    else
+        RefreshAll()
+    end
 end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("CVAR_UPDATE")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         self:UnregisterEvent("ADDON_LOADED")
@@ -430,7 +436,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
 
         if IsAnyChatLayoutLocked() then
-            pendingCombatReskin = true
+            ns.CombatQueue.Enqueue("Chat.Refresh", RefreshAfterCombat, "deferred", true)
         end
     elseif event == "PLAYER_LOGIN" or event == "CVAR_UPDATE" then
         ApplyTimestampMode()
@@ -438,11 +444,6 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
             if ns.QUI.Chat.DisplayFallback then
                 ns.QUI.Chat.DisplayFallback.Apply()
             end
-        end
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingCombatReskin and not IsAnyChatLayoutLocked() then
-            pendingCombatReskin = false
-            RefreshAll()
         end
     end
 end)

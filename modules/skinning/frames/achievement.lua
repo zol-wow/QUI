@@ -624,13 +624,21 @@ local function RefreshAchievement()
 end
 
 _G.QUI_RefreshAchievementColors = RefreshAchievement
-if ns.Registry then
-    ns.Registry:Register("skinAchievement", {
-        refresh = RefreshAchievement,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local achievementRefreshDef = {
+    refresh = RefreshAchievement,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinAchievement", achievementRefreshDef, {
+        addons = "Blizzard_AchievementUI",
+        isLoaded = function()
+            return _G.AchievementFrame ~= nil and SkinBase.IsSkinned(_G.AchievementFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinAchievement", achievementRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_AchievementUI", SkinAchievement, 0)

@@ -321,8 +321,7 @@ local function StyleSlot(frame, element, index, profileOverrides)
     return true
 end
 
-local function AnchorSlot(frame, container, element, index, total)
-    local profile = ns.AuraGlue.ElementProfile(element)
+function S.SlotGeometry(container, element, profile, index, total)
     local grow = element.growDirection or "RIGHT"
     local isBar = (element.displayType == "bar")
     local barCfg = element.bar or {}
@@ -364,6 +363,12 @@ local function AnchorSlot(frame, container, element, index, total)
             dy = dy + (anchorTop and -1 or 1) * rowI * (h + rowGap)
         end
     end
+    return dx, dy, w, h
+end
+
+local function AnchorSlot(frame, container, element, index, total)
+    local profile = ns.AuraGlue.ElementProfile(element)
+    local dx, dy = S.SlotGeometry(container, element, profile, index, total)
     frame:ClearAllPoints()
     frame:SetPoint(profile.anchor, container, element.anchor or "TOPLEFT", dx, dy)
 end
@@ -387,25 +392,36 @@ local function ResolveInactiveIcon(spellID)
     return 134400
 end
 
--- Feeder elements sync ONE slot with the UNION of their spell IDs instead of
--- a slot per spell: the tint is a presence signal, and two translucent covers
--- drawn at once composite darker (DandersFrames measured 25% -> 44% -> 58%
--- over stacked chains), so exactly one visual must ever render per element.
-local function FeederSpellMap(element)
+-- Union spell IDs that can share a presence signal. This keeps simultaneous
+-- matches from drawing the same translucent overlay once per spell.
+local function FeederSpellMap(element, onlyMine)
     local spells = element.spells
     if type(spells) ~= "table" then return nil end
-    local map, n = nil, 0
+    local map
     for i = 1, #spells do
         local sid = spells[i]
-        if type(sid) == "number" then
-            map = map or {}
+        if type(sid) == "number" and sid > 0
+            and (onlyMine == nil or E.EffectiveOnlyMine(element, sid) == onlyMine) then
             local candidates = E.TrackedSpellCandidates
                 and E.TrackedSpellCandidates(sid) or { [sid] = true }
-            for candidateID in pairs(candidates) do map[candidateID] = true end
-            n = n + 1
+            for candidateID in pairs(candidates) do
+                map = map or {}
+                map[candidateID] = true
+            end
         end
     end
-    return map, n
+    return map
+end
+
+-- A single |PLAYER filter can't express per-spell caster overrides. Group
+-- borders use one union per caster policy, never a widened mixed union.
+function S.FeederCandidates(element, onlyMine)
+    if not Deps() then return nil end
+    local ids = FeederSpellMap(element, onlyMine)
+    if not ids then return nil end
+    local filters = { includeSpellIDs = ids }
+    if onlyMine then filters.isFromPlayerOrPlayerPet = true end
+    return filters
 end
 
 -- PLAYER-gate the union slot only when EVERY spell is effectively mine-only;

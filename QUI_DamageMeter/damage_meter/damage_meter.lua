@@ -112,25 +112,59 @@ local Data = {}
 QUI_DamageMeter.Data = Data
 
 Data._dirty = {}
+Data._dirtyPool = {}
+Data._typeSelectors = {}
+Data._idSelectors = {}
 Data._allDirty = false
 Data._inCombat = false
 Data._clearRuntimeSessions = false
 Data._sourceGUIDBySelector = {}
 
-local HasCachedViewKey
+Data._nilTypeSelector = { sessionType = nil }
 
-local function MarkDirtyKey(selectorKey, damageMeterType)
-    local bySelector = Data._dirty[selectorKey]
+local function GetSelector(sessionType, sessionID)
+    if sessionID ~= nil then
+        local sel = Data._idSelectors[sessionID]
+        if not sel then
+            sel = { sessionID = sessionID }
+            Data._idSelectors[sessionID] = sel
+        end
+        return sel
+    end
+    if sessionType == nil then
+        return Data._nilTypeSelector
+    end
+    local sel = Data._typeSelectors[sessionType]
+    if not sel then
+        sel = { sessionType = sessionType }
+        Data._typeSelectors[sessionType] = sel
+    end
+    return sel
+end
+Data._GetSelector = GetSelector
+
+for sessionType = 0, 2 do
+    Data._typeSelectors[sessionType] = { sessionType = sessionType }
+end
+
+local HasCachedView
+
+local function MarkDirtySelector(selector, damageMeterType)
+    local bySelector = Data._dirty[selector]
     if not bySelector then
-        bySelector = {}
-        Data._dirty[selectorKey] = bySelector
+        bySelector = Data._dirtyPool[selector]
+        if not bySelector then
+            bySelector = {}
+            Data._dirtyPool[selector] = bySelector
+        end
+        Data._dirty[selector] = bySelector
     end
     bySelector[damageMeterType] = true
     Data:WakeTicker()
 end
 
 local function MarkDirty(sessionType, damageMeterType)
-    MarkDirtyKey(QUI_DamageMeter.SessionKey(sessionType, nil), damageMeterType)
+    MarkDirtySelector(GetSelector(sessionType, nil), damageMeterType)
 end
 
 local function MarkAllDirty()
@@ -139,11 +173,11 @@ local function MarkAllDirty()
 end
 
 local function MarkCurrentDirty()
-    local key = QUI_DamageMeter.SessionKey(1, nil)
-    local bySelector = Data._cache[key]
+    local selector = GetSelector(1, nil)
+    local bySelector = Data._cache[selector]
     if not bySelector then return end
     for damageMeterType in pairs(bySelector) do
-        MarkDirtyKey(key, damageMeterType)
+        MarkDirtySelector(selector, damageMeterType)
     end
 end
 
@@ -290,9 +324,9 @@ Data._eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
         local sessionID = arg2
         if sessionID ~= nil then
-            local key = QUI_DamageMeter.SessionKey(nil, sessionID)
-            if HasCachedViewKey(key, arg1) then
-                MarkDirtyKey(key, arg1)
+            local selector = Data._idSelectors[sessionID]
+            if selector and HasCachedView(selector, arg1) then
+                MarkDirtySelector(selector, arg1)
             end
         end
     elseif event == "DAMAGE_METER_CURRENT_SESSION_UPDATED" then
@@ -367,21 +401,45 @@ function Data:WakeTicker()
     end
 end
 
-local function NormalizeSources(rawSources)
-    local view = {}
+local function NormalizeSources(rawSources, reuseList, rowPool)
+    local view = reuseList or {}
+    local n = 0
     for i, src in ipairs(rawSources) do
-        view[i] = {
-            rank             = i,
-            name             = src.name,
-            classFilename    = src.classFilename,
-            specIconID       = src.specIconID,
-            totalAmount      = src.totalAmount,
-            amountPerSecond  = src.amountPerSecond,
-            isLocalPlayer    = src.isLocalPlayer or false,
-            sourceGUID       = src.sourceGUID,
-            sourceCreatureID = src.sourceCreatureID,
-            deathRecapID     = src.deathRecapID,
-        }
+        n = i
+        local entry = view[i]
+        if not entry then
+            if rowPool then
+                local pn = #rowPool
+                if pn > 0 then
+                    entry = rowPool[pn]
+                    rowPool[pn] = nil
+                else
+                    entry = {}
+                end
+            else
+                entry = {}
+            end
+            view[i] = entry
+        end
+        entry.rank             = i
+        entry.name             = src.name
+        entry.classFilename    = src.classFilename
+        entry.specIconID       = src.specIconID
+        entry.totalAmount      = src.totalAmount
+        entry.amountPerSecond  = src.amountPerSecond
+        entry.isLocalPlayer    = src.isLocalPlayer or false
+        entry.sourceGUID       = src.sourceGUID
+        entry.sourceCreatureID = src.sourceCreatureID
+        entry.deathRecapID     = src.deathRecapID
+        entry._quiPooled       = true
+        entry._quiWriteSeq     = (entry._quiWriteSeq or 0) + 1
+    end
+    for i = #view, n + 1, -1 do
+        local old = view[i]
+        view[i] = nil
+        if rowPool and old then
+            rowPool[#rowPool + 1] = old
+        end
     end
     return view
 end
@@ -473,11 +531,13 @@ function Data:ResolveSourceSelector(source, sessionType, sessionID, inCombat)
     return nil, nil, "restricted"
 end
 
+local EMPTY_TABLE = {}
+
 local function TableOrEmpty(v)
     if Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(v) then
-        return {} -- @secret-policy: empty-table-degrade
+        return EMPTY_TABLE -- @secret-policy: empty-table-degrade
     end
-    if type(v) ~= "table" then return {} end
+    if type(v) ~= "table" then return EMPTY_TABLE end
     return v
 end
 
@@ -489,65 +549,93 @@ local function AmountOrDefault(v, dflt)
     return v
 end
 
-local function NewView(sources, duration, maxAmount, totalAmount)
+local function NewView(sources, duration, maxAmount, totalAmount, reuseView)
     Data._generation = Data._generation + 1
-    return {
-        duration    = AmountOrDefault(duration, 0),
-        maxAmount   = AmountOrDefault(maxAmount, 0),
-        totalAmount = AmountOrDefault(totalAmount, 0),
-        sources     = TableOrEmpty(sources),
-        generation  = Data._generation,
-    }
+    local view = reuseView or {}
+    view.duration    = AmountOrDefault(duration, 0)
+    view.maxAmount   = AmountOrDefault(maxAmount, 0)
+    view.totalAmount = AmountOrDefault(totalAmount, 0)
+    if sources ~= nil then
+        view.sources = TableOrEmpty(sources)
+    else
+        local existingSources = view.sources
+        if existingSources and existingSources ~= EMPTY_TABLE then
+            local rowPool = view._rowPool
+            for i = #existingSources, 1, -1 do
+                local old = existingSources[i]
+                existingSources[i] = nil
+                if rowPool and old then
+                    rowPool[#rowPool + 1] = old
+                end
+            end
+        else
+            view.sources = {}
+        end
+    end
+    if not view._rowPool then
+        view._rowPool = {}
+    end
+    view.generation  = Data._generation
+    return view
 end
 
-local function CacheView(sessionType, sessionID, damageMeterType, view)
-    local key = SessionKey(sessionType, sessionID)
-    local bySelector = Data._cache[key]
+local function CacheView(selector, damageMeterType, view)
+    local bySelector = Data._cache[selector]
     if not bySelector then
         bySelector = {}
-        Data._cache[key] = bySelector
+        Data._cache[selector] = bySelector
     end
     bySelector[damageMeterType] = view
 end
 
-local function GetCachedView(sessionType, sessionID, damageMeterType)
-    local bySelector = Data._cache[SessionKey(sessionType, sessionID)]
+local function GetCachedView(selector, damageMeterType)
+    local bySelector = Data._cache[selector]
     return bySelector and bySelector[damageMeterType] or nil
 end
 
-HasCachedViewKey = function(selectorKey, damageMeterType)
-    local bySelector = Data._cache[selectorKey]
+HasCachedView = function(selector, damageMeterType)
+    local bySelector = Data._cache[selector]
     return bySelector and bySelector[damageMeterType] ~= nil
 end
 
-local function FetchView(sessionType, damageMeterType, sessionID)
+local function FetchView(sessionType, damageMeterType, sessionID, reuseView)
     if not C_DamageMeter then
-        return NewView({}, 0, 0, 0)
+        return NewView(nil, 0, 0, 0, reuseView)
     end
 
     local ok, session
     if sessionID ~= nil then
         if not C_DamageMeter.GetCombatSessionFromID then
-            return NewView({}, 0, 0, 0)
+            return NewView(nil, 0, 0, 0, reuseView)
         end
         ok, session = pcall(C_DamageMeter.GetCombatSessionFromID, sessionID, damageMeterType)
     else
         if not C_DamageMeter.GetCombatSessionFromType then
-            return NewView({}, 0, 0, 0)
+            return NewView(nil, 0, 0, 0, reuseView)
         end
         ok, session = pcall(C_DamageMeter.GetCombatSessionFromType, sessionType, damageMeterType)
     end
     if not ok then
-        return NewView({}, 0, 0, 0)
+        return NewView(nil, 0, 0, 0, reuseView)
     end
     if Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(session) then
-        return NewView({}, 0, 0, 0) -- @secret-policy: empty-view-degrade
+        return NewView(nil, 0, 0, 0, reuseView) -- @secret-policy: empty-view-degrade
     end
     if type(session) ~= "table" then
-        return NewView({}, 0, 0, 0)
+        return NewView(nil, 0, 0, 0, reuseView)
     end
 
-    local sources = NormalizeSources(TableOrEmpty(session.combatSources))
+    local reuseSources, rowPool
+    if reuseView then
+        reuseSources = reuseView.sources
+        if reuseSources == EMPTY_TABLE then reuseSources = nil end
+        rowPool = reuseView._rowPool
+        if not rowPool then
+            rowPool = {}
+            reuseView._rowPool = rowPool
+        end
+    end
+    local sources = NormalizeSources(TableOrEmpty(session.combatSources), reuseSources, rowPool)
     if not Data._inCombat then
         Data:_CacheSourceGUIDs(SessionKey(sessionType, sessionID), sources)
     end
@@ -571,7 +659,7 @@ local function FetchView(sessionType, damageMeterType, sessionID)
         duration = GetCombatElapsed()
     end
 
-    return NewView(sources, duration, session.maxAmount, session.totalAmount)
+    return NewView(sources, duration, session.maxAmount, session.totalAmount, reuseView)
 end
 
 function Data:Refresh()
@@ -584,37 +672,42 @@ function Data:Refresh()
         return
     end
     local anyChanged = false
-    for selectorKey, byType in pairs(self._dirty) do
-        local sessionType, sessionID
-        local idText = selectorKey:match("^id:(.+)$")
-        if idText then
-            sessionID = tonumber(idText)
-        else
-            sessionType = tonumber(selectorKey:match("^type:(.+)$"))
-        end
+    for selector, byType in pairs(self._dirty) do
+        local sessionType, sessionID = selector.sessionType, selector.sessionID
         for damageMeterType in pairs(byType) do
-            CacheView(sessionType, sessionID, damageMeterType,
-                FetchView(sessionType, damageMeterType, sessionID))
+            byType[damageMeterType] = nil
+            local existing = GetCachedView(selector, damageMeterType)
+            CacheView(selector, damageMeterType,
+                FetchView(sessionType, damageMeterType, sessionID, existing))
             anyChanged = true
         end
     end
-    self._dirty = {}
+    wipe(self._dirty)
     if anyChanged and self._onChange then self:_onChange() end
     if Perf.enabled then Perf:Record("data", PerfNow() - _t0) end
 end
 
 function Data:GetView(sessionType, damageMeterType, sessionID)
-    local view = GetCachedView(sessionType, sessionID, damageMeterType)
+    local selector = GetSelector(sessionType, sessionID)
+    local view = GetCachedView(selector, damageMeterType)
     if view then return view end
     view = FetchView(sessionType, damageMeterType, sessionID)
-    CacheView(sessionType, sessionID, damageMeterType, view)
+    CacheView(selector, damageMeterType, view)
     return view
 end
 
 function Data:ClearCachedViews()
-    self._cache = {}
+    for _, byType in pairs(self._cache) do
+        wipe(byType)
+    end
+    wipe(self._cache)
     self._combinedHealingViews = {}
-    self._dirty = {}
+    for _, byType in pairs(self._dirty) do
+        wipe(byType)
+    end
+    wipe(self._dirty)
+    wipe(self._idSelectors)
+    wipe(self._dirtyPool)
 end
 
 local _spellInfoCache = {}
@@ -823,8 +916,9 @@ function Data:GetPlayerTargetsMap(sessionType, sessionID)
     local eType = EnemyDamageTakenType()
     if not eType then return {} end
     local enemyView = self:GetView(sessionType, eType, sessionID)
-    local genKey = SessionKey(sessionType, sessionID) .. ":" .. tostring(enemyView.generation or 0)
-    if self._targetsCacheKey == genKey and self._targetsCache then
+    local selector = GetSelector(sessionType, sessionID)
+    local gen = enemyView.generation or 0
+    if self._targetsCacheSelector == selector and self._targetsCacheGen == gen and self._targetsCache then
         return self._targetsCache
     end
     local IsSecret = Helpers and Helpers.IsSecretValue
@@ -840,8 +934,9 @@ function Data:GetPlayerTargetsMap(sessionType, sessionID)
         }
     end
     local map = PivotPlayerTargets(perEnemy)
-    self._targetsCacheKey = genKey
-    self._targetsCache    = map
+    self._targetsCacheSelector = selector
+    self._targetsCacheGen      = gen
+    self._targetsCache         = map
     return map
 end
 
@@ -891,6 +986,32 @@ local function CanCombineHealingView(view, IsSecret)
     return true
 end
 
+local function CopyNormalizedSource(dest, src)
+    dest.rank             = src.rank
+    dest.name             = src.name
+    dest.classFilename    = src.classFilename
+    dest.specIconID       = src.specIconID
+    dest.totalAmount      = src.totalAmount
+    dest.amountPerSecond  = src.amountPerSecond
+    dest.isLocalPlayer    = src.isLocalPlayer
+    dest.sourceGUID       = src.sourceGUID
+    dest.sourceCreatureID = src.sourceCreatureID
+    dest.deathRecapID     = src.deathRecapID
+    dest._quiPooled       = true
+    dest._quiWriteSeq     = (dest._quiWriteSeq or 0) + 1
+    return dest
+end
+
+local function isIndexableKey(v)
+    local IsSecret = Helpers and Helpers.IsSecretValue
+    if IsSecret and IsSecret(v) then return false end -- @secret-policy: reject-secret-ids
+    return v ~= nil
+end
+
+local function CompareByTotalAmountDesc(a, b)
+    return (a.totalAmount or 0) > (b.totalAmount or 0)
+end
+
 function Data:GetCombinedHealingView(sessionType, sessionID)
     local T = Enum and Enum.DamageMeterType
     local hType = T and T.HealingDone
@@ -904,35 +1025,71 @@ function Data:GetCombinedHealingView(sessionType, sessionID)
         return hView
     end
 
-    local selectorKey = SessionKey(sessionType, sessionID)
-    local cached = self._combinedHealingViews[selectorKey]
+    local selector = self._GetSelector and self._GetSelector(sessionType, sessionID)
+        or SessionKey(sessionType, sessionID)
+    local cached = self._combinedHealingViews[selector]
     if cached and cached.healingGeneration == hView.generation
         and cached.absorbGeneration == aView.generation then
         return cached.view
     end
 
+    if not cached then
+        local m1, m2 = {}, {}
+        cached = {
+            byGuid = {},
+            slotIndex = 0,
+            slots = {
+                { merged = m1, rowPool = {}, mergedView = { sources = m1 } },
+                { merged = m2, rowPool = {}, mergedView = { sources = m2 } },
+            },
+        }
+        self._combinedHealingViews[selector] = cached
+    end
+
     local IsSecret = Helpers and Helpers.IsSecretValue
     if not (CanCombineHealingView(hView, IsSecret) and CanCombineHealingView(aView, IsSecret)) then
-        self._combinedHealingViews[selectorKey] = {
-            healingGeneration = hView.generation,
-            absorbGeneration = aView.generation,
-            view = hView,
-        }
+        cached.healingGeneration = hView.generation
+        cached.absorbGeneration = aView.generation
+        cached.view = hView
         return hView
     end
 
-    local merged, byGuid = {}, {}
-    local function isIndexableKey(v)
-        if IsSecret and IsSecret(v) then return false end -- @secret-policy: reject-secret-ids
-        return v ~= nil
+    -- Double-buffer merged views across generation changes so callers holding the
+    -- immediately preceding view see an immutable snapshot while steady-state combat
+    -- allocates 0 tables after the 2 ping-pong slots warm up.
+    local nextIdx = cached.slotIndex == 1 and 2 or 1
+    cached.slotIndex = nextIdx
+    local slot = cached.slots[nextIdx]
+    local merged = slot.merged
+    local byGuid = cached.byGuid
+    local rowPool = slot.rowPool
+    if wipe then
+        wipe(byGuid)
+    else
+        for k in pairs(byGuid) do byGuid[k] = nil end
     end
-    for i, s in ipairs(hView.sources or {}) do
-        local copy = {}
-        for k, v in pairs(s) do copy[k] = v end
-        merged[i] = copy
+    local count = 0
+    local hSources = hView.sources or {}
+    for i = 1, #hSources do
+        local s = hSources[i]
+        count = count + 1
+        local copy = merged[count]
+        if not copy then
+            local pn = #rowPool
+            if pn > 0 then
+                copy = rowPool[pn]
+                rowPool[pn] = nil
+            else
+                copy = {}
+            end
+            merged[count] = copy
+        end
+        CopyNormalizedSource(copy, s)
         if isIndexableKey(s.sourceGUID) then byGuid[s.sourceGUID] = copy end
     end
-    for _, a in ipairs(aView.sources) do
+    local aSources = aView.sources
+    for i = 1, #aSources do
+        local a = aSources[i]
         local existing = isIndexableKey(a.sourceGUID) and byGuid[a.sourceGUID]
         if existing then
             local totSecret = IsSecret and (IsSecret(existing.totalAmount) or IsSecret(a.totalAmount))
@@ -944,26 +1101,49 @@ function Data:GetCombinedHealingView(sessionType, sessionID)
                 existing.amountPerSecond = existing.amountPerSecond + a.amountPerSecond
             end
         else
-            local copy = {}
-            for k, v in pairs(a) do copy[k] = v end
-            table.insert(merged, copy)
+            count = count + 1
+            local copy = merged[count]
+            if not copy then
+                local pn = #rowPool
+                if pn > 0 then
+                    copy = rowPool[pn]
+                    rowPool[pn] = nil
+                else
+                    copy = {}
+                end
+                merged[count] = copy
+            end
+            CopyNormalizedSource(copy, a)
             if isIndexableKey(a.sourceGUID) then byGuid[a.sourceGUID] = copy end
         end
     end
-    SortByDescSafe(merged, function(s) return s.totalAmount end, IsSecret)
+    for i = #merged, count + 1, -1 do
+        local old = merged[i]
+        merged[i] = nil
+        if old then rowPool[#rowPool + 1] = old end
+    end
+    local hasSecretTotal = false
+    if IsSecret then
+        for i = 1, count do
+            if IsSecret(merged[i].totalAmount) then
+                hasSecretTotal = true
+                break
+            end
+        end
+    end
+    if not hasSecretTotal then
+        table.sort(merged, CompareByTotalAmountDesc)
+    end
     local maxAmount = RankAndMaxAmount(merged, IsSecret)
-    local view = {
-        duration    = hView.duration,
-        maxAmount   = maxAmount,
-        totalAmount = SafeNumOrZero(hView.totalAmount, IsSecret) + SafeNumOrZero(aView.totalAmount, IsSecret),
-        sources     = merged,
-        generation  = math.max(hView.generation or 0, aView.generation or 0),
-    }
-    self._combinedHealingViews[selectorKey] = {
-        healingGeneration = hView.generation,
-        absorbGeneration = aView.generation,
-        view = view,
-    }
+    local view = slot.mergedView
+    view.duration    = hView.duration
+    view.maxAmount   = maxAmount
+    view.totalAmount = SafeNumOrZero(hView.totalAmount, IsSecret) + SafeNumOrZero(aView.totalAmount, IsSecret)
+    view.sources     = merged
+    view.generation  = math.max(hView.generation or 0, aView.generation or 0)
+    cached.healingGeneration = hView.generation
+    cached.absorbGeneration = aView.generation
+    cached.view = view
     return view
 end
 
@@ -1226,11 +1406,24 @@ local function CanOpenDetailInCombat(source, meterType, deathsType, inCombat, is
 end
 QUI_DamageMeter.CanOpenDetailInCombat = CanOpenDetailInCombat
 
-local function ApplyBarFill(bar, minimum, maximum, value)
-    if Helpers.TrySetScalar(bar, bar.SetMinMaxValues, minimum, maximum)
-        and Helpers.TrySetScalar(bar, bar.SetValue, value) then return end
-    bar:SetMinMaxValues(0, 1)
-    bar:SetValue(0)
+local function ApplyBarFill(row, minimum, maximum, value)
+    local bar = row.Bar
+    if Helpers.IsSecretValue(minimum) or Helpers.IsSecretValue(maximum) or Helpers.IsSecretValue(value) then
+        row._cachedFillMin, row._cachedFillVal = nil, nil -- @secret-policy: invalidate-diff-cache
+        if Helpers.TrySetScalar(bar, bar.SetMinMaxValues, minimum, maximum)
+            and Helpers.TrySetScalar(bar, bar.SetValue, value) then return end
+        bar:SetMinMaxValues(0, 1)
+        bar:SetValue(0)
+        return
+    end
+    if row._cachedFillMin ~= minimum or row._cachedFillMax ~= maximum then
+        bar:SetMinMaxValues(minimum, maximum)
+        row._cachedFillMin, row._cachedFillMax = minimum, maximum
+    end
+    if row._cachedFillVal ~= value then
+        bar:SetValue(value)
+        row._cachedFillVal = value
+    end
 end
 
 local function ComputeBarFill(meterType, source, fillMax, deathsType, isSecret)
@@ -1251,7 +1444,7 @@ QUI_DamageMeter.ComputeBarFill = ComputeBarFill
 local BAR_POOL_SIZE = 40
 local BAR_TEXTURE   = "Interface\\Buttons\\WHITE8X8"
 
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 
 local function ResolveBarTexture(name)
     if name and LSM and LSM.Fetch then
@@ -1359,7 +1552,11 @@ end
 
 local function ApplyRowBackgroundVisibility(row, windowID)
     if not (row and row.BarBg) then return end
-    row.BarBg:SetShown(ResolveAppearance(windowID, "showRowBackground") ~= false)
+    local show = ResolveAppearance(windowID, "showRowBackground") ~= false
+    if row._cachedBarBgShown ~= show then
+        row._cachedBarBgShown = show
+        row.BarBg:SetShown(show)
+    end
 end
 QUI_DamageMeter.ApplyRowBackgroundVisibility = ApplyRowBackgroundVisibility
 
@@ -1617,6 +1814,7 @@ function Window:_BuildRow(index)
 
     self:_AttachRowVisuals(row)
     row:Hide()
+    row._dmShown = false
     return row
 end
 
@@ -1633,6 +1831,7 @@ function Window:_BuildStickyRow()
 
     self:_AttachRowVisuals(row)
     row:Hide()
+    row._dmShown = false
     return row
 end
 
@@ -1650,54 +1849,131 @@ function Window:_SetRowSource(row, source, maxAmount)
 
     ApplyRowBackgroundVisibility(row, windowID)
 
-    local barTexName = ResolveAppearance(windowID, "textures", "bar")
-    Helpers.ApplyBarStyle(row.Bar, ResolveBarTexture(barTexName))
+    local barTexPath = ResolveBarTexture(ResolveAppearance(windowID, "textures", "bar"))
+    local styledBarTex = (Helpers.GetStyledBarTexture and Helpers.GetStyledBarTexture(barTexPath)) or barTexPath
+    local appRev = QUI_DamageMeter and QUI_DamageMeter._appearanceRev
+    if row._cachedBarTex ~= styledBarTex or row._cachedBarTexRev ~= appRev then
+        row._cachedBarTex = styledBarTex
+        row._cachedBarTexRev = appRev
+        Helpers.ApplyBarStyle(row.Bar, barTexPath)
+    end
+
+    local classFilename = source.classFilename
+    local classPlain = not IsSecretValue(classFilename) and classFilename or nil
 
     local iconStyle = ResolveAppearance(windowID, "iconStyle") or "spec"
     if iconStyle == "none" then
-        row.Icon:SetTexture(nil)
-    elseif iconStyle == "class" and source.classFilename and CLASS_ICON_TCOORDS then
-        row.Icon:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes")
-        local coords = CLASS_ICON_TCOORDS[source.classFilename]
-        if coords then
-            row.Icon:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
-        else
-            row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        if row._cachedIconStyle ~= "none" then
+            row.Icon:SetTexture(nil)
+            row._cachedIconStyle = "none"
+            row._cachedIconTex = nil
         end
-    else
-        if IsSecretValue(source.specIconID) or (source.specIconID and source.specIconID ~= 0) then
-            row.Icon:SetTexture(source.specIconID)
-            row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        elseif source.classFilename and CLASS_ICON_TCOORDS then
-            row.Icon:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes")
-            local coords = CLASS_ICON_TCOORDS[source.classFilename]
+    elseif iconStyle == "class" and classPlain and CLASS_ICON_TCOORDS then
+        local classTex = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
+        if row._cachedIconStyle ~= "class" or row._cachedIconTex ~= classTex then
+            row.Icon:SetTexture(classTex)
+            row._cachedIconStyle = "class"
+            row._cachedIconTex = classTex
+        end
+        local coords = CLASS_ICON_TCOORDS[classPlain]
+        local coordKey = coords and classPlain or "default"
+        if row._cachedIconCoordKey ~= coordKey then
+            row._cachedIconCoordKey = coordKey
             if coords then
                 row.Icon:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
             else
                 row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             end
+        end
+    else
+        local specIconID = source.specIconID
+        local specIconSecret = IsSecretValue(specIconID)
+        if specIconSecret then
+            row._cachedIconStyle = nil -- @secret-policy: invalidate-diff-cache
+            row.Icon:SetTexture(specIconID)
+            if row._cachedIconCoordKey ~= "default" then
+                row._cachedIconCoordKey = "default"
+                row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            end
+        elseif specIconID and specIconID ~= 0 then
+            if row._cachedIconStyle ~= "spec" or row._cachedIconTex ~= specIconID then
+                row.Icon:SetTexture(specIconID)
+                row._cachedIconStyle = "spec"
+                row._cachedIconTex = specIconID
+            end
+            if row._cachedIconCoordKey ~= "default" then
+                row._cachedIconCoordKey = "default"
+                row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            end
+        elseif classPlain and CLASS_ICON_TCOORDS then
+            local classTex = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
+            if row._cachedIconStyle ~= "spec" or row._cachedIconTex ~= classTex then
+                row.Icon:SetTexture(classTex)
+                row._cachedIconStyle = "spec"
+                row._cachedIconTex = classTex
+            end
+            local coords = CLASS_ICON_TCOORDS[classPlain]
+            local coordKey = coords and classPlain or "default"
+            if row._cachedIconCoordKey ~= coordKey then
+                row._cachedIconCoordKey = coordKey
+                if coords then
+                    row.Icon:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+                else
+                    row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                end
+            end
         else
-            row.Icon:SetTexture(FALLBACK_ICON)
-            row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            if row._cachedIconStyle ~= "spec" or row._cachedIconTex ~= FALLBACK_ICON then
+                row.Icon:SetTexture(FALLBACK_ICON)
+                row._cachedIconStyle = "spec"
+                row._cachedIconTex = FALLBACK_ICON
+            end
+            if row._cachedIconCoordKey ~= "default" then
+                row._cachedIconCoordKey = "default"
+                row.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            end
         end
     end
 
     local displayName = ShortenName(source.name)
-    if Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(displayName) then
-        row.Name:SetFormattedText("%d. %s", source.rank or 0, displayName) -- @secret-policy: sink-passthrough
+    local IsSecret = Helpers and Helpers.IsSecretValue
+    local nameSecret = IsSecret and IsSecret(displayName)
+    local rank = source.rank
+    local rankSecret = IsSecret and IsSecret(rank)
+    if nameSecret or rankSecret then
+        row._cachedNameRank = nil -- @secret-policy: invalidate-diff-cache
+        if rankSecret then
+            row.Name:SetFormattedText("%d. %s", rank, displayName) -- @secret-policy: sink-passthrough
+        else
+            row.Name:SetFormattedText("%d. %s", rank or 0, displayName) -- @secret-policy: sink-passthrough
+        end
     else
-        row.Name:SetText((source.rank or 0) .. ". " .. (displayName or "?"))
+        local plainRank = rank or 0
+        if row._cachedNameRank ~= plainRank or row._cachedNameText ~= displayName then
+            row._cachedNameRank = plainRank
+            row._cachedNameText = displayName
+            row.Name:SetText(plainRank .. ". " .. (displayName or "?"))
+        end
     end
 
-    local rnc = ResolveAppearance(windowID, "colors", "rowName") or { 1, 1, 1, 1 }
+    local rnc = ResolveAppearance(windowID, "colors", "rowName")
     local nameColor
-    if ResolveAppearance(windowID, "useClassColorNames") and source.classFilename and RAID_CLASS_COLORS then
-        nameColor = Helpers.GetClassColorTable(source.classFilename)
+    if ResolveAppearance(windowID, "useClassColorNames") and classPlain and RAID_CLASS_COLORS then
+        nameColor = Helpers.GetClassColorTable(classPlain)
     end
+    local nr, ng, nb, na
     if nameColor then
-        row.Name:SetTextColor(nameColor.r, nameColor.g, nameColor.b, rnc[4] or 1)
+        nr, ng, nb, na = nameColor.r, nameColor.g, nameColor.b, (rnc and rnc[4]) or 1
+    elseif rnc then
+        nr, ng, nb, na = rnc[1] or 1, rnc[2] or 1, rnc[3] or 1, rnc[4] or 1
     else
-        row.Name:SetTextColor(rnc[1] or 1, rnc[2] or 1, rnc[3] or 1, rnc[4] or 1)
+        nr, ng, nb, na = 1, 1, 1, 1
+    end
+    local nameColorChanged = row._cachedNameR ~= nr or row._cachedNameG ~= ng
+        or row._cachedNameB ~= nb or row._cachedNameA ~= na
+    if nameColorChanged then
+        row._cachedNameR, row._cachedNameG, row._cachedNameB, row._cachedNameA = nr, ng, nb, na
+        row.Name:SetTextColor(nr, ng, nb, na)
     end
 
     local numberFormat = ResolveAppearance(windowID, "numberFormat") or "compact"
@@ -1711,29 +1987,47 @@ function Window:_SetRowSource(row, source, maxAmount)
     if ResolveAppearance(windowID, "showSecondaryValue") == false then
         secondaryVal = nil
     end
-    local IsSecret = Helpers and Helpers.IsSecretValue
-    row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat, IsSecret, FormatNumber))
+    local primarySecret = IsSecret and IsSecret(primaryVal)
+    local secondarySecret = IsSecret and IsSecret(secondaryVal)
+    if primarySecret or secondarySecret then
+        row._cachedValFormat = nil -- @secret-policy: invalidate-diff-cache
+        row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat, IsSecret, FormatNumber))
+    elseif row._cachedValFormat ~= numberFormat
+        or row._cachedValPrimary ~= primaryVal or row._cachedValSecondary ~= secondaryVal then
+        row._cachedValFormat = numberFormat
+        row._cachedValPrimary = primaryVal
+        row._cachedValSecondary = secondaryVal
+        row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat, IsSecret, FormatNumber))
+    end
 
-    ApplyBarFill(row.Bar, ComputeBarFill(self.damageMeterType, source, maxAmount, DEATHS_TYPE, IsSecret))
+    ApplyBarFill(row, ComputeBarFill(self.damageMeterType, source, maxAmount, DEATHS_TYPE, IsSecret))
 
     local alpha = ResolveAppearance(windowID, "barFillAlpha") or 1
-    if ResolveAppearance(windowID, "useClassColor") and source.classFilename and RAID_CLASS_COLORS then
-        local c = Helpers.GetClassColorTable(source.classFilename)
+    local barR, barG, barB
+    if ResolveAppearance(windowID, "useClassColor") and classPlain and RAID_CLASS_COLORS then
+        local c = Helpers.GetClassColorTable(classPlain)
         if c then
-            SetRowBarColor(row, c.r, c.g, c.b, alpha)
+            barR, barG, barB = c.r, c.g, c.b
         else
-            SetRowBarColor(row, 0.5, 0.5, 0.5, alpha)
+            barR, barG, barB = 0.5, 0.5, 0.5
         end
     elseif ResolveAppearance(windowID, "barColorAccent") then
-        local ar, ag, ab = GetAccentColor()
-        SetRowBarColor(row, ar, ag, ab, alpha)
+        barR, barG, barB = GetAccentColor()
     else
         local bc = ResolveAppearance(windowID, "barColor")
         if bc then
-            SetRowBarColor(row, bc[1] or 0.35, bc[2] or 0.55, bc[3] or 0.8, alpha)
+            barR, barG, barB = bc[1] or 0.35, bc[2] or 0.55, bc[3] or 0.8
         else
-            SetRowBarColor(row, 0.35, 0.55, 0.8, alpha)
+            barR, barG, barB = 0.35, 0.55, 0.8
         end
+    end
+    if row._cachedBarR ~= barR or row._cachedBarG ~= barG
+        or row._cachedBarB ~= barB or row._cachedBarA ~= alpha
+        or row._cachedBarColorRev ~= self._appliedAppearanceRev
+        or nameColorChanged then
+        row._cachedBarR, row._cachedBarG, row._cachedBarB, row._cachedBarA = barR, barG, barB, alpha
+        row._cachedBarColorRev = self._appliedAppearanceRev
+        SetRowBarColor(row, barR, barG, barB, alpha)
     end
 
     row._source = source
@@ -1809,12 +2103,16 @@ function Window:_ApplyColors()
     for i = 1, #self.rows do
         local row = self.rows[i]
         if row then
+            row._cachedNameR = nil
+            row._cachedBarColorRev = nil
             if row.Name  then row.Name:SetTextColor(nameRGBA(row)) end
             if row.Value then row.Value:SetTextColor(rv[1] or 1, rv[2] or 1, rv[3] or 1, rv[4] or 1) end
         end
     end
     if self.stickyRow then
         local r = self.stickyRow
+        r._cachedNameR = nil
+        r._cachedBarColorRev = nil
         if r.Name  then r.Name:SetTextColor(nameRGBA(r)) end
         if r.Value then r.Value:SetTextColor(rv[1] or 1, rv[2] or 1, rv[3] or 1, rv[4] or 1) end
     end
@@ -1852,12 +2150,14 @@ function Window:_ApplyFonts()
     for i = 1, #self.rows do
         local row = self.rows[i]
         if row then
+            row._cachedBarColorRev = nil
             if row.Name  then applyFont(row.Name, nPath, nSize, nOutline)  end
             if row.Value then applyFont(row.Value, vPath, vSize, vOutline) end
         end
     end
     if self.stickyRow then
         local r = self.stickyRow
+        r._cachedBarColorRev = nil
         if r.Name  then applyFont(r.Name, nPath, nSize, nOutline)  end
         if r.Value then applyFont(r.Value, vPath, vSize, vOutline) end
     end
@@ -2274,7 +2574,10 @@ function Window:_BindVisibleRows()
         if visible and not (sameData and i >= oldFirst and i <= oldLast) then
             self:_SetRowSource(row, sources[i], self._renderFillMax)
         end
-        row:SetShown(visible)
+        if row._dmShown ~= visible then
+            row._dmShown = visible
+            row:SetShown(visible)
+        end
     end
     self._boundGeneration, self._boundFirst, self._boundLast = gen, first, last
 end
@@ -2286,7 +2589,9 @@ function Window:Refresh()
     local ws = s and s.windows and s.windows[self.windowID]
     if self.SessionTimer then self.SessionTimer:SetShown(not (ws and ws.hideTimer)) end
     local visibility = s and s.visibility
-    if (ws and ws.hidden)
+    if self._gameplayHidden
+        or (s and s.enabled == false)
+        or (ws and ws.hidden)
         or visibility == "hidden"
         or (visibility == "inCombat" and not Data._inCombat) then
         self.frame:Hide()
@@ -2321,11 +2626,19 @@ function Window:Refresh()
 
     local d = view.duration
     if Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(d) then
+        self._cachedDurationSec = nil -- @secret-policy: invalidate-diff-cache
         self.SessionTimer:SetText(FormatDuration(d))
     elseif d and d > 0 then
-        self.SessionTimer:SetText("[" .. FormatDuration(d) .. "]")
+        local wholeSec = math.floor(d)
+        if self._cachedDurationSec ~= wholeSec then
+            self._cachedDurationSec = wholeSec
+            self.SessionTimer:SetText("[" .. FormatDuration(d) .. "]")
+        end
     else
-        self.SessionTimer:SetText("")
+        if self._cachedDurationSec ~= -1 then
+            self._cachedDurationSec = -1
+            self.SessionTimer:SetText("")
+        end
     end
 
     self:_EnsureRowPool()
@@ -2491,7 +2804,12 @@ local function RegisterWithLayoutMode(window)
                 return s and (QUI_DamageMeter.WindowManager:Get(windowID) ~= nil)
             end,
             setGameplayHidden = function(hide)
-                if hide then window:Hide() else window:Show() end
+                window._gameplayHidden = hide and true or nil
+                if hide then
+                    window:Hide()
+                else
+                    window:Refresh()
+                end
             end,
             setupOverlay = function(overlay, frame)
                 AttachWindowResizeOverlay(overlay, frame, window, windowID)
@@ -2807,7 +3125,22 @@ function Window:OpenBreakdown(source, anchorRow, isPreview)
     local opened
     if isPreview then
         if not self._breakdown then return false end
-        opened = self._breakdown:Open(source, anchorRow, sourceGUID, sourceCreatureID, true, restricted)
+        local snap = self._previewSourceSnapshot
+        if not snap then
+            snap = {}
+            self._previewSourceSnapshot = snap
+        end
+        snap.rank             = source.rank
+        snap.name             = source.name
+        snap.classFilename    = source.classFilename
+        snap.specIconID       = source.specIconID
+        snap.totalAmount      = source.totalAmount
+        snap.amountPerSecond  = source.amountPerSecond
+        snap.isLocalPlayer    = source.isLocalPlayer
+        snap.sourceGUID       = source.sourceGUID
+        snap.sourceCreatureID = source.sourceCreatureID
+        snap.deathRecapID     = source.deathRecapID
+        opened = self._breakdown:Open(snap, anchorRow, sourceGUID, sourceCreatureID, true, restricted)
     else
         local manager = QUI_DamageMeter.WindowManager
         opened = manager and manager.OpenBreakout
@@ -3102,7 +3435,7 @@ function Breakdown:_SetSpellRow(row, spell, maxAmount, totalAmount)
     end
     row.Value:SetText(valueText)
 
-    ApplyBarFill(row.Bar, ComputeBarFill(nil, spell, maxAmount, nil, IsSecret))
+    ApplyBarFill(row, ComputeBarFill(nil, spell, maxAmount, nil, IsSecret))
 
     local alpha = ResolveAppearance(self.parentWindowID, "barFillAlpha") or 1
     if ResolveAppearance(self.parentWindowID, "barColorAccent") then
@@ -3198,10 +3531,9 @@ function Breakdown:_SetDeathRow(row, event, maxHealth, deathTime)
         hpPercent = math.max(0, math.min(1, currentHP / maxHealth))
     end
     if hpPercent ~= nil then
-        row.Bar:SetMinMaxValues(0, 1)
-        row.Bar:SetValue(hpPercent)
+        ApplyBarFill(row, 0, 1, hpPercent)
     else
-        ApplyBarFill(row.Bar, 0, maxHealth, currentHP)
+        ApplyBarFill(row, 0, maxHealth, currentHP)
     end
 
     local amount = event.amount
@@ -3272,7 +3604,7 @@ function Breakdown:_SetTargetRow(row, target, maxAmount)
     row.Value:SetText(BuildValueText(primaryVal, secondaryVal, numberFormat,
         Helpers and Helpers.IsSecretValue, FormatNumber))
 
-    ApplyBarFill(row.Bar, ComputeBarFill(nil, target, maxAmount, nil, IsSecret))
+    ApplyBarFill(row, ComputeBarFill(nil, target, maxAmount, nil, IsSecret))
 
     local alpha = ResolveAppearance(self.parentWindowID, "barFillAlpha") or 1
     if target.classFilename and RAID_CLASS_COLORS and RAID_CLASS_COLORS[target.classFilename] then
@@ -3844,24 +4176,13 @@ Data._onCombatStart = function()
     WindowManager:AutoCurrentOnCombat()
 end
 
-local pendingCombatWrites = {}
-
 local function QueueOrRun(fn)
     if InCombatLockdown and InCombatLockdown() then
-        pendingCombatWrites[#pendingCombatWrites + 1] = fn
+        ns.CombatQueue.Enqueue(nil, fn, "deferred")
     else
         fn()
     end
 end
-
-local lockdownFrame = CreateFrame("Frame")
-lockdownFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-lockdownFrame:SetScript("OnEvent", function()
-    if #pendingCombatWrites == 0 then return end
-    local q = pendingCombatWrites
-    pendingCombatWrites = {}
-    for _, fn in ipairs(q) do fn() end
-end)
 QUI_DamageMeter._QueueOrRun = QueueOrRun
 
 local function ApplyBlizzardSuppression(enabled)

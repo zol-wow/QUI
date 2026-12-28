@@ -136,8 +136,20 @@ local function EnsureSpecIndicatorValues(indicatorCfg)
     return specID, values
 end
 
+-- One write sorts and compacts all three displayed values.
+local indicatorBinding = {
+    vector = true,
+    fields = { "value1", "value2", "value3" },
+    resolve = function(indicatorCfg, _, prepare)
+        -- A spec switch can precede the next visual read of this proxy.
+        local specID = GetCurrentSpecID()
+        if prepare and not indicatorCfg.perSpec[specID] then EnsureSpecIndicatorValues(indicatorCfg) end
+        return indicatorCfg.perSpec, specID
+    end,
+}
+
 local function CreateIndicatorValueProxy(indicatorCfg)
-    return setmetatable({}, {
+    local proxy = setmetatable({}, {
         __index = function(_, dbKey)
             local index = tonumber(tostring(dbKey):match("^value([123])$"))
             if not index then return nil end
@@ -164,6 +176,8 @@ local function CreateIndicatorValueProxy(indicatorCfg)
             indicatorCfg.perSpec[specID] = NormalizeIndicatorValues(nextValues)
         end,
     })
+    if GUI.SettingsHistory then GUI.SettingsHistory.RegisterProxy(proxy, indicatorCfg, indicatorBinding) end
+    return proxy
 end
 
 local function EnsureTextSpecOverrides(cfg, specID)
@@ -176,6 +190,16 @@ local function EnsureTextSpecOverrides(cfg, specID)
     end
     return cfg.textSpecOverrides[specID]
 end
+
+local textBinding = {
+    fields = { "showText", "showPercent", "hidePercentSymbol", "textAlign", "textSize", "textX", "textY" },
+    resolve = function(cfg, key, prepare)
+        local specID = cfg.textPerSpec and GetCurrentSpecID() or 0
+        if specID == 0 then return cfg, key end
+        if prepare then return EnsureTextSpecOverrides(cfg, specID), key end
+        return cfg.textSpecOverrides and cfg.textSpecOverrides[specID], key
+    end,
+}
 
 local function MakeLayout(content)
     return ns.QUI_SettingsLayoutShared.MakeLayout(content)
@@ -366,25 +390,15 @@ local function BuildBarSettings(content, cfg, o)
 
         textTarget = setmetatable({}, {
             __index = function(_, dbKey)
-                if cfg.textPerSpec then
-                    local specID = GetCurrentSpecID()
-                    if specID ~= 0 then
-                        return EnsureTextSpecOverrides(cfg, specID)[dbKey]
-                    end
-                end
-                return cfg[dbKey]
+                local settings = textBinding.resolve(cfg, dbKey, true)
+                return settings and settings[dbKey]
             end,
             __newindex = function(_, dbKey, value)
-                if cfg.textPerSpec then
-                    local specID = GetCurrentSpecID()
-                    if specID ~= 0 then
-                        EnsureTextSpecOverrides(cfg, specID)[dbKey] = value
-                        return
-                    end
-                end
-                cfg[dbKey] = value
+                local settings = textBinding.resolve(cfg, dbKey, true)
+                if settings then settings[dbKey] = value end
             end,
         })
+        if GUI.SettingsHistory then GUI.SettingsHistory.RegisterProxy(textTarget, cfg, textBinding) end
     end
 
     L.headerAt(ns.L["Text"])
@@ -396,7 +410,12 @@ local function BuildBarSettings(content, cfg, o)
             local specName = select(2, GetSpecializationInfo(GetSpecialization() or 0)) or ns.L["Unknown"]
             perSpecDesc = perSpecDesc .. " " .. ns.L["Editing: "] .. specName
         end
-        local perSpecW = GUI:CreateFormCheckbox(s4.frame, nil, "textPerSpec", cfg, RefreshPowerBars,
+        local perSpecW = GUI:CreateFormCheckbox(s4.frame, nil, "textPerSpec", cfg, function()
+            if GUI.RefreshFormBinding then
+                for _, key in ipairs(textBinding.fields) do GUI:RefreshFormBinding(textTarget, key) end
+            end
+            RefreshPowerBars()
+        end,
             { description = perSpecDesc })
         s4.AddRow(row(s4.frame, ns.L["Per-Spec Text Settings"], perSpecW, perSpecDesc))
     end

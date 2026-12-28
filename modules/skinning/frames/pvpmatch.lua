@@ -50,7 +50,7 @@ local function SkinPVPMatchFrame(frame)
 end
 
 SkinPVPMatch = function()
-    if not IsSettingEnabled("skinPVPMatch") then return end
+    if not IsSettingEnabled("skinPVPMatch") then return false end
     SkinPVPMatchFrame(_G.PVPMatchScoreboard)
     SkinPVPMatchFrame(_G.PVPMatchResults)
 end
@@ -59,13 +59,22 @@ local function RefreshPVPMatch()
     SkinBase.RefreshFrameBackdropColors(_G.PVPMatchScoreboard)
     SkinBase.RefreshFrameBackdropColors(_G.PVPMatchResults)
 end
-if ns.Registry then
-    ns.Registry:Register("skinPVPMatch", {
-        refresh = RefreshPVPMatch,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local pvpMatchRefreshDef = {
+    refresh = RefreshPVPMatch,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinPVPMatch", pvpMatchRefreshDef, {
+        addons = "Blizzard_PVPMatch",
+        isLoaded = function()
+            return (_G.PVPMatchScoreboard and SkinBase.IsSkinned(_G.PVPMatchScoreboard))
+                or (_G.PVPMatchResults and SkinBase.IsSkinned(_G.PVPMatchResults))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinPVPMatch", pvpMatchRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_PVPMatch", SkinPVPMatch, 0)

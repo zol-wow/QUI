@@ -26,6 +26,7 @@ local SafeCall = ns.SafeCall
 -- IncomingCasts.Subscribe(key, {
 --     -- target-resolving mode: name the unit a cast is aimed at
 --     resolveTarget = function(caster) ... end,
+--     clearOnTargetChange = true,  -- optional: forget the previous verdict on UNIT_TARGET
 --     -- OR all-casts mode: every hostile cast is delivered and the
 --     -- subscriber decides visibility itself (e.g. a SetAlphaFromBoolean
 --     -- sink — UnitIsUnit verdicts on caster targets are secret in
@@ -37,7 +38,7 @@ local SafeCall = ns.SafeCall
 -- })
 --
 -- resolveTarget returns a unit token when the cast targets a unit the
--- subscriber cares about, false when it definitely does not, and nil when the
+-- subscriber cares about, false when no marker should be shown, and nil when the
 -- target cannot be read (secret values) — nil keeps the previous verdict.
 -- cast fields (texture, spellName, startMS, endMS, durationObj) may be secret
 -- values; forward them only into secret-safe sinks. The cast table is reused
@@ -190,10 +191,10 @@ local function SpellTargetIsDisplayable(caster)
     return true
 end
 
-local function NotifyHide(caster)
+local function NotifyHide(caster, targetChanged)
     for key, subscriber in pairs(subscribers) do
         local shown = shownTargets[key]
-        if shown and shown[caster] then
+        if shown and shown[caster] and (not targetChanged or subscriber.clearOnTargetChange) then
             shown[caster] = false
             SubStats(key).hides = SubStats(key).hides + 1
             DebugPrint("hide ", caster, " [", key, "]")
@@ -539,7 +540,10 @@ eventFrame:SetScript("OnEvent", function(_, event, unit)
         BeginCastWatch(unit)
     elseif FINISH_EVENTS[event] then
         ClearCaster(unit)
-    elseif event == "UNIT_TARGET" then
+    elseif event == "UNIT_TARGET" and watchedCaster[unit] then
+        -- Invalidate before the delayed reads: a new target may never be
+        -- displayable or readable. ResetSubscriber rechecks are not retargets.
+        NotifyHide(unit, true)
         RecheckCasterTarget(unit)
     end
 end)

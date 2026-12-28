@@ -191,6 +191,7 @@ local function PreviewResolve(element)
     return ElementProfileFor(element), framePoint or "TOPLEFT",
         (borderOffsetX or 0) + (element.offsetX or 0), (element.offsetY or 0)
 end
+UnitFrameAuras.PreviewResolve = PreviewResolve
 
 local function RefreshAuraPreviewForFrame(frame, unitKey)
     if not frame then return end
@@ -249,7 +250,7 @@ local function SetupAuraTracking(frame)
         frame:RegisterUnitEvent("UNIT_PET", "player")
     elseif unit == "targettarget" then
         frame:RegisterEvent("PLAYER_TARGET_CHANGED")
-        frame:RegisterEvent("UNIT_TARGET")
+        frame:RegisterUnitEvent("UNIT_TARGET", "target")
     elseif unit:match("^boss%d+$") then
         EnsureBossEngageFrame()
     end

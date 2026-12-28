@@ -9,13 +9,11 @@ env.SetChunkEnv(1, env)
 ADDON_NAME, ns = ...
 Helpers = ns.Helpers
 GetCore = Helpers.GetCore
-LSM = ns.LSM
 
 type = type
 pairs = pairs
 ipairs = ipairs
 pcall = pcall
-C_Timer = C_Timer
 InCombatLockdown = InCombatLockdown
 
 inInitSafeWindow = false
@@ -137,10 +135,234 @@ env.__declared.ScheduleUsabilityUpdate = true
 
 ActionBarsOwned.mirrorButtons = ActionBarsOwned.nativeButtons
 
-ActionBarsOwned._activeButtons = ActionBarsOwned._activeButtons
-    or setmetatable({}, { __mode = "k" })
-ActionBarsOwned._activeStandardButtons = ActionBarsOwned._activeStandardButtons
-    or setmetatable({}, { __mode = "k" })
+do
+    local _pairs = pairs
+    local _next = next
+    local _rawset = rawset
+    local _getmetatable = getmetatable
+    local _setmetatable = setmetatable
+
+    local _activeButtonList = _setmetatable({}, { __mode = "v" })
+    local _activeButtonIndex = _setmetatable({}, { __mode = "k" })
+    local _activeButtonCount = 0
+    local _activeButtonListDirty = false
+
+    local _activeStdButtonList = _setmetatable({}, { __mode = "v" })
+    local _activeStdButtonIndex = _setmetatable({}, { __mode = "k" })
+    local _activeStdButtonCount = 0
+    local _activeStdButtonListDirty = false
+
+    local function OnActiveButtonsNewIndex(tbl, btn, val)
+        _rawset(tbl, btn, val)
+        if val ~= nil then
+            _activeButtonListDirty = true
+        end
+    end
+
+    local function OnActiveStdButtonsNewIndex(tbl, btn, val)
+        _rawset(tbl, btn, val)
+        if val ~= nil then
+            _activeStdButtonListDirty = true
+        end
+    end
+
+    ActionBarsOwned._activeButtons = ActionBarsOwned._activeButtons
+        or _setmetatable({}, { __mode = "k", __newindex = OnActiveButtonsNewIndex })
+    ActionBarsOwned._activeStandardButtons = ActionBarsOwned._activeStandardButtons
+        or _setmetatable({}, { __mode = "k", __newindex = OnActiveStdButtonsNewIndex })
+
+    local _trackedActiveButtons = ActionBarsOwned._activeButtons
+    local _trackedActiveStdButtons = ActionBarsOwned._activeStandardButtons
+
+    local function AddToDenseList(setTbl, list, indexMap, count, btn)
+        _rawset(setTbl, btn, true)
+        if not indexMap[btn] then
+            count = count + 1
+            list[count] = btn
+            indexMap[btn] = count
+        end
+        return count
+    end
+
+    local function RemoveFromDenseList(setTbl, list, indexMap, count, btn)
+        _rawset(setTbl, btn, nil)
+        local idx = indexMap[btn]
+        if idx then
+            while count > idx and list[count] == nil do
+                count = count - 1
+            end
+            local last = list[count]
+            list[idx] = last
+            list[count] = nil
+            if last and last ~= btn then
+                indexMap[last] = idx
+            end
+            indexMap[btn] = nil
+            count = count - 1
+        end
+        return count
+    end
+
+    local function ClearDenseList(list, indexMap, prevCount)
+        for i = 1, prevCount do
+            local old = list[i]
+            if old then indexMap[old] = nil end
+            list[i] = nil
+        end
+    end
+
+    local function RebuildDenseList(setTbl, list, indexMap, prevCount)
+        ClearDenseList(list, indexMap, prevCount)
+        local count = 0
+        for btn in _pairs(setTbl) do
+            count = count + 1
+            list[count] = btn
+            indexMap[btn] = count
+        end
+        return count
+    end
+
+    local function RemoveDenseListAt(list, indexMap, count, btn, hintIdx)
+        local idx = (hintIdx and list[hintIdx] == btn) and hintIdx or (btn and indexMap[btn])
+        if idx and idx >= 1 and idx <= count then
+            if btn then
+                indexMap[btn] = nil
+            end
+            while count > idx and list[count] == nil do
+                count = count - 1
+            end
+            local last = list[count]
+            list[idx] = last
+            list[count] = nil
+            if last and last ~= btn then
+                indexMap[last] = idx
+            end
+            count = count - 1
+        end
+        return count
+    end
+
+    function ActionBarsOwned._SetActiveButton(btn, isActive, isStandard)
+        if not btn then return end
+        local activeButtons = ActionBarsOwned._activeButtons
+        local activeStd = ActionBarsOwned._activeStandardButtons
+        if activeButtons ~= _trackedActiveButtons then
+            _rawset(activeButtons, btn, isActive and true or nil)
+            _activeButtonListDirty = true
+        elseif isActive then
+            _activeButtonCount = AddToDenseList(activeButtons, _activeButtonList, _activeButtonIndex, _activeButtonCount, btn)
+        else
+            _activeButtonCount = RemoveFromDenseList(activeButtons, _activeButtonList, _activeButtonIndex, _activeButtonCount, btn)
+        end
+
+        if activeStd ~= _trackedActiveStdButtons then
+            _rawset(activeStd, btn, isStandard and true or nil)
+            _activeStdButtonListDirty = true
+        elseif isStandard then
+            _activeStdButtonCount = AddToDenseList(activeStd, _activeStdButtonList, _activeStdButtonIndex, _activeStdButtonCount, btn)
+        else
+            _activeStdButtonCount = RemoveFromDenseList(activeStd, _activeStdButtonList, _activeStdButtonIndex, _activeStdButtonCount, btn)
+        end
+    end
+
+    function ActionBarsOwned._RemoveActiveButton(btn)
+        ActionBarsOwned._SetActiveButton(btn, false, false)
+    end
+
+    function ActionBarsOwned._RemoveActiveButtonAt(btn, hintIdx)
+        if btn then
+            _rawset(ActionBarsOwned._activeButtons, btn, nil)
+            if ActionBarsOwned._activeStandardButtons == _trackedActiveStdButtons then
+                _activeStdButtonCount = RemoveFromDenseList(
+                    ActionBarsOwned._activeStandardButtons,
+                    _activeStdButtonList,
+                    _activeStdButtonIndex,
+                    _activeStdButtonCount,
+                    btn
+                )
+            elseif ActionBarsOwned._activeStandardButtons then
+                _rawset(ActionBarsOwned._activeStandardButtons, btn, nil)
+                _activeStdButtonListDirty = true
+            end
+        end
+        _activeButtonCount = RemoveDenseListAt(_activeButtonList, _activeButtonIndex, _activeButtonCount, btn, hintIdx)
+        return _activeButtonCount
+    end
+
+    ActionBarsOwned._visibleInLayout = _setmetatable({}, { __mode = "k" })
+
+    function ActionBarsOwned._GetActiveButtonCount()
+        return _activeButtonCount
+    end
+
+    function ActionBarsOwned._GetActiveStandardButtonCount()
+        return _activeStdButtonCount
+    end
+
+    function ActionBarsOwned._RemoveActiveStandardButtonAt(btn, hintIdx, removeFromActive)
+        if btn then
+            _rawset(ActionBarsOwned._activeStandardButtons, btn, nil)
+            if removeFromActive then
+                if ActionBarsOwned._activeButtons == _trackedActiveButtons then
+                    _activeButtonCount = RemoveFromDenseList(
+                        ActionBarsOwned._activeButtons,
+                        _activeButtonList,
+                        _activeButtonIndex,
+                        _activeButtonCount,
+                        btn
+                    )
+                elseif ActionBarsOwned._activeButtons then
+                    _rawset(ActionBarsOwned._activeButtons, btn, nil)
+                    _activeButtonListDirty = true
+                end
+            end
+        end
+        _activeStdButtonCount = RemoveDenseListAt(_activeStdButtonList, _activeStdButtonIndex, _activeStdButtonCount, btn, hintIdx)
+        return _activeStdButtonCount
+    end
+
+    function ActionBarsOwned._GetActiveButtonList()
+        local activeButtons = ActionBarsOwned._activeButtons
+        if not activeButtons or _next(activeButtons) == nil then
+            if _activeButtonCount > 0 then
+                ClearDenseList(_activeButtonList, _activeButtonIndex, _activeButtonCount)
+                _activeButtonCount = 0
+            end
+            local mt = activeButtons and _getmetatable(activeButtons)
+            _activeButtonListDirty = not (mt and mt.__newindex == OnActiveButtonsNewIndex)
+            _trackedActiveButtons = activeButtons
+            return _activeButtonList, 0
+        end
+        if _activeButtonListDirty or activeButtons ~= _trackedActiveButtons then
+            _activeButtonCount = RebuildDenseList(activeButtons, _activeButtonList, _activeButtonIndex, _activeButtonCount)
+            local mt = _getmetatable(activeButtons)
+            _activeButtonListDirty = not (mt and mt.__newindex == OnActiveButtonsNewIndex)
+            _trackedActiveButtons = activeButtons
+        end
+        return _activeButtonList, _activeButtonCount
+    end
+
+    function ActionBarsOwned._GetActiveStandardButtonList()
+        local activeStd = ActionBarsOwned._activeStandardButtons
+        if not activeStd or _next(activeStd) == nil then
+            if _activeStdButtonCount > 0 then
+                ClearDenseList(_activeStdButtonList, _activeStdButtonIndex, _activeStdButtonCount)
+                _activeStdButtonCount = 0
+            end
+            local mt = activeStd and _getmetatable(activeStd)
+            _activeStdButtonListDirty = not (mt and mt.__newindex == OnActiveStdButtonsNewIndex)
+            _trackedActiveStdButtons = activeStd
+            return _activeStdButtonList, 0
+        end
+        if _activeStdButtonListDirty or activeStd ~= _trackedActiveStdButtons then
+            _activeStdButtonCount = RebuildDenseList(activeStd, _activeStdButtonList, _activeStdButtonIndex, _activeStdButtonCount)
+            local mt = _getmetatable(activeStd)
+            _activeStdButtonListDirty = not (mt and mt.__newindex == OnActiveStdButtonsNewIndex)
+            _trackedActiveStdButtons = activeStd
+        end
+        return _activeStdButtonList, _activeStdButtonCount
+    end
+end
 
 local function SetupDebugInstrumentation()
     local mp = ns._memprobes or {}; ns._memprobes = mp
@@ -172,7 +394,7 @@ env.__declared.SafeHasAction = true
 env.__declared.HasButtonContent = true
 env.__declared.GetSafeActionSlot = true
 
-function ActionBarsOwned.SafeUpdate(self)
+function ActionBarsOwned.SafeUpdate(self, skipCooldownAndGlow)
     local action = GetSafeActionSlot(self)
     if not action then return end
     local hasAction = SafeHasAction(action)
@@ -198,17 +420,12 @@ function ActionBarsOwned.SafeUpdate(self)
         end
 
         local barKey = self._quiBarKey
-        local visibleInLayout = not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(self, barKey)
-        if visibleInLayout then
-            ActionBarsOwned._activeButtons[self] = true
-        else
-            ActionBarsOwned._activeButtons[self] = nil
+        local visibleMap = ActionBarsOwned._visibleInLayout
+        local visibleInLayout = visibleMap and visibleMap[self]
+        if visibleInLayout == nil then
+            visibleInLayout = not IsButtonInsideVisibleLayout or IsButtonInsideVisibleLayout(self, barKey)
         end
-        if visibleInLayout and STANDARD_BAR_KEY_SET[barKey] then
-            ActionBarsOwned._activeStandardButtons[self] = true
-        else
-            ActionBarsOwned._activeStandardButtons[self] = nil
-        end
+        ActionBarsOwned._SetActiveButton(self, visibleInLayout, visibleInLayout and STANDARD_BAR_KEY_SET[barKey] or false)
         local gseSeq = self:GetAttribute("gse-button")
         local texture
         if gseSeq then
@@ -264,9 +481,10 @@ function ActionBarsOwned.SafeUpdate(self)
         end
 
         self:UpdateCount()
-        ActionBarsOwned.UpdateCooldown(self)
-
-        ActionBarsOwned.UpdateOverlayGlow(self)
+        if not skipCooldownAndGlow then
+            ActionBarsOwned.UpdateCooldown(self)
+            ActionBarsOwned.UpdateOverlayGlow(self)
+        end
 
         ns.SafeCallMethodIfPresent("best-effort-style", self, "UpdateFlyout")
 
@@ -313,8 +531,7 @@ function ActionBarsOwned.SafeUpdate(self)
                 end
             end
         end
-        ActionBarsOwned._activeButtons[self] = nil
-        ActionBarsOwned._activeStandardButtons[self] = nil
+        ActionBarsOwned._RemoveActiveButton(self)
         self.icon:Hide()
         if self.SlotBackground then self.SlotBackground:Show() end
         self:SetChecked(false)
@@ -331,7 +548,9 @@ function ActionBarsOwned.SafeUpdate(self)
         end
         ns.SafeCallMethodIfPresent("best-effort-style", self, "UpdateFlyout")
         UpdateAssistedCombatRotationFrame(self)
-        ActionBarsOwned.UpdateOverlayGlow(self)
+        if not skipCooldownAndGlow then
+            ActionBarsOwned.UpdateOverlayGlow(self)
+        end
     end
 end
 

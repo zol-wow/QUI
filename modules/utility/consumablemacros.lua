@@ -349,7 +349,6 @@ local function GetCharacterMacroCap()
     return cap
 end
 
-local pendingUpdate  = false
 local debounceTimer  = nil
 local initialized    = false
 
@@ -489,13 +488,21 @@ function ConsumableMacros:DeleteMacros()
     wipe(lastBest)
 end
 
+local function UpdateAfterCombat()
+    ConsumableMacros:UpdateMacros()
+end
+
+local function QueueUpdateAfterCombat()
+    ns.CombatQueue.Enqueue("ConsumableMacros", UpdateAfterCombat, "deferred")
+end
+
 function ConsumableMacros:UpdateMacros()
     if not initialized then return end
     local db = GetDB()
     if not db or not db.enabled then return end
 
     if InCombatLockdown() then
-        pendingUpdate = true
+        QueueUpdateAfterCombat()
         return
     end
 
@@ -524,7 +531,7 @@ function ConsumableMacros:ForceRefresh()
     wipe(lastBest)
 
     if InCombatLockdown() then
-        pendingUpdate = true
+        QueueUpdateAfterCombat()
         return
     end
     self:UpdateMacros()
@@ -550,7 +557,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         end
     elseif event == "BAG_UPDATE_DELAYED" then
         if InCombatLockdown() then
-            pendingUpdate = true
+            QueueUpdateAfterCombat()
             return
         end
         if debounceTimer then debounceTimer:Cancel() end
@@ -558,11 +565,6 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
             debounceTimer = nil
             ConsumableMacros:UpdateMacros()
         end)
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingUpdate then
-            pendingUpdate = false
-            ConsumableMacros:UpdateMacros()
-        end
     elseif event == "PLAYER_REGEN_DISABLED" then
         if debounceTimer then
             debounceTimer:Cancel()
@@ -573,7 +575,6 @@ end)
 
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 
 if ns.WhenLoggedIn then

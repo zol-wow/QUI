@@ -12,6 +12,32 @@
 
 bootstrap.lua
 
+# Deferred Options-only localization (~5.6k keys kept off the login path).
+# Must load before search_cache.lua, framework.lua, and all settings builders.
+# Self-gated on QUIDB.global.selectedLocale / GetLocale(); apply.lua merges
+# directly into ns.L in-place so existing `local L = ns.L` captures see them
+# and immediately frees the temporary optionsKeys/optionsActive arrays.
+..\QUI\core\locale\options\enUS.lua
+..\QUI\core\locale\options\deDE.lua
+..\QUI\core\locale\options\esES.lua
+..\QUI\core\locale\options\esMX.lua
+..\QUI\core\locale\options\frFR.lua
+..\QUI\core\locale\options\itIT.lua
+..\QUI\core\locale\options\koKR.lua
+..\QUI\core\locale\options\ptBR.lua
+..\QUI\core\locale\options\ruRU.lua
+..\QUI\core\locale\options\zhCN.lua
+..\QUI\core\locale\options\zhTW.lua
+..\QUI\core\locale\options\apply.lua
+
+# Deferred Layout Mode UI (~318 KB kept off the login path).
+# Hydrates the eager ns.QUI_LayoutMode stub in-place and exposes
+# QUI_LayoutMode_{UI,Settings,Utils} ahead of framework/provider consumers.
+..\QUI\modules\layout\layoutmode.lua
+..\QUI\modules\layout\layoutmode_ui.lua
+..\QUI\modules\layout\layoutmode_settings.lua
+..\QUI\modules\layout\layoutmode_utils.lua
+
 # File list converted from the old options.xml include manifest.
 # Order is load-bearing. ..\QUI\ paths load files from the main addon
 # (parent-dir TOC entries are client-supported; Blizzard_PTRFeedbackGlue ships them).
@@ -32,10 +58,13 @@ search_synonyms.lua
 # one deferral point. Packing gives the same deferral without the folder.
 search_cache.lua
 framework.lua
+settings_history.lua
 border_control.lua
 reorder_list.lua
 shared.lua
 navigation.lua
+element_picker.lua
+element_targets.lua
 wizard.lua
 # Options-only settings framework, deferred out of the login path. Every
 # consumer reaches these lazily (inside a function) from UI-build code; none
@@ -68,6 +97,7 @@ tiles\help_content.lua
 ..\QUI\core\settings\content\help_page.lua
 ..\QUI\core\settings\content\troubleshooting_page.lua
 ..\QUI\core\settings\content\profiles_content.lua
+..\QUI\core\settings\content\overrides_content.lua
 ..\QUI\core\settings\content\import_export_content.lua
 ..\QUI_ActionBars\actionbars\settings\action_bars.lua
 ..\QUI_ActionBars\actionbars\settings\action_bars_per_bar.lua
@@ -89,10 +119,12 @@ tiles\help_content.lua
 ..\QUI\modules\dungeon\settings\mplus_progress.lua
 ..\QUI\modules\dungeon\settings\mplus_progress_provider.lua
 ..\QUI\modules\dungeon\settings\party_keystones.lua
+..\QUI\modules\dungeon\settings\party_interrupts.lua
 ..\QUI\modules\dungeon\settings\brez_counter.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_aura_defaults.lua
 aura_spell_list.lua
 aura_elements_editor.lua
+..\QUI_GroupFrames\groupframes\settings\group_frames_history.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_schema.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames_model.lua
 ..\QUI_GroupFrames\groupframes\settings\group_frames.lua
@@ -126,8 +158,23 @@ aura_elements_editor.lua
 ..\QUI\modules\qol\settings\xp_tracker.lua
 ..\QUI\modules\qol\settings\focus_cast_alert.lua
 ..\QUI\modules\qol\settings\qol_content.lua
+..\QUI\modules\qol\settings\loadouts.lua
 ..\QUI_Bags\bags\settings\bags_providers.lua
 ..\QUI_Bags\bags\settings\bags.lua
+# Deferred Alts roster data + views (~123 KB kept off the login path).
+# Loaded before alts_providers.lua so FilterPopup/CurrenciesView/ReputationsView
+# are available to both the Options tabs and /alts (/quialts).
+..\QUI\modules\alts\roster_data.lua
+..\QUI\modules\alts\views\shared.lua
+..\QUI\modules\alts\views\window.lua
+..\QUI\modules\alts\views\filter_popup.lua
+..\QUI\modules\alts\views\roster.lua
+..\QUI\modules\alts\views\professions.lua
+..\QUI\modules\alts\views\reputations.lua
+..\QUI\modules\alts\views\weeklies.lua
+..\QUI\modules\alts\views\currencies.lua
+..\QUI\modules\alts\views\equipment.lua
+..\QUI\modules\alts\views\search.lua
 ..\QUI\modules\alts\settings\alts_providers.lua
 ..\QUI\modules\alts\settings\alts.lua
 ..\QUI_ResourceBars\resourcebars\settings\resource_bars.lua

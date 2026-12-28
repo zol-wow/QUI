@@ -44,12 +44,48 @@ local function GetDB()
     return db and db.reminders
 end
 
-local function Refresh()
+local function EnsureRemindersLoaded(onLoaded, profileGated)
+    if ns.Reminders or _G.QUI_SEARCH_HARVEST then return true end
+    local loader = ns.AddonLoader
+    if loader and type(loader.EnsureLoaded) == "function"
+        and type(loader.IsModuleAddonEnabled) == "function"
+        and loader.IsModuleAddonEnabled("QUI_Reminders") then
+        local ok, reason = loader:EnsureLoaded("QUI_Reminders")
+        if ok then return true end
+        if reason == "combat" and type(loader.QueueDeferredLoad) == "function" then
+            loader:QueueDeferredLoad("QUI_Reminders", onLoaded, profileGated == true)
+        end
+        return false, reason
+    end
+    return false, "disabled"
+end
+
+local function ReconcileRemindersVisibility()
+    local lm = ns.QUI_LayoutMode
+    if lm and type(lm.EnforceGameplayVisibility) == "function" then
+        if ns.SafeCall then
+            ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+        else
+            lm:EnforceGameplayVisibility(true)
+        end
+    end
+end
+
+local function RefreshLoadedReminders()
+    ReconcileRemindersVisibility()
     if ns.Reminders and ns.Reminders.Refresh then
         ns.Reminders.Refresh()
     elseif ns.RemindersCallout and ns.RemindersCallout.Refresh then
         ns.RemindersCallout.Refresh()
     end
+end
+
+local function Refresh()
+    local db = GetDB()
+    if db and db.enabled == true then
+        EnsureRemindersLoaded(RefreshLoadedReminders, true)
+    end
+    RefreshLoadedReminders()
 end
 
 local function MarkAbilitiesDirty()
@@ -790,10 +826,42 @@ end
 ns.QUI_RemindersOptions = ns.QUI_RemindersOptions or {}
 local O = ns.QUI_RemindersOptions
 
+local function FindSubPageHost(content)
+    local cur = content
+    local depth = 0
+    while type(cur) == "table" and depth < 16 do
+        if type(rawget(cur, "_quiInvalidateSubPage")) == "function" then
+            return cur
+        end
+        local getParent = cur.GetParent
+        cur = type(getParent) == "function" and getParent(cur) or nil
+        depth = depth + 1
+    end
+    return content
+end
+
 function O.BuildRemindersContent(content)
+    local subPageHost = FindSubPageHost(content)
+    local invalidate = type(subPageHost) == "table" and rawget(subPageHost, "_quiInvalidateSubPage")
+    if type(invalidate) ~= "function" then invalidate = nil end
+    local _, loadReason = EnsureRemindersLoaded(function()
+        if invalidate then
+            invalidate(true)
+        end
+        Refresh()
+    end)
+    if not ns.Reminders and subPageHost then
+        subPageHost._quiDoNotCache = true
+        if loadReason == "combat" then
+            subPageHost._quiCombatPendingSubPage = true
+        end
+    end
+
+    -- Read after loading: that fills in a section a partial import left out.
     local db = GetDB()
     if not db then
-        local noData = Label(content, ns.L["Reminders settings are not available. Please reload the UI."], 12, Colors().textMuted)
+        local noData = Label(content, loadReason == "combat" and ns.L["Unavailable during combat."]
+            or ns.L["Reminders settings are not available. Please reload the UI."], 12, Colors().textMuted)
         noData:SetPoint("TOPLEFT", PAD, -20)
         content:SetHeight(80)
         return
@@ -805,7 +873,11 @@ function O.BuildRemindersContent(content)
     -- Settings are editable whether or not the module is loaded; only the
     -- runtime pieces (engine, journal reader, defensive catalog) need it.
     if not ns.Reminders then
-        L.intro(ns.L["The Reminders module is not loaded. Turn it on under Module Addons, then come back here."])
+        if loadReason == "combat" then
+            L.intro(ns.L["Unavailable during combat."])
+        else
+            L.intro(ns.L["The Reminders module is not loaded. Turn it on under Module Addons, then come back here."])
+        end
     end
 
     L.intro(ns.L["When a boss mod says a boss ability is coming, QUI names the first defensive on your priority list that is ready to press. Pick the abilities per boss below."])
@@ -841,6 +913,7 @@ if Registry and Schema and RenderAdapters
         lookupKeys = { "reminders", "remindersCallout" },
         category = "qol",
         nav = { tileId = "reminders", subPageIndex = SUBPAGE_INDEX },
+        apply = Refresh,
         sections = {
             Schema.Section({
                 id = "settings",

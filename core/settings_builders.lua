@@ -654,6 +654,7 @@ end
 SettingsBuilders.PROVIDER_LABELS = {
     combatTimer        = "Combat Timer",
     lustTimer          = "Lust Timer",
+    partyInterrupts    = "Party Interrupts",
     brezCounter        = "Battle Res Counter",
     atonementCounter   = "Atonement Counter",
     rotationAssistIcon = "Rotation Assist",

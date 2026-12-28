@@ -52,6 +52,65 @@ local R = {
 
 M.variables.registry = R
 
+local secureCoord = {
+	frame = nil,
+	active = {},
+	snapshot = {},
+	count = 0,
+}
+
+local function runSecureCoordinatorTick(_, elapsed)
+	local active = secureCoord.active
+	local snap = secureCoord.snapshot
+	local n = 0
+	for entry in pairs(active) do
+		n = n + 1
+		snap[n] = entry
+	end
+	for i = 1, n do
+		local entry = snap[i]
+		snap[i] = nil
+		if active[entry] then
+			local keep = entry.tick(elapsed)
+			if not keep and active[entry] then
+				active[entry] = nil
+				secureCoord.count = secureCoord.count - 1
+			end
+		end
+	end
+	if secureCoord.count < 0 then secureCoord.count = 0 end
+	if secureCoord.count == 0 and secureCoord.frame then
+		secureCoord.frame:Hide()
+	end
+end
+
+local function activateSecureEntry(entry)
+	if not secureCoord.frame then
+		local f = CreateFrame("Frame")
+		f:Hide()
+		f:SetScript("OnUpdate", runSecureCoordinatorTick)
+		secureCoord.frame = f
+	end
+	if not secureCoord.active[entry] then
+		secureCoord.active[entry] = true
+		secureCoord.count = secureCoord.count + 1
+	end
+	if not secureCoord.frame:IsShown() then
+		secureCoord.frame:Show()
+	end
+end
+
+local function deactivateSecureEntry(entry)
+	if secureCoord.active[entry] then
+		secureCoord.active[entry] = nil
+		secureCoord.count = secureCoord.count - 1
+		if secureCoord.count < 0 then secureCoord.count = 0 end
+	end
+	if secureCoord.count == 0 and secureCoord.frame and secureCoord.frame:IsShown() then
+		secureCoord.frame:Hide()
+	end
+end
+
 local function isAddonLoaded(name)
 	local fn = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
 	return fn and fn(name)
@@ -444,8 +503,33 @@ local function installForegroundTracking()
 	end
 end
 
+-- One flush covers every waiting panel, so later additions must not hold it back.
+function M.functions.queueCombatWork()
+	if ns.CombatQueue.IsPending("BlizzardMover") then return end
+	ns.CombatQueue.Enqueue("BlizzardMover", M.functions.flushCombatWork, "deferred", true)
+end
+
+-- A position that still waits must land before the drag, not in the middle of it.
+-- Native placement lays out every open panel, so there no other panel may wait either.
+function M.functions.landBeforeDrag(root, panel)
+	if not ns.CombatQueue.IsPending("BlizzardMover") then return end
+	if ns.Client and ns.Client.restrictedExecutionUnavailable and not InCombatLockdown() then
+		M.functions.flushCombatWork()
+	elseif M.variables.pendingApply[root] then
+		M.variables.pendingApply[root] = nil
+		M.functions.applyFrameSettings(root, panel)
+	end
+	if next(M.variables.pendingApply) or next(M.variables.combatQueue) then return end
+	for _, c in pairs(rootContext) do
+		if c.pendingNativeRestore then return end
+	end
+	ns.CombatQueue.Cancel("BlizzardMover")
+end
+
 function M.functions.deferApply(frame, entry)
-	if frame then M.variables.pendingApply[frame] = entry or true end
+	if not frame then return end
+	M.variables.pendingApply[frame] = entry or true
+	M.functions.queueCombatWork()
 end
 
 local function readSavedOffset(panel, row)
@@ -587,6 +671,7 @@ local function restoreNativePanelLayout(frame)
 	if not c.nativePanelLayout then return false end
 	if InCombatLockdown() then
 		c.pendingNativeRestore = true
+		M.functions.queueCombatWork()
 		return false
 	end
 	for _, name in ipairs(nativePanelOffsets) do
@@ -779,6 +864,8 @@ end
 function M.functions.applyFrameSettings(f, entry)
 	local panel = resolvePanel(entry) or M.functions.GetEntryForFrameName(f:GetName() or "")
 	if not panel or not panelIsActive(panel) then return end
+	local existingCtx = rootContext[f]
+	if existingCtx and existingCtx.deferApplyUntilVisibility then return end
 	local row = storageRowForPanel(panel)
 	local saved = readSavedOffset(panel, row)
 	local hasPos = saved and saved.point and saved.x ~= nil and saved.y ~= nil
@@ -813,6 +900,9 @@ function M.functions.applyFrameSettings(f, entry)
 		if sc and f.SetScale then f:SetScale(sc) end
 	end
 	c.applyingLayout = false
+	if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+		ns.UIKit.ScheduleRefreshRoundedSurfaces(f)
+	end
 end
 
 function M.functions.StoreFramePosition(f, entry)
@@ -963,6 +1053,7 @@ function M.functions.createHooks(root, entry)
 	end
 	if (InCombatLockdown() and panel.secureFrame) or combatMutationRestricted(root, panel) then
 		M.variables.combatQueue[root] = panel
+		M.functions.queueCombatWork()
 		return
 	end
 
@@ -985,6 +1076,7 @@ function M.functions.createHooks(root, entry)
 	local function restrictedSurface(surface)
 		if not combatMutationRestricted(surface) then return false end
 		M.variables.combatQueue[root] = panel
+		M.functions.queueCombatWork()
 		return true
 	end
 
@@ -1020,6 +1112,7 @@ function M.functions.createHooks(root, entry)
 		if not moveModifierHeld() then return end
 		if combatMutationRestricted(root, panel) then return end
 		if hasInteractiveFocusInFront(trigger) then return end
+		M.functions.landBeforeDrag(root, panel)
 		c.dragging = true
 		root:StartMoving()
 	end
@@ -1033,6 +1126,9 @@ function M.functions.createHooks(root, entry)
 		c.dragging = false
 		M.functions.StoreFramePosition(root, panel)
 		if panel.keepTwoPointSize or usesNativePlacement(root, panel) then M.functions.applyFrameSettings(root, panel) end
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(root)
+		end
 	end
 
 	local function pushScale(next)
@@ -1046,6 +1142,9 @@ function M.functions.createHooks(root, entry)
 			securePlace(root, nil, nil, nil, next)
 		elseif root.SetScale then
 			root:SetScale(next)
+		end
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(root)
 		end
 	end
 
@@ -1320,6 +1419,9 @@ function M.functions.createHooks(root, entry)
 			if sc and self.SetScale then self:SetScale(sc) end
 		end
 		c.applyingLayout = false
+		if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+			ns.UIKit.ScheduleRefreshRoundedSurfaces(self)
+		end
 	end
 
 	local reassertQueued = false
@@ -1375,16 +1477,267 @@ function M.functions.createHooks(root, entry)
 			return math.abs(x - saved.x) > 0.5 or math.abs(y - saved.y) > 0.5
 		end
 
-		local wasShown = root:IsShown()
+		local function readRootShown()
+			local okShown, rawShown
+			if ns.SafeCallMethod then
+				okShown, rawShown = ns.SafeCallMethod("secret-probe", root, "IsShown")
+			elseif ns.SafeCall and root and type(root.IsShown) == "function" then
+				okShown, rawShown = ns.SafeCall("secret-probe", root.IsShown, root)
+			else
+				return nil
+			end
+			if not okShown or (issecretvalue and issecretvalue(rawShown)) then
+				return nil
+			end
+			return rawShown and true or false
+		end
+
+		local wasShown = readRootShown() == true
 		if wasShown then panelShownSet(panel)[root] = true end
 		local reassertTicks = 0
-		local watcher = CreateFrame("Frame")
-		watcher:SetScript("OnUpdate", function()
-			local isShown = root:IsShown()
+		local driftElapsed = 0
+		local retryElapsed = 0
+		local parentHiddenElapsed = 0
+		local pendingShow = false
+		local retryShown = false
+		local parentHidden = false
+		local activeHidePending = false
+		local disabledHidePending = false
+		local needsHideCleanup = false
+		local hideQueued = false
+		local DRIFT_CHECK_INTERVAL = 0.05
+		local PARENT_HIDDEN_CHECK_INTERVAL = 0.25
+
+		-- TAINT SAFETY: Child sentinel observes show/hide without calling
+		-- HookScript/hooksecurefunc on `root`, and never mutates layout
+		-- synchronously inside ShowUIPanel/HideUIPanel. All active secure
+		-- panels share one module-level `secureCoord.frame` that stays hidden
+		-- (0 OnUpdate cost) when idle and throttles steady-state drift before
+		-- probing root:IsShown().
+		local sentinel = CreateFrame("Frame", nil, root)
+		c.secureSentinel = sentinel
+
+		local function runHideCleanup()
+			clearOpenPosition(panel, root)
+			if not panel.skipOnHide and db and db.positionPersistence == "close" and usesNativePlacement(root, panel) then
+				restoreNativePanelLayout(root)
+			end
+			if not panel.skipOnHide
+				and db and (db.positionPersistence or "reset") == "close"
+				and panelIsActive(panel)
+				and not c.dragging and not c.applyingLayout
+				and not combatMutationRestricted(root, panel)
+				and c.blizzardAnchors then
+				c.applyingLayout = true
+				restoreAnchors(root)
+				c.applyingLayout = false
+			end
+		end
+
+		local coordEntry = {}
+
+		local function scheduleDeferredHide()
+			if hideQueued then return end
+			hideQueued = true
+			local function flushHide()
+				hideQueued = false
+				if not needsHideCleanup then return end
+				local curShown = readRootShown()
+				if curShown == nil then
+					retryShown = true
+					retryElapsed = 0
+					if panelIsActive(panel) then
+						activateSecureEntry(coordEntry)
+					end
+					return
+				end
+				needsHideCleanup = false
+				if db and db.enabled then
+					runHideCleanup()
+				end
+				if curShown == true then
+					pendingShow = true
+					if panelIsActive(panel) then
+						activateSecureEntry(coordEntry)
+					end
+					return
+				end
+				wasShown = false
+				reassertTicks = 0
+				driftElapsed = 0
+				retryElapsed = 0
+				parentHiddenElapsed = 0
+				c.foregroundShowHandled = nil
+			end
+			if RunNextFrame then
+				RunNextFrame(flushHide)
+			elseif C_Timer and C_Timer.After then
+				C_Timer.After(0, flushHide)
+			else
+				flushHide()
+			end
+		end
+
+		coordEntry.tick = function(elapsed)
+			if not panelIsActive(panel) then
+				pendingShow = false
+				retryShown = false
+				reassertTicks = 0
+				driftElapsed = 0
+				retryElapsed = 0
+				parentHiddenElapsed = 0
+				return false
+			end
+
+			-- While hidden behind an ancestor (e.g. UIParent / Alt+Z), poll root:IsShown()
+			-- at low frequency (4 Hz) so closing the panel while the UI is hidden still
+			-- runs hide cleanup and resets wasShown before the next open.
+			if parentHidden and not pendingShow and not retryShown and not needsHideCleanup then
+				if type(elapsed) == "number" then
+					parentHiddenElapsed = parentHiddenElapsed + elapsed
+					if parentHiddenElapsed < PARENT_HIDDEN_CHECK_INTERVAL then
+						return true
+					end
+					parentHiddenElapsed = 0
+				end
+				local isShown = readRootShown()
+				if isShown == nil then
+					return true
+				end
+				if not isShown then
+					wasShown = false
+					parentHidden = false
+					local shouldCleanup = not disabledHidePending
+					activeHidePending = false
+					disabledHidePending = false
+					c.deferApplyUntilVisibility = nil
+					reassertTicks = 0
+					driftElapsed = 0
+					c.foregroundShowHandled = nil
+					if shouldCleanup then
+						runHideCleanup()
+					else
+						clearOpenPosition(panel, root)
+					end
+					return false
+				end
+				return true
+			end
+
+			-- Steady-state drift monitoring: throttle BEFORE probing root:IsShown().
+			if not pendingShow and not retryShown and not needsHideCleanup and reassertTicks == 0 then
+				if not (wasShown and panel.reassertOnDrift) then
+					return false
+				end
+				if type(elapsed) == "number" then
+					driftElapsed = driftElapsed + elapsed
+					if driftElapsed < DRIFT_CHECK_INTERVAL then
+						return true
+					end
+					driftElapsed = 0
+				end
+				local isShown = readRootShown()
+				if isShown == nil then
+					retryShown = true
+					retryElapsed = 0
+					return true
+				end
+				if not isShown then
+					wasShown = false
+					c.foregroundShowHandled = nil
+					runHideCleanup()
+					return false
+				end
+				if savedPositionDrifted(root) then
+					reassertLayout(root)
+				end
+				return true
+			end
+
+			if retryShown and type(elapsed) == "number" then
+				retryElapsed = retryElapsed + elapsed
+				if retryElapsed < DRIFT_CHECK_INTERVAL then
+					return true
+				end
+				retryElapsed = 0
+			end
+
+			local isShown = readRootShown()
+			if isShown == nil then
+				retryShown = true
+				retryElapsed = 0
+				return true
+			end
+			retryShown = false
+			retryElapsed = 0
+
+			-- If we retried after an unreadable IsShown during ancestor-hide (e.g. Alt+Z)
+			-- and sentinel:OnShow has NOT fired, the ancestor is still hidden: stay in
+			-- low-frequency parentHidden monitoring instead of resuming active/drift state.
+			if parentHidden and not pendingShow and not needsHideCleanup then
+				if isShown then
+					wasShown = true
+					activeHidePending = true
+					parentHiddenElapsed = 0
+					disabledHidePending = false
+					if c.deferApplyUntilVisibility then
+						c.deferApplyUntilVisibility = nil
+						M.functions.applyFrameSettings(root, panel)
+					end
+					return true
+				end
+				parentHidden = false
+				parentHiddenElapsed = 0
+				local shouldCleanup = wasShown and not disabledHidePending
+				activeHidePending = false
+				disabledHidePending = false
+				c.deferApplyUntilVisibility = nil
+				if shouldCleanup then
+					wasShown = false
+					reassertTicks = 0
+					driftElapsed = 0
+					c.foregroundShowHandled = nil
+					runHideCleanup()
+				else
+					wasShown = false
+					reassertTicks = 0
+					driftElapsed = 0
+					c.foregroundShowHandled = nil
+					clearOpenPosition(panel, root)
+				end
+				return false
+			end
+
+			if needsHideCleanup then
+				needsHideCleanup = false
+				if db and db.enabled then
+					runHideCleanup()
+				end
+				if not isShown then
+					wasShown = false
+					pendingShow = false
+					parentHidden = false
+					parentHiddenElapsed = 0
+					reassertTicks = 0
+					driftElapsed = 0
+					c.foregroundShowHandled = nil
+					return false
+				end
+			end
+
 			local becameShown = isShown and not wasShown
-			local becameHidden = not isShown and wasShown
+			local resumedFromParentHide = isShown and wasShown and parentHidden
+			local becameHidden = (not isShown) and wasShown
+			local skipDisabledHideCleanup = disabledHidePending
+			local deferredApply = c.deferApplyUntilVisibility
 			wasShown = isShown
-			if not db or not db.enabled then return end
+			pendingShow = false
+			parentHidden = false
+			parentHiddenElapsed = 0
+			activeHidePending = false
+			disabledHidePending = false
+			c.deferApplyUntilVisibility = nil
+
 			if becameShown then
 				if refreshDynamicHandles then refreshDynamicHandles() end
 				reconcileOpenPositionOnShow(panel, root)
@@ -1392,31 +1745,204 @@ function M.functions.createHooks(root, entry)
 				M.functions.applyFrameSettings(root, panel)
 				if not c.foregroundShowHandled then raiseShownFrame(root) end
 				reassertTicks = 5
+				driftElapsed = 0
+			elseif resumedFromParentHide then
+				-- Root itself never hid (e.g., UIParent / Alt+Z toggle): resume monitoring
+				-- without clearing temporary close-persistence positions or forcing layout
+				-- onto panels without reassertOnDrift.
+				if refreshDynamicHandles then refreshDynamicHandles() end
+				if deferredApply then M.functions.applyFrameSettings(root, panel) end
+				driftElapsed = 0
 			elseif becameHidden then
-				clearOpenPosition(panel, root)
-				if not panel.skipOnHide and db.positionPersistence == "close" and usesNativePlacement(root, panel) then
-					restoreNativePanelLayout(root)
+				reassertTicks = 0
+				driftElapsed = 0
+				c.foregroundShowHandled = nil
+				if skipDisabledHideCleanup then
+					clearOpenPosition(panel, root)
+				else
+					runHideCleanup()
 				end
-				if not panel.skipOnHide
-					and (db.positionPersistence or "reset") == "close"
-					and panelIsActive(panel)
-					and not c.dragging and not c.applyingLayout
-					and not combatMutationRestricted(root, panel)
-					and c.blizzardAnchors then
-					c.applyingLayout = true
-					restoreAnchors(root)
-					c.applyingLayout = false
-				end
+				return false
+			elseif isShown and deferredApply then
+				M.functions.applyFrameSettings(root, panel)
 			end
 			c.foregroundShowHandled = nil
+
 			if reassertTicks > 0 then
 				reassertTicks = reassertTicks - 1
 				if refreshDynamicHandles then refreshDynamicHandles() end
 				reassertLayout(root)
-			elseif isShown and panel.reassertOnDrift and savedPositionDrifted(root) then
-				reassertLayout(root)
+				if reassertTicks > 0 then
+					return true
+				end
+				return isShown and panel.reassertOnDrift and true or false
+			end
+
+			if isShown and panel.reassertOnDrift then
+				if savedPositionDrifted(root) then
+					reassertLayout(root)
+				end
+				return true
+			end
+			return false
+		end
+
+		sentinel:SetScript("OnShow", function()
+			activeHidePending = false
+			if not panelIsActive(panel) then
+				parentHidden = false
+				retryShown = false
+				disabledHidePending = false
+				c.deferApplyUntilVisibility = nil
+				return
+			end
+			retryShown = false
+			retryElapsed = 0
+			parentHiddenElapsed = 0
+			disabledHidePending = false
+			pendingShow = true
+			activateSecureEntry(coordEntry)
+		end)
+		sentinel:SetScript("OnHide", function()
+			local isShown = readRootShown()
+			if isShown == false then
+				pendingShow = false
+				retryShown = false
+				retryElapsed = 0
+				parentHidden = false
+				parentHiddenElapsed = 0
+				activeHidePending = false
+				disabledHidePending = false
+				c.deferApplyUntilVisibility = nil
+				reassertTicks = 0
+				driftElapsed = 0
+				deactivateSecureEntry(coordEntry)
+				if not panelIsActive(panel) then
+					wasShown = false
+					needsHideCleanup = false
+					c.foregroundShowHandled = nil
+					clearOpenPosition(panel, root)
+					return
+				end
+				if wasShown then
+					wasShown = false
+					c.foregroundShowHandled = nil
+					needsHideCleanup = true
+					scheduleDeferredHide()
+				elseif needsHideCleanup then
+					scheduleDeferredHide()
+				end
+			elseif isShown == true then
+				-- Ancestor (e.g., UIParent / Alt+Z) hid while root stays shown.
+				parentHidden = true
+				parentHiddenElapsed = 0
+				pendingShow = false
+				retryShown = false
+				retryElapsed = 0
+				reassertTicks = 0
+				driftElapsed = 0
+				if panelIsActive(panel) then
+					activeHidePending = wasShown
+					disabledHidePending = false
+					activateSecureEntry(coordEntry)
+				else
+					activeHidePending = false
+					disabledHidePending = wasShown
+					deactivateSecureEntry(coordEntry)
+				end
+			else
+				-- Unreadable IsShown during hide; retry on coordinator until readable.
+				parentHidden = true
+				parentHiddenElapsed = 0
+				pendingShow = false
+				retryShown = true
+				retryElapsed = 0
+				reassertTicks = 0
+				driftElapsed = 0
+				if panelIsActive(panel) then
+					activeHidePending = wasShown
+					disabledHidePending = false
+					activateSecureEntry(coordEntry)
+				else
+					activeHidePending = false
+					disabledHidePending = wasShown
+					deactivateSecureEntry(coordEntry)
+				end
 			end
 		end)
+
+		c.refreshSecureWatcher = function(on)
+			-- Keep sentinel shown even while disabled (0 OnUpdate cost) so closing
+			-- a panel while disabled still clears temporary close-persistence positions.
+			sentinel:Show()
+			if not on then
+				pendingShow = false
+				retryShown = false
+				retryElapsed = 0
+				activeHidePending = false
+				needsHideCleanup = false
+				parentHiddenElapsed = 0
+				c.deferApplyUntilVisibility = nil
+				reassertTicks = 0
+				driftElapsed = 0
+				deactivateSecureEntry(coordEntry)
+				local curShown = readRootShown()
+				if curShown == false then
+					wasShown = false
+					parentHidden = false
+					disabledHidePending = false
+					clearOpenPosition(panel, root)
+				elseif wasShown then
+					disabledHidePending = true
+				end
+				return
+			end
+			local curShown = readRootShown()
+			if curShown == nil then
+				retryShown = true
+				retryElapsed = 0
+				if disabledHidePending then
+					c.deferApplyUntilVisibility = true
+				end
+				activateSecureEntry(coordEntry)
+				return
+			end
+			if curShown == false then
+				local awaitingHideConfirm = activeHidePending and wasShown
+				wasShown = false
+				pendingShow = false
+				retryShown = false
+				retryElapsed = 0
+				parentHidden = false
+				parentHiddenElapsed = 0
+				activeHidePending = false
+				disabledHidePending = false
+				c.deferApplyUntilVisibility = nil
+				reassertTicks = 0
+				driftElapsed = 0
+				c.foregroundShowHandled = nil
+				clearOpenPosition(panel, root)
+				if awaitingHideConfirm then
+					needsHideCleanup = true
+				end
+				if needsHideCleanup then
+					scheduleDeferredHide()
+				end
+				deactivateSecureEntry(coordEntry)
+				return
+			end
+			disabledHidePending = false
+			c.deferApplyUntilVisibility = nil
+			if not pendingShow then
+				wasShown = true
+			end
+			activeHidePending = parentHidden and wasShown
+			if pendingShow or parentHidden or reassertTicks > 0 or panel.reassertOnDrift then
+				activateSecureEntry(coordEntry)
+			else
+				deactivateSecureEntry(coordEntry)
+			end
+		end
 	else
 		local reassertHook = panel.deferReassert and reassertLayoutSoon or reassertLayout
 		hooksecurefunc(root, "SetPoint", reassertHook)
@@ -1462,6 +1988,7 @@ function M.functions.createHooks(root, entry)
 
 	function c.refresh()
 		local on = panelIsActive(panel)
+		if c.refreshSecureWatcher then c.refreshSecureWatcher(on) end
 		if on and c.refreshDynamicSurfaces then c.refreshDynamicSurfaces() end
 		if not panel.disableMove then
 			applyInteractionBaseline(root, panel, on, useStripOverlay)
@@ -1518,8 +2045,19 @@ function M.functions.TryHookEntry(entry)
 	for _, path in ipairs(panel.names or {}) do
 		local f = objectFromDottedPath(path)
 		if f then
+			local alreadyHooked = rootContext[f] ~= nil
 			M.functions.createHooks(f, panel)
-			M.functions.applyFrameSettings(f, panel)
+			local deferApply = false
+			if alreadyHooked then
+				local c = rootContext[f]
+				if c and c.refreshSecureWatcher then
+					c.refreshSecureWatcher(true)
+					deferApply = c.deferApplyUntilVisibility == true
+				end
+			end
+			if not deferApply then
+				M.functions.applyFrameSettings(f, panel)
+			end
 		end
 	end
 end
@@ -1601,7 +2139,8 @@ local function onAddonLoaded(name)
 	end
 end
 
-local function onRegenEnabled()
+function M.functions.flushCombatWork()
+	syncDbFromProfile()
 	for frame, c in pairs(rootContext) do
 		if c.pendingNativeRestore then restoreNativePanelLayout(frame) end
 	end
@@ -1621,11 +2160,9 @@ local function attachEventFrame()
 	if eventFrame then return end
 	eventFrame = CreateFrame("Frame")
 	eventFrame:RegisterEvent("ADDON_LOADED")
-	eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-	eventFrame:SetScript("OnEvent", function(_, ev, a1)
+	eventFrame:SetScript("OnEvent", function(_, _, a1)
 		syncDbFromProfile()
-		if ev == "ADDON_LOADED" then onAddonLoaded(a1)
-		elseif ev == "PLAYER_REGEN_ENABLED" then onRegenEnabled() end
+		onAddonLoaded(a1)
 	end)
 	if C_AddOns.IsAddOnLoaded("Blizzard_Collections") then tweakWardrobeSecondaryLabel() end
 	if C_AddOns.IsAddOnLoaded("Blizzard_PlayerChoice") and PlayerChoiceFrame then installPlayerChoiceLayoutGuard(PlayerChoiceFrame) end

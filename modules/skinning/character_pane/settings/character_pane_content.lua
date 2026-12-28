@@ -33,6 +33,13 @@ local function BuildCharacterPaneTab(tabContent)
         if shared and shared.ScheduleUpdate then shared.ScheduleUpdate() end
     end
 
+    local function RefreshInspectLiteToggle()
+        if ns.SkinDispatcher and ns.SkinDispatcher.SyncState then
+            ns.SkinDispatcher:SyncState()
+        end
+        RefreshInspectLite()
+    end
+
     local L = MakeLayout(tabContent)
 
     L.headerAt(ns.L["Enable/Disable"])
@@ -58,7 +65,7 @@ local function BuildCharacterPaneTab(tabContent)
             onAccept = function() QUI:SafeReload() end,
         })
     end, { description = ns.L["Show item level and enchant overlays on inspected players. Requires a reload to take effect."] })
-    local ifShowOverallW = GUI:CreateFormCheckbox(sIF.frame, nil, "inspectLiteShowOverall", char, RefreshInspectLite,
+    local ifShowOverallW = GUI:CreateFormCheckbox(sIF.frame, nil, "inspectLiteShowOverall", char, RefreshInspectLiteToggle,
         { description = ns.L["Display the inspected player's overall average item level on the inspect window."] })
     sIF.AddRow(
         row(sIF.frame, ns.L["Enable Inspect Overlays (Req. Reload)"], ifEnableW),
@@ -76,7 +83,7 @@ local function BuildCharacterPaneTab(tabContent)
 
     local ifOverallYW = GUI:CreateFormSlider(sIF.frame, nil, -100, 100, 1, "inspectLiteOverallOffsetY", char, RefreshInspectLite,
         { description = ns.L["Vertical pixel offset of the overall item level label from its anchor."] })
-    local ifPerSlotShowW = GUI:CreateFormCheckbox(sIF.frame, nil, "inspectLiteShowPerSlot", char, RefreshInspectLite,
+    local ifPerSlotShowW = GUI:CreateFormCheckbox(sIF.frame, nil, "inspectLiteShowPerSlot", char, RefreshInspectLiteToggle,
         { description = ns.L["Show a per-slot item level number on each piece of gear in the inspect window."] })
     sIF.AddRow(
         row(sIF.frame, ns.L["Overall iLvl Y Offset"], ifOverallYW),

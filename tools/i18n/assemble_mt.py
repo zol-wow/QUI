@@ -17,6 +17,7 @@ from tools.i18n.lua_literal import unescape_lua_string
 from tools.i18n.translate_delta import lua_bin
 
 ENUS = "core/locale/enUS.lua"
+OPTIONS_ENUS = "core/locale/options/enUS.lua"
 STATE = "tools/i18n/state.json"
 MT = "tools/i18n/_mt"
 
@@ -25,18 +26,14 @@ def sha1(s): return hashlib.sha1(s.encode("utf-8")).hexdigest()
 
 
 def read_enus():
-    """The ordered English key list from enUS.lua's `ns.LocaleData.keys` array.
-
-    Rows are `    "key",` since the overlays went positional (they were
-    `["key"] = "key"` identity pairs before). `[^"]` rather than `.` on
-    purpose: Lua's %q writes an embedded newline as a backslash followed by an
-    ACTUAL newline byte, and `.` does not cross a newline without re.DOTALL —
-    that blind spot is what once hid 7 real keys from the translation
-    pipeline.
-    """
-    txt = open(ENUS, encoding="utf-8").read()
-    keys = re.findall(r'\n    "((?:\\.|[^"])*)",', txt)
-    return [unescape_lua_string(k) for k in keys]
+    """The ordered English key list across runtime + options enUS.lua arrays."""
+    keys = []
+    for path in (ENUS, OPTIONS_ENUS):
+        if os.path.exists(path):
+            txt = open(path, encoding="utf-8").read()
+            raw = re.findall(r'\n    "((?:\\.|[^"])*)",', txt)
+            keys.extend(unescape_lua_string(k) for k in raw)
+    return sorted(keys)
 
 
 def lua_escape(s):

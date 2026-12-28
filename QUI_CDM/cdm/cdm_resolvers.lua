@@ -88,14 +88,12 @@ function CDMResolvers.Unsubscribe(eventName, handler)
 end
 
 local _busEventFrame = CreateFrame("Frame")
-local _rebuildPending = false
 
 local function RebuildCatalog()
     if InCombatLockdown() then
-        _rebuildPending = true
+        ns.CombatQueue.Enqueue("CDM.Catalog", RebuildCatalog, "immediate")
         return
     end
-    _rebuildPending = false
     CDMResolvers._catalogVersion = (CDMResolvers._catalogVersion or 0) + 1
 end
 
@@ -104,14 +102,7 @@ CDMResolvers._RebuildCatalog = RebuildCatalog
 _busEventFrame:RegisterEvent("PLAYER_LOGIN")
 _busEventFrame:RegisterEvent("TRAIT_TREE_CHANGED")
 _busEventFrame:RegisterEvent("SPELLS_CHANGED")
-_busEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-_busEventFrame:SetScript("OnEvent", function(_, evt)
-    if evt == "PLAYER_REGEN_ENABLED" then
-        if _rebuildPending then RebuildCatalog() end
-        return
-    end
-    RebuildCatalog()
-end)
+_busEventFrame:SetScript("OnEvent", RebuildCatalog)
 
 local WoW_IsSecretValue = issecretvalue
 local ResolverIsSecretValue = function(value)

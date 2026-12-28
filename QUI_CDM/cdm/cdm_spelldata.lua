@@ -9,6 +9,8 @@ end
 
 local CDMSpellData = {}
 
+CDMSpellData.mapGen = 0
+
 CDMSpellData._cdmCooldownLearnedPreferred = {}
 
 CDMSpellData._cdmAuraLearnedFamily = {}
@@ -240,6 +242,10 @@ end
 
 local _abilityToAuraSpellID
 local _auraIDsForSpell
+local _auraToOwners
+local _auraOwnersByCooldown
+local _cooldownsForSpell
+local _ambiguousAuras = {}
 local ResolveAuraDisplaySpellID
 local totemResult, totemCount = {}, {}
 
@@ -440,6 +446,9 @@ local _spellInCDMCooldowns = {}
 local _spellInCDMAuras = {}
 _abilityToAuraSpellID = {}
 _auraIDsForSpell = {}
+_auraToOwners = {}
+_auraOwnersByCooldown = {}
+_cooldownsForSpell = {}
 
 local function ResolveEntryKind(entry, viewerType)
     if not entry then return "cooldown" end
@@ -664,6 +673,59 @@ local function ExpandResolvedAuraEntry(containerKey, resolved)
     return { resolved }
 end
 
+-- Import still seeds the recipient's cooldowns. Keep conditioned lists in
+-- place until the viewer is ready, including across a cold-load retry. A
+-- reset or spec switch replaces the list and cannot inherit this marker.
+local importedLists = setmetatable({}, { __mode = "k" })
+function CDMSpellData:PrepareImportedSnapshot(key, db)
+    db.dormantSpells = nil
+    if GetBuiltinContainerEntryKind(key) == "cooldown" and type(db.ownedSpells) == "table" then
+        for _, entry in ipairs(db.ownedSpells) do
+            if type(entry) == "table" and entry.talentConditions ~= nil then
+                importedLists[db.ownedSpells] = true
+                return
+            end
+        end
+    end
+    db.ownedSpells = nil
+end
+
+local function KeepUntrackedSpell(entry)
+    if IsSpellKnownByPlayer(entry.id) then return true end
+    local affinity = Sources and Sources.QuerySpellBookClassAffinity and Sources.QuerySpellBookClassAffinity(entry.id)
+    if affinity ~= nil then return affinity end
+    -- An unready spellbook cannot disprove a manually added talent spell.
+    return entry.source ~= BLIZZARD_CDM_ENTRY_SOURCE
+end
+
+local function RestoreImportedConditions(seeded, imported)
+    local byType = {}
+    for _, entry in ipairs(seeded) do
+        local entries = byType[entry.type] or {}
+        entries[entry.id] = entry
+        byType[entry.type] = entries
+    end
+    for _, entry in ipairs(imported) do
+        if type(entry) == "table" and entry.talentConditions ~= nil and type(entry.id) == "number" then
+            local kind = entry.type or "spell"
+            local match = byType[kind] and byType[kind][entry.id]
+            if not match and kind == "spell" and byType.spell then
+                -- A talent can replace the persistent cooldown ID on the
+                -- receiving character. The talent IDs themselves stay exact.
+                match = byType.spell[ResolveOverrideID(entry.id)] or byType.spell[ResolveBaseID(entry.id)]
+            end
+            if match then
+                match.talentConditions = entry.talentConditions
+                match.quiAlerts = entry.quiAlerts
+                match.row = entry.row or match.row
+            elseif kind ~= "spell" or KeepUntrackedSpell(entry) then
+                -- A manually added cooldown need not be tracked in this viewer.
+                seeded[#seeded + 1] = entry
+            end
+        end
+    end
+end
+
 function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     if InCombatLockdown() and not ns._inInitSafeWindow then
         return false, false
@@ -673,7 +735,8 @@ function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     local db = GetContainerDB(containerKey)
     if not db then return false, false end
 
-    if db.ownedSpells ~= nil then return false, true end
+    local imported = db.ownedSpells
+    if imported ~= nil and not importedLists[imported] then return false, true end
 
     local catalog = ns.CDMCatalog
     if not (catalog and catalog.SeedFromBlizzard) then return false, false end
@@ -682,6 +745,10 @@ function CDMSpellData:SnapshotBlizzardCDM(containerKey)
     if not seedReady then return false, false end
     if not seeded then return false, false end
 
+    if imported then
+        RestoreImportedConditions(seeded, imported)
+        importedLists[imported] = nil
+    end
     db.ownedSpells = seeded
     local ncdm = GetNcdmDB()
     if ncdm then
@@ -893,14 +960,19 @@ function CDMSpellData:BuildSpellListFromOwned(containerKey)
             if entry.type == "spell" and self:_IsSpellRemovedForCurrentBuild(db, entry.id) then
                 isRemoved = true
             end
-            local isDormant = not isRemoved
-                and IsEntryDormantForContainerInternal(containerKey, entry)
             local isApplicable = not isRemoved
                 and self:IsEntryApplicableForContainer(containerKey, entry)
 
-            if not isRemoved and isApplicable and not isDormant then
+            local rules
+            if entry.talentConditions ~= nil then
+                rules = ns.CDMTalentConditions.ForEntry(containerKey, entry, db)
+            end
+            if isApplicable and (rules == nil or ns.CDMTalentConditions.Matches(rules))
+                and not IsEntryDormantForContainerInternal(containerKey, entry) then
                 local resolved = ResolveOwnedEntry(entry, containerKey, i)
                 if resolved then
+                    resolved.talentConditions = rules
+                    if entry.quiAlerts and entry.kind ~= "aura" then resolved._alertSource = entry end
                     resolved._assignedRow = entry.row
                     local expanded = resolved
                     if resolved.isAura then
@@ -973,19 +1045,50 @@ local RACE_RACIALS = {
     Haranir            = { 1287685 },
 }
 
-RebuildSpellToCooldownID = function()
+local _rebuildingSpellMaps = false
+
+local function DoRebuildSpellToCooldownID()
     ClearDeprecatedLearnedCastToAuraDB()
-    wipe(_spellToCooldownID)
+    -- Fresh tables, not wipes: _publishedMaps still holds the previous ones for comparison.
+    _spellToCooldownID = {}
+    _abilityToAuraSpellID = {}
+    _auraIDsForSpell = {}
+    _auraOwnersByCooldown = {}
+    _cooldownsForSpell = {}
     wipe(_spellInCDMCooldowns)
     wipe(_spellInCDMAuras)
-    wipe(_abilityToAuraSpellID)
-    wipe(_auraIDsForSpell)
+    wipe(_auraToOwners)
     local catalog = ns.CDMCatalog
     if catalog and catalog.RebuildBlizzardCatalogMaps then
         catalog.RebuildBlizzardCatalogMaps(
             _spellToCooldownID, _spellInCDMCooldowns,
             _spellInCDMAuras, _abilityToAuraSpellID,
-            _auraIDsForSpell)
+            _auraIDsForSpell, _auraOwnersByCooldown, _cooldownsForSpell)
+    end
+    for abilityID, auraID in pairs(_abilityToAuraSpellID) do
+        if IsUsableSpellIDKey(abilityID) and IsUsableSpellIDKey(auraID) and abilityID ~= auraID then
+            local owners = _auraToOwners[auraID]
+            if not owners then
+                owners = {}
+                _auraToOwners[auraID] = owners
+            end
+            owners[abilityID] = true
+        end
+    end
+    for abilityID, auraList in pairs(_auraIDsForSpell) do
+        if IsUsableSpellIDKey(abilityID) and type(auraList) == "table" then
+            for i = 1, #auraList do
+                local auraID = auraList[i]
+                if IsUsableSpellIDKey(auraID) and abilityID ~= auraID then
+                    local owners = _auraToOwners[auraID]
+                    if not owners then
+                        owners = {}
+                        _auraToOwners[auraID] = owners
+                    end
+                    owners[abilityID] = true
+                end
+            end
+        end
     end
 
     local learnedSet = CDMSpellData._cdmCooldownLearnedPreferred
@@ -1024,6 +1127,58 @@ RebuildSpellToCooldownID = function()
 
     CDMSpellData._cdmTrackedDisplayReady = nil
     CDMSpellData._cdmTrackedDisplayVersion = nil
+end
+
+local function IdentityError(e)
+    return e
+end
+
+local function MapsEqual(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for key, value in pairs(a) do
+        if not MapsEqual(value, b[key]) then return false end
+    end
+    for key in pairs(b) do
+        if a[key] == nil then return false end
+    end
+    return true
+end
+
+-- The maps nameplate tints were last notified about (_auraToOwners derives from them).
+local _publishedMaps = { {}, {}, {}, {}, {} }
+
+RebuildSpellToCooldownID = function()
+    if _rebuildingSpellMaps then return end
+
+    _rebuildingSpellMaps = true
+    _ambiguousAuras = {}
+    local ok, err = xpcall(DoRebuildSpellToCooldownID, IdentityError)
+    _rebuildingSpellMaps = false
+    _ambiguousAuras = {}
+    if not ok then
+        -- Tints may compile from the half-built maps, so the next good rebuild must notify.
+        _publishedMaps = nil
+        error(err, 0)
+    end
+
+    local maps = {
+        _spellToCooldownID, _abilityToAuraSpellID, _auraIDsForSpell,
+        _auraOwnersByCooldown, _cooldownsForSpell,
+    }
+    local unchanged = MapsEqual(maps, _publishedMaps)
+    _publishedMaps = maps -- even when equal, so the previous tables can be collected
+    if unchanged then return end
+
+    CDMSpellData.mapGen = (CDMSpellData.mapGen or 0) + 1
+    local npTints = ns.QUI_Nameplates and ns.QUI_Nameplates.DebuffTints
+    if npTints and npTints.OnSpellMapsRebuilt then
+        if ns.SafeCall then
+            ns.SafeCall("best-effort-style", npTints.OnSpellMapsRebuilt)
+        else
+            npTints.OnSpellMapsRebuilt()
+        end
+    end
 end
 
 local function LearnedCatalogSignature()
@@ -1218,6 +1373,9 @@ local function CloneEntry(entry)
     for k, v in pairs(entry) do out[k] = v end
     if type(entry.quiAlerts) == "table" then
         out.quiAlerts = CopyTable(entry.quiAlerts)
+    end
+    if type(entry.talentConditions) == "table" then
+        out.talentConditions = CopyTable(entry.talentConditions)
     end
     return out
 end
@@ -1642,6 +1800,23 @@ function CDMSpellData:HasResolvableAuraForItem(itemID)
     end
 
     return nil
+end
+
+function CDMSpellData:IsTalentConditionTarget(containerKey, index, entry)
+    local db = GetContainerDB(containerKey)
+    if not db or not ns.CDMTalentConditions.Supports(containerKey, db, entry) then return false end
+    local list = GetMutableEntryList(db, containerKey, false, entry._renderSpecKey)
+    -- The menu can outlive a spec change, profile swap or reorder.
+    return list and list[index] == entry
+end
+
+function CDMSpellData:SetTalentConditions(containerKey, index, entry, rules)
+    if CombatGuard() or not self:IsTalentConditionTarget(containerKey, index, entry) then return false end
+    local _, problem = ns.CDMTalentConditions.Check(rules)
+    if problem then return false end
+    entry.talentConditions = rules and next(rules) and CopyTable(rules) or nil
+    FireChangeCallback()
+    return true
 end
 
 function CDMSpellData:SetEntryRow(containerKey, index, rowNum)
@@ -2198,6 +2373,84 @@ function CDMSpellData:GetAuraIDsForSpell(spellID)
         RebuildSpellToCooldownID()
     end
     return _auraIDsForSpell[spellID]
+end
+
+function CDMSpellData:GetAuraOwnersForSpell(auraID)
+    if not IsUsableSpellIDKey(auraID) then return nil end
+    if not next(_spellToCooldownID) and not next(_auraToOwners) then
+        RebuildSpellToCooldownID()
+    end
+    return _auraToOwners[auraID]
+end
+
+-- Abilities owning auras in one cooldown, each mapped to the aura set that cooldown gives it.
+function CDMSpellData:GetAuraOwnersForCooldown(cooldownID)
+    if not IsUsableSpellIDKey(cooldownID) then return nil end
+    return _auraOwnersByCooldown[cooldownID]
+end
+
+-- Every aura cooldown a spell is in, whatever order the catalog visits them: `owned` where it is
+-- the ability, its override or its tooltip spell, `linked` where it is an aura of another ability.
+-- Each maps the cooldown to its auras in catalog order.
+function CDMSpellData:GetCooldownsForSpell(spellID)
+    if not IsUsableSpellIDKey(spellID) then return nil end
+    return _cooldownsForSpell[spellID]
+end
+
+-- True when an ability's cooldowns name different auras first, so that its aura depends on which one
+-- the catalog visits first.
+function CDMSpellData:HasAmbiguousAura(spellID)
+    local cooldowns = self:GetCooldownsForSpell(spellID)
+    if not cooldowns then return false end
+    local agreed
+    for _, auraIDs in pairs(cooldowns.owned) do
+        for _, auraID in ipairs(auraIDs) do
+            if auraID ~= spellID then
+                if agreed and auraID ~= agreed then return true end
+                agreed = auraID
+                break
+            end
+        end
+    end
+    return false
+end
+
+-- For such an ability, the aura each cooldown names first, by ascending cooldown ID rather than catalog
+-- visit order. Nil when its aura is settled. The list is shared until the next rebuild: callers must not change it.
+-- Whoever asks during a rebuild gets what was read so far, which is not kept.
+function CDMSpellData:GetAmbiguousAuras(spellID)
+    if not self:HasAmbiguousAura(spellID) then return nil end
+    local auras = not _rebuildingSpellMaps and _ambiguousAuras[spellID]
+    if auras then return auras end
+    auras = {}
+    local owned = self:GetCooldownsForSpell(spellID).owned
+    local cooldownIDs = {}
+    for cooldownID in pairs(owned) do
+        cooldownIDs[#cooldownIDs + 1] = cooldownID
+    end
+    table.sort(cooldownIDs)
+    for _, cooldownID in ipairs(cooldownIDs) do
+        for _, auraID in ipairs(owned[cooldownID]) do
+            if auraID ~= spellID then
+                auras[#auras + 1] = auraID
+                break
+            end
+        end
+    end
+    if not _rebuildingSpellMaps then _ambiguousAuras[spellID] = auras end
+    return auras
+end
+
+function CDMSpellData:GetCooldownIDForSpell(spellID)
+    if not IsUsableSpellIDKey(spellID) then return nil end
+    if not next(_spellToCooldownID) then
+        RebuildSpellToCooldownID()
+    end
+    return _spellToCooldownID[spellID]
+end
+
+function CDMSpellData:IsAuraOwnedByOtherSpell(auraID)
+    return self:GetAuraOwnersForSpell(auraID) ~= nil
 end
 
 function CDMSpellData:IsSelfAuraSpell(spellID)

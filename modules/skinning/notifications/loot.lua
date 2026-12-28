@@ -86,6 +86,11 @@ local ProcessRollQueue
 local StartRoll
 local HideEditModeBorder
 local pendingLootFrameHeight = nil
+local FlushCombatWork
+
+local function QueueCombatWork()
+    ns.CombatQueue.Enqueue("Loot.CombatWork", FlushCombatWork, "immediate")
+end
 
 local function GetGeneralFont()
     local db = QUICore.db and QUICore.db.profile and QUICore.db.profile.general
@@ -234,6 +239,9 @@ local function CreateLootWindow()
     end)
     frame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
     end)
 
     frame.closeBtn = SkinBase.CreateCloseButton(frame, {
@@ -271,11 +279,23 @@ local function ApplyLootFrameHeight(height)
 
     if InCombatLockdown() then
         pendingLootFrameHeight = height
+        QueueCombatWork()
         return
     end
 
     pendingLootFrameHeight = nil
     lootFrame:SetHeight(height)
+end
+
+local lootSessionOpen = false
+
+local function IsLootGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = (Helpers and Helpers.GetCore and Helpers.GetCore()) or ns.Addon or QUICore
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.lootFrame == true
 end
 
 local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
@@ -289,6 +309,7 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
     if not db.loot or not db.loot.enabled then return end
 
     if db.general and db.general.fastAutoLoot then return end
+    lootSessionOpen = true
 
     if not refreshOnly and not InCombatLockdown() then
         if db.loot.lootUnderMouse then
@@ -302,7 +323,9 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
             lootFrame:ClearAllPoints()
             lootFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
         else
-            if _G.QUI_ApplyAllFrameAnchors then
+            if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+                ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootFrame")
+            elseif _G.QUI_ApplyAllFrameAnchors then
                 _G.QUI_ApplyAllFrameAnchors()
             end
         end
@@ -362,7 +385,9 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
     lootFrame.scrollChild:SetHeight(numItems * (SLOT_HEIGHT + SLOT_SPACING))
     ApplyLootFrameHeight(math.min(height, math.max(100, UIParent:GetHeight() - 100)))
     if not refreshOnly then lootFrame.scrollFrame:SetVerticalScroll(0) end
-    lootFrame:Show()
+    if not IsLootGameplayHidden() then
+        lootFrame:Show()
+    end
 end
 
 local function OnLootSlotCleared(slot)
@@ -372,6 +397,7 @@ local function OnLootSlotCleared(slot)
 end
 
 local function OnLootClosed()
+    lootSessionOpen = false
     if lootFrame then
         lootFrame:Hide()
         for i = 1, #lootFrame.slots do
@@ -379,6 +405,18 @@ local function OnLootClosed()
                 lootFrame.slots[i]:Hide()
             end
         end
+    end
+end
+
+function Loot:ReconcileGameplayVisibility()
+    if not lootFrame or lootFrame._previewMode then return end
+    local db = GetDB()
+    if db.loot and db.loot.enabled and not (db.general and db.general.fastAutoLoot)
+        and lootSessionOpen and not IsLootGameplayHidden()
+    then
+        lootFrame:Show()
+    else
+        lootFrame:Hide()
     end
 end
 
@@ -571,6 +609,9 @@ local function RepositionAllRolls()
     for _, frame in pairs(activeRolls) do
         if frame:IsShown() then
             AnchorRollFrame(frame, growDirection, spacing, index)
+            if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                ns.UIKit.RefreshRoundedSurfaces(frame)
+            end
             index = index + 1
         end
     end
@@ -712,6 +753,30 @@ local function RestoreActiveRolls()
     end
 end
 
+local function RefreshVisibleRollFrames(immediate)
+    local uikit = ns.UIKit
+    local fn = uikit and (immediate and uikit.RefreshRoundedSurfaces or uikit.ScheduleRefreshRoundedSurfaces)
+    if not fn then return end
+    for _, frame in pairs(activeRolls) do
+        if frame and frame:IsShown() then
+            fn(frame)
+        end
+    end
+    for _, frame in pairs(rollPreviewFramePool) do
+        if frame and frame:IsShown() then
+            fn(frame)
+        end
+    end
+end
+
+local function RefreshVisibleRollFramesScheduled()
+    RefreshVisibleRollFrames(false)
+end
+
+local function RefreshVisibleRollFramesImmediate()
+    RefreshVisibleRollFrames(true)
+end
+
 local function CreateRollAnchor()
     local anchor = CreateFrame("Frame", "QUI_LootRollAnchor", UIParent, "BackdropTemplate")
     anchor:SetSize(ROLL_FRAME_WIDTH, 1)
@@ -720,6 +785,14 @@ local function CreateRollAnchor()
     anchor:EnableMouse(false)
 
     anchor:Hide()
+
+    if type(_G.hooksecurefunc) == "function" then
+        hooksecurefunc(anchor, "SetPoint", RefreshVisibleRollFramesScheduled)
+        hooksecurefunc(anchor, "StopMovingOrSizing", RefreshVisibleRollFramesScheduled)
+    end
+    if ns.UIKit and ns.UIKit.RegisterRoundedRefreshListener then
+        ns.UIKit.RegisterRoundedRefreshListener(anchor, RefreshVisibleRollFramesImmediate)
+    end
 
     return anchor
 end
@@ -958,44 +1031,31 @@ local pendingEnableBlizzard = false
 local pendingRefreshBlizzard = false
 local DisableBlizzardLoot, EnableBlizzardLoot
 
-local combatDeferFrame = CreateFrame("Frame")
-combatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-combatDeferFrame:SetScript("OnEvent", function(self, event)
-    if event == "PLAYER_REGEN_ENABLED" then
-        if pendingLootFrameHeight and lootFrame then
-            lootFrame:SetHeight(pendingLootFrameHeight)
-            pendingLootFrameHeight = nil
-        end
-        if pendingDisableBlizzard then
-            pendingDisableBlizzard = false
-            DisableBlizzardLoot()
-        end
-        if pendingEnableBlizzard then
-            pendingEnableBlizzard = false
-            EnableBlizzardLoot()
-        end
-        if pendingRefreshBlizzard then
-            pendingRefreshBlizzard = false
-            if Loot.Refresh then
-                Loot:Refresh()
-            end
+FlushCombatWork = function()
+    if pendingLootFrameHeight and lootFrame then
+        lootFrame:SetHeight(pendingLootFrameHeight)
+        pendingLootFrameHeight = nil
+    end
+    if pendingDisableBlizzard then
+        pendingDisableBlizzard = false
+        DisableBlizzardLoot()
+    end
+    if pendingEnableBlizzard then
+        pendingEnableBlizzard = false
+        EnableBlizzardLoot()
+    end
+    if pendingRefreshBlizzard then
+        pendingRefreshBlizzard = false
+        if Loot.Refresh then
+            Loot:Refresh()
         end
     end
-end)
-
-local function SetupDebugInstrumentation()
-    ns.QUI_PerfRegistry = ns.QUI_PerfRegistry or {}
-    ns.QUI_PerfRegistry[#ns.QUI_PerfRegistry + 1] = { name = "Loot_CombatDefer", frame = combatDeferFrame }
-end
-if ns.DebugRegister then
-    ns.DebugRegister(SetupDebugInstrumentation)
-else
-    SetupDebugInstrumentation()
 end
 
 DisableBlizzardLoot = function()
     if InCombatLockdown() then
         pendingDisableBlizzard = true
+        QueueCombatWork()
         return
     end
 
@@ -1040,6 +1100,7 @@ end
 EnableBlizzardLoot = function()
     if InCombatLockdown() then
         pendingEnableBlizzard = true
+        QueueCombatWork()
         return
     end
 
@@ -1121,6 +1182,8 @@ function Loot:Initialize()
         elseif event == "LOOT_CLOSED" then
             if db.loot and db.loot.enabled then
                 OnLootClosed()
+            else
+                lootSessionOpen = false
             end
         elseif event == "START_LOOT_ROLL" then
             if db.lootRoll and db.lootRoll.enabled then
@@ -1141,10 +1204,14 @@ function Loot:Initialize()
     RestoreActiveRolls()
 end
 
+local LOOT_ANCHOR_KEYS = { "lootFrame", "lootRollAnchor" }
+
 function Loot:Refresh()
     local db = GetDB()
 
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree(LOOT_ANCHOR_KEYS)
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 
@@ -1160,6 +1227,7 @@ function Loot:Refresh()
 
     else
         pendingRefreshBlizzard = true
+        QueueCombatWork()
     end
 end
 
@@ -1232,7 +1300,9 @@ function Loot:ShowLootPreview()
 
     lootFrame:ClearAllPoints()
     lootFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootFrame")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 
@@ -1317,7 +1387,9 @@ function Loot:ShowRollPreview()
     local spacing = (db.lootRoll and db.lootRoll.spacing) or 4
     local maxFrames = (db.lootRoll and db.lootRoll.maxFrames) or 4
 
-    if _G.QUI_ApplyAllFrameAnchors then
+    if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+        ns.QUI_Anchoring:ApplyFrameAnchorSubtree("lootRollAnchor")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 
@@ -1375,6 +1447,9 @@ function Loot:ShowRollPreview()
                     rollAnchor:ClearAllPoints()
                     rollAnchor:SetPoint(point, UIParent, relPoint, x, y + ROLL_FRAME_HEIGHT)
                 end
+                if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                    ns.UIKit.RefreshRoundedSurfaces(self)
+                end
                 local previewCount = Loot._previewMaxFrames or 4
                 for j = 2, previewCount do
                     if rollPreviewFramePool[j] then
@@ -1383,6 +1458,9 @@ function Loot:ShowRollPreview()
                             rollPreviewFramePool[j]:SetPoint("BOTTOM", rollAnchor, "TOP", 0, ((j-1) * (ROLL_FRAME_HEIGHT + spacing)))
                         else
                             rollPreviewFramePool[j]:SetPoint("TOP", rollAnchor, "BOTTOM", 0, -((j-1) * (ROLL_FRAME_HEIGHT + spacing)))
+                        end
+                        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+                            ns.UIKit.RefreshRoundedSurfaces(rollPreviewFramePool[j])
                         end
                     end
                 end
@@ -1512,12 +1590,9 @@ function Loot:HookBlizzardEditMode()
     if core and core.RegisterEditModeExit then
         core:RegisterEditModeExit(function()
             if InCombatLockdown() then
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("PLAYER_REGEN_ENABLED")
-                f:SetScript("OnEvent", function(ef)
-                    ef:UnregisterAllEvents()
+                ns.CombatQueue.Enqueue("Loot.EditModeExit", function()
                     self:DisableEditMode()
-                end)
+                end, "immediate")
                 return
             end
             self:DisableEditMode()

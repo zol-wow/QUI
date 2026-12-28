@@ -46,6 +46,20 @@ end
 
 local CurrentPreviewVDB
 
+local function PreviewLabel(party, raid)
+    local title = State.contextMode == "raid" and raid or party
+    local vdb, db = CurrentPreviewVDB()
+    if db and (not db.enabled or (vdb and vdb.enabled == false)) then
+        return title .. " (" .. ns.L["Disabled"] .. ")"
+    end
+    return title
+end
+
+local function UpdatePreviewTitle()
+    local p = State.previewPanel
+    if p then p.SetTitle(PreviewLabel(ns.L["Preview — Party"], ns.L["Preview — Raid"])) end
+end
+
 local previewObserverInstalled = false
 local function InstallPreviewObserver()
     if previewObserverInstalled or not _G.QUI_SetGroupFramePreviewObserver then
@@ -59,6 +73,7 @@ local function InstallPreviewObserver()
         end
         local p = State.previewPanel
         if not p then return end
+        UpdatePreviewTitle()
         if p.RefreshControlStrip and CurrentPreviewVDB then
             p.RefreshControlStrip(CurrentPreviewVDB())
         end
@@ -195,12 +210,6 @@ local function EnsurePreviewPanel()
     return panel
 end
 
-local function UpdatePreviewTitle()
-    local p = State.previewPanel
-    if not p then return end
-    p.SetTitle(State.contextMode == "raid" and ns.L["Preview — Raid"] or ns.L["Preview — Party"])
-end
-
 local function RefreshPreviewPanel()
     if State.inlineActive and State.inlinePreview then
         local p = State.inlinePreview
@@ -236,9 +245,7 @@ local ContextSelection = FullSurface and FullSurface.CreateSelectionController
                 local vdb = CurrentPreviewVDB()
                 State.previewPanel.RefreshControlStrip(vdb)
             end
-            if State.previewPanel then
-                State.previewPanel.SetTitle(key == "raid" and ns.L["Preview — Raid"] or ns.L["Preview — Party"])
-            end
+            UpdatePreviewTitle()
 
             if State.repaintTabs then
                 State.repaintTabs(false)
@@ -343,6 +350,55 @@ local function ActivatePreviewBody(body)
     RefreshPreviewPanel()
 end
 
+-- When the group editor supplies its own history, shortcuts must restore
+-- its context and refresh the same surfaces as the editor's buttons.
+local function BindHistory(context, repaint)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not GUI.SettingsHistory or not context then return end
+    GUI.SettingsHistory.BindEditor(context.row, function(forward)
+        local mode, sections = history.Replay(forward)
+        if not mode then return false end
+        if State.invalidateTabBodies then State.invalidateTabBodies() end
+        context.dropdown:SetValue(mode, true)
+        if mode ~= State.contextMode then
+            SetContextMode(mode)
+        elseif State.repaintTabs then
+            State.repaintTabs(false)
+        end
+        if repaint then repaint() end
+        ns.QUI_GroupFramesSettingsSchema.RefreshHistory(mode, sections)
+        return true
+    end, repaint and history)
+end
+
+-- Search and other pages can expose the same saved controls without
+-- inheriting the group tab's form hook. Give the edit to one owner.
+local function BeginExternalEdit(widget, path)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not history.Bind then return end
+    local key = path[3] or widget._syncDBKey
+    local mode = type(key) == "string" and key:match("^raid") and "raid" or "party"
+    local host = {}
+    history.Bind(host, mode)
+    local finish = host._quiBeginFormEdit(widget)
+    if not finish then return end
+    return function()
+        finish()
+        return {
+            widget = widget,
+            footer = history,
+            replay = function(forward)
+                local group, sections = history.Replay(forward)
+                if not group then return false end
+                if State.invalidateTabBodies then State.invalidateTabBodies() end
+                GUI:RefreshWidgetInstances()
+                ns.QUI_GroupFramesSettingsSchema.RefreshHistory(group, sections)
+                return true
+            end,
+        }
+    end
+end
+
 local function BindPreviewBody(body, getContextMode)
     if not body then return end
     body._gfPreviewContextGetter = getContextMode
@@ -359,6 +415,54 @@ local function BindPreviewBody(body, getContextMode)
     if State.previewPanel and body:IsVisible() then
         ActivatePreviewBody(body)
     end
+end
+
+local function BuildHistoryControls(contextDropdown)
+    local history = ns.QUI_GroupFramesHistory
+    if not history or not contextDropdown then return end
+    local row = contextDropdown.row
+    local function Replay(forward)
+        -- Commit a focused form before replay can hide it and trigger a late edit.
+        local focus = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+        local parent = focus and focus.GetParent and focus:GetParent()
+        if parent and not parent._quiBeginFormEdit and parent.GetParent then parent = parent:GetParent() end
+        if parent and parent._quiBeginFormEdit and focus.ClearFocus then focus:ClearFocus() end
+        local mode, sections = history.Replay(forward)
+        if not mode then return end
+        State.invalidateTabBodies()
+        contextDropdown.dropdown:SetValue(mode, true)
+        if mode ~= State.contextMode then
+            SetContextMode(mode)
+        else
+            State.repaintTabs(false)
+        end
+        ns.QUI_GroupFramesSettingsSchema.RefreshHistory(mode, sections)
+    end
+    local undo = GUI:CreateButton(row, ns.L["Undo"], 72, 24, function() Replay(false) end,
+        "ghost", ns.L["Undo the last Party or Raid settings change in this profile."])
+    local redo = GUI:CreateButton(row, ns.L["Redo"], 72, 24, function() Replay(true) end,
+        "ghost", ns.L["Reapply the last Group Frames change you undid."])
+    redo:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    undo:SetPoint("RIGHT", redo, "LEFT", -6, 0)
+
+    local function Update()
+        local canUndo, canRedo = history.Available()
+        undo:SetEnabled(canUndo)
+        redo:SetEnabled(canRedo)
+    end
+    local function Activate()
+        history.onChanged = Update
+        row:RegisterEvent("PLAYER_REGEN_DISABLED")
+        row:RegisterEvent("PLAYER_REGEN_ENABLED")
+        Update()
+    end
+    row:SetScript("OnEvent", Update)
+    row:HookScript("OnShow", Activate)
+    row:HookScript("OnHide", function()
+        if history.onChanged == Update then history.onChanged = nil end
+        row:UnregisterAllEvents()
+    end)
+    if row:IsVisible() then Activate() end
 end
 
 local function BuildTileBody(body, _, _, feature)
@@ -388,10 +492,13 @@ local function BuildTileBody(body, _, _, feature)
                     description = ns.L["Switch between Party and Raid frame settings. Spotlight is only available for Raid frames."],
                 },
                 height = DROPDOWN_ROW_H,
+                width = 300,
+                config = { labelWidth = 120 },
                 onChanged = function(value)
                     SetContextMode(value)
                 end,
             })
+            BuildHistoryControls(contextDropdown)
         end,
         getTabs = function()
             return tabModel:GetTabs()
@@ -411,6 +518,7 @@ local function BuildTileBody(body, _, _, feature)
     })
 
     body._gfInlinePreview = true
+    BindHistory(contextDropdown)
     BindPreviewBody(body, function()
         local db = contextDropdown and contextDropdown.dropdownDB
         return (db and db._contextMode) or State.contextMode
@@ -466,6 +574,7 @@ local function BuildInlinePreview(parent)
         local root = Driver and Driver._state.root
         if not root or root:GetParent() ~= host or not host:IsVisible() or panel.layingOut then return end
         panel.layingOut = true
+        label:SetText(PreviewLabel(ns.L["Party"], ns.L["Raid"]))
         root:SetScale(1)
         root:ClearAllPoints()
         root:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
@@ -485,7 +594,7 @@ local function BuildInlinePreview(parent)
         panel.layingOut = nil
     end
     panel.Refresh = function()
-        label:SetText(State.contextMode == "raid" and ns.L["Raid"] or ns.L["Party"])
+        label:SetText(PreviewLabel(ns.L["Party"], ns.L["Raid"]))
         sizeButton:SetShown(State.contextMode == "raid")
         sizeButton.text:SetText(ns.L[options.tier == "small" and "Small" or options.tier == "medium" and "Medium" or "Large"])
         groupButton.text:SetText(options.single and ns.L["Full group"] or ns.L["Single frame"])
@@ -494,6 +603,9 @@ local function BuildInlinePreview(parent)
         scenarioButton:SetShown(options.single)
         scenarioButton:ClearAllPoints()
         scenarioButton:SetPoint("LEFT", State.contextMode == "raid" and sizeButton or label, "RIGHT", 10, 0)
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(header)
+        end
         parent:SetHeight(options.single and 190 or 285)
         if _G.QUI_BuildGroupFramePreview then _G.QUI_BuildGroupFramePreview(host, State.contextMode) end
         panel.Layout()
@@ -545,13 +657,16 @@ local function HidePreview()
     if State.previewPanel then State.previewPanel.Hide() end
 end
 
-local function InvalidateTabBodies()
+local function InvalidateTabBodies(rebind)
     if State.invalidateTabBodies then
         State.invalidateTabBodies()
     end
+    if rebind and State.repaintTabs then State.repaintTabs(false) end
 end
 
 ns.QUI_GroupFramesSettingsSurface = {
+    BindHistory = BindHistory,
+    BeginExternalEdit = BeginExternalEdit,
     GetNavigationContext = function()
         return { providerKey = NormalizeContextMode(State.contextMode) == "raid" and "raidFrames" or "partyFrames" }
     end,

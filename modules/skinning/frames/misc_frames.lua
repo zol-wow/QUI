@@ -480,45 +480,57 @@ local function SkinStandardFrame(frame, settingKey)
 end
 
 local function SkinStandardFrameWhenShown(frame, settingKey)
-    if not frame or not IsSettingEnabled(settingKey) or SkinBase.IsSkinned(frame) then return end
+    if not frame or not IsSettingEnabled(settingKey) or SkinBase.IsSkinned(frame) then return false end
     local callback = SkinBase.GetFrameData(frame, "qDeferredStandardSkin")
     if not callback then
-        callback = function() SkinStandardFrame(frame, settingKey) end
+        callback = function()
+            if not IsSettingEnabled(settingKey) then return false end
+            SkinStandardFrame(frame, settingKey)
+        end
         SkinBase.SetFrameData(frame, "qDeferredStandardSkin", callback)
     end
     if not SkinBase.DeferUntilShown(frame, callback) then callback() end
 end
 
-local function register(key, getFrame)
-    if ns.Registry then
-        ns.Registry:Register(key, {
-            refresh = function()
+local function register(key, getFrame, addons)
+    local def = {
+        refresh = function()
+            local frame = getFrame()
+            if not SkinBase.IsSkinned(frame) and key ~= "skinSocket" and key ~= "skinItemUpgrade" then
+                SkinStandardFrameWhenShown(frame, key == "skinPetition" and "skinGuildRegistrar" or key)
+                return
+            end
+            SkinBase.RefreshFrameBackdropColors(frame)
+            if SkinBase.IsSkinned(frame) then
+                if key == "skinSocket" then StyleSocketingFrame(frame)
+                elseif key == "skinItemUpgrade" then StyleItemUpgradeFrame(frame)
+                elseif key == "skinTrade" then StyleTradeFrame(frame)
+                elseif key == "skinGuildRegistrar" or key == "skinPetition" then StyleRegistrarFrame(frame)
+                elseif key == "skinTabard" then StyleTabardFrame(frame)
+                elseif key == "skinDressUp" then StyleForeverDressUpBackground(frame) end
+            end
+        end,
+        priority = 80,
+        group = "skinning",
+        importCategories = { "skinning", "theme" },
+    }
+    if SkinBase.RegisterSkinRefresh then
+        SkinBase.RegisterSkinRefresh(key, def, {
+            addons = addons,
+            isLoaded = function()
                 local frame = getFrame()
-                if not SkinBase.IsSkinned(frame) and key ~= "skinSocket" and key ~= "skinItemUpgrade" then
-                    SkinStandardFrameWhenShown(frame, key == "skinPetition" and "skinGuildRegistrar" or key)
-                    return
-                end
-                SkinBase.RefreshFrameBackdropColors(frame)
-                if SkinBase.IsSkinned(frame) then
-                    if key == "skinSocket" then StyleSocketingFrame(frame)
-                    elseif key == "skinItemUpgrade" then StyleItemUpgradeFrame(frame)
-                    elseif key == "skinTrade" then StyleTradeFrame(frame)
-                    elseif key == "skinGuildRegistrar" or key == "skinPetition" then StyleRegistrarFrame(frame)
-                    elseif key == "skinTabard" then StyleTabardFrame(frame)
-                    elseif key == "skinDressUp" then StyleForeverDressUpBackground(frame) end
-                end
+                return frame ~= nil and SkinBase.IsSkinned(frame)
             end,
-            priority = 80,
-            group = "skinning",
-            importCategories = { "skinning", "theme" },
         })
+    elseif ns.Registry then
+        ns.Registry:Register(key, def)
     end
 end
 
 register("skinDressUp", function() return _G.DressUpFrame end)
 register("skinTrade", function() return _G.TradeFrame end)
-register("skinItemUpgrade", function() return _G.ItemUpgradeFrame end)
-register("skinSocket", function() return _G.ItemSocketingFrame end)
+register("skinItemUpgrade", function() return _G.ItemUpgradeFrame end, "Blizzard_ItemUpgradeUI")
+register("skinSocket", function() return _G.ItemSocketingFrame end, "Blizzard_ItemSocketingUI")
 register("skinTabard", function() return _G.TabardFrame end)
 register("skinGuildRegistrar", function() return _G.GuildRegistrarFrame end)
 register("skinPetition", function() return _G.PetitionFrame end)
@@ -1275,42 +1287,50 @@ local function SkinLegacySystem()
     SkinBase.MarkSkinned(frame)
 end
 
-if ns.Registry then
-    ns.Registry:Register("skinLegacySystem", {
-        refresh = function()
-            local frame = _G.LegacySystemFrame
-            if not IsSettingEnabled("skinLegacySystem") or not frame or not SkinBase.IsSkinned(frame)
-                or (frame.IsForbidden and frame:IsForbidden()) then return end
-            SkinBase.RefreshFrameBackdropColors(frame)
-            SkinLegacySideTabs()
-            for _, page in ipairs(frame.Pages or {}) do SkinLegacyText(page) end
-            SkinLegacyPageChrome()
-            SkinLegacyChallengePoints()
-            SkinLegacyObjectives()
-            SkinLegacyRewardTrack(frame.RewardTrackPage)
-            local category = frame.ChallengesPage and frame.ChallengesPage.CategoryList
-            if category then
-                SkinBase.ForEachScrollBoxFrame(category.ScrollBox, StyleLegacyCategoryRow)
-                SkinBase.RefreshWidget(category.SearchBox)
-                SkinBase.RefreshWidget(category.FilterDropdown)
-            end
-            local detail = frame.ChallengesPage and frame.ChallengesPage.DetailPane
-            if detail then
-                SkinLegacyChallengeMeasurement()
-                SkinBase.ForEachScrollBoxFrame(detail.ScrollBox, StyleLegacyChallengeCard)
-            end
-            SkinLegacyTreeSelectors()
-            SkinLegacyPointSummary()
-            local tree = frame.TreePage and frame.TreePage.LegacyTreeTraitPanel
-            if tree then
-                SkinLegacyTreeControls(tree)
-                SkinBase.RefreshWidget(tree.SearchBox)
-            end
+local legacySystemRefreshDef = {
+    refresh = function()
+        local frame = _G.LegacySystemFrame
+        if not IsSettingEnabled("skinLegacySystem") or not frame or not SkinBase.IsSkinned(frame)
+            or (frame.IsForbidden and frame:IsForbidden()) then return end
+        SkinBase.RefreshFrameBackdropColors(frame)
+        SkinLegacySideTabs()
+        for _, page in ipairs(frame.Pages or {}) do SkinLegacyText(page) end
+        SkinLegacyPageChrome()
+        SkinLegacyChallengePoints()
+        SkinLegacyObjectives()
+        SkinLegacyRewardTrack(frame.RewardTrackPage)
+        local category = frame.ChallengesPage and frame.ChallengesPage.CategoryList
+        if category then
+            SkinBase.ForEachScrollBoxFrame(category.ScrollBox, StyleLegacyCategoryRow)
+            SkinBase.RefreshWidget(category.SearchBox)
+            SkinBase.RefreshWidget(category.FilterDropdown)
+        end
+        local detail = frame.ChallengesPage and frame.ChallengesPage.DetailPane
+        if detail then
+            SkinLegacyChallengeMeasurement()
+            SkinBase.ForEachScrollBoxFrame(detail.ScrollBox, StyleLegacyChallengeCard)
+        end
+        SkinLegacyTreeSelectors()
+        SkinLegacyPointSummary()
+        local tree = frame.TreePage and frame.TreePage.LegacyTreeTraitPanel
+        if tree then
+            SkinLegacyTreeControls(tree)
+            SkinBase.RefreshWidget(tree.SearchBox)
+        end
+    end,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinLegacySystem", legacySystemRefreshDef, {
+        addons = "Blizzard_LegacySystem",
+        isLoaded = function()
+            return _G.LegacySystemFrame ~= nil and SkinBase.IsSkinned(_G.LegacySystemFrame)
         end,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinLegacySystem", legacySystemRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_LegacySystem", SkinLegacySystem, 0)
@@ -1417,9 +1437,13 @@ end
 
 local function SkinStable()
     if not (ns.Client and ns.Client.isForever) then return end
+    if not IsSettingEnabled("skinStable") then return false end
     local frame = _G.PetStableFrame
-    if not IsSettingEnabled("skinStable") or not frame or SkinBase.IsSkinned(frame)
+    if not frame or SkinBase.IsSkinned(frame)
         or (frame.IsForbidden and frame:IsForbidden()) then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinStable) then
+        return
+    end
     SkinBase.SkinWindow(frame, { noButtonFonts = true })
     SkinBase.SkinFrameText(frame, { recurse = true })
     SkinBase.LockFrameTextObjects(frame, 4)
@@ -1434,34 +1458,58 @@ local function SkinStable()
     SkinBase.MarkSkinned(frame)
 end
 
-if ns.Registry then
-    ns.Registry:Register("skinStable", {
-        refresh = function()
-            local frame = _G.PetStableFrame
-            if not IsSettingEnabled("skinStable") or not frame or not SkinBase.IsSkinned(frame)
-                or (frame.IsForbidden and frame:IsForbidden()) then return end
-            SkinBase.RefreshFrameBackdropColors(frame)
-            SkinBase.RefreshWidget(frame.purchaseButton)
-            StyleStableSlots()
-            StyleStableModelControls()
-            StyleStableFooter()
-            StyleStableArtwork()
+local stableRefreshDef = {
+    refresh = function()
+        local frame = _G.PetStableFrame
+        if not IsSettingEnabled("skinStable") or not frame or not SkinBase.IsSkinned(frame)
+            or (frame.IsForbidden and frame:IsForbidden()) then return end
+        SkinBase.RefreshFrameBackdropColors(frame)
+        SkinBase.RefreshWidget(frame.purchaseButton)
+        StyleStableSlots()
+        StyleStableModelControls()
+        StyleStableFooter()
+        StyleStableArtwork()
+    end,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinStable", stableRefreshDef, {
+        addons = "Blizzard_StableUI",
+        isLoaded = function()
+            return _G.PetStableFrame ~= nil and SkinBase.IsSkinned(_G.PetStableFrame)
         end,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinStable", stableRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_StableUI", SkinStable, 0)
 
-SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
-    SkinStandardFrameWhenShown(_G.DressUpFrame, "skinDressUp")
-    SkinStandardFrameWhenShown(_G.TradeFrame, "skinTrade")
-    SkinStandardFrameWhenShown(_G.TabardFrame, "skinTabard")
-    SkinStandardFrameWhenShown(_G.GuildRegistrarFrame, "skinGuildRegistrar")
-    SkinStandardFrameWhenShown(_G.PetitionFrame, "skinGuildRegistrar")
-end, 0)
+if ns.SkinDispatcher then
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        SkinStandardFrameWhenShown(_G.DressUpFrame, "skinDressUp")
+    end, 0, { settingKey = "skinDressUp" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        SkinStandardFrameWhenShown(_G.TradeFrame, "skinTrade")
+    end, 0, { settingKey = "skinTrade" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        SkinStandardFrameWhenShown(_G.TabardFrame, "skinTabard")
+    end, 0, { settingKey = "skinTabard" })
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        SkinStandardFrameWhenShown(_G.GuildRegistrarFrame, "skinGuildRegistrar")
+        SkinStandardFrameWhenShown(_G.PetitionFrame, "skinGuildRegistrar")
+    end, 0, { settingKey = "skinGuildRegistrar" })
+else
+    SkinBase.OnAddOnLoaded("Blizzard_UIPanels_Game", function()
+        SkinStandardFrameWhenShown(_G.DressUpFrame, "skinDressUp")
+        SkinStandardFrameWhenShown(_G.TradeFrame, "skinTrade")
+        SkinStandardFrameWhenShown(_G.TabardFrame, "skinTabard")
+        SkinStandardFrameWhenShown(_G.GuildRegistrarFrame, "skinGuildRegistrar")
+        SkinStandardFrameWhenShown(_G.PetitionFrame, "skinGuildRegistrar")
+    end, 0)
+end
 
 SkinBase.OnAddOnLoaded("Blizzard_ItemUpgradeUI", function()
     SkinStandardFrame(_G.ItemUpgradeFrame, "skinItemUpgrade")
@@ -1474,6 +1522,7 @@ end, 0)
 local mirrorTimers = ns.Helpers.CreateStateTable()
 
 local function StyleMirrorTimer(frame, legacy)
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
     if not IsSettingEnabled("skinMirrorTimers") or not frame then return end
     local name = legacy and frame:GetName()
     local bar = frame.StatusBar or (name and _G[name .. "StatusBar"])
@@ -1513,32 +1562,70 @@ local function RefreshMirrorTimers()
     for frame, legacy in pairs(mirrorTimers) do StyleMirrorTimer(frame, legacy) end
 end
 
-SkinBase.OnAddOnLoaded("Blizzard_MirrorTimer", function()
+local function StyleVisibleLegacyMirrorTimers()
+    if type(_G.MirrorTimer_Show) ~= "function" then return end
+    for index = 1, _G.MIRRORTIMER_NUMTIMERS or 3 do
+        local frame = _G["MirrorTimer" .. index]
+        if frame and frame.IsShown and frame:IsShown() then
+            StyleMirrorTimer(frame, true)
+        end
+    end
+end
+
+local function StyleVisibleMirrorTimers()
+    if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+    if not IsSettingEnabled("skinMirrorTimers") then return end
     local container = _G.MirrorTimerContainer
     for _, frame in ipairs(container and container.mirrorTimers or {}) do
-        if frame.Setup and not SkinBase.GetFrameData(frame, "qMirrorHooked") then
-            hooksecurefunc(frame, "Setup", function(self)
-                StyleMirrorTimer(self, false)
-            end)
+        if frame.IsShown and frame:IsShown() then
+            StyleMirrorTimer(frame, false)
+        end
+    end
+    StyleVisibleLegacyMirrorTimers()
+end
+
+SkinBase.OnAddOnLoaded("Blizzard_MirrorTimer", function()
+    if not IsSettingEnabled("skinMirrorTimers") then return false end
+    local container = _G.MirrorTimerContainer
+    for _, frame in ipairs(container and container.mirrorTimers or {}) do
+        if not SkinBase.GetFrameData(frame, "qMirrorHooked") then
+            if frame.Setup then
+                hooksecurefunc(frame, "Setup", function(self)
+                    StyleMirrorTimer(self, false)
+                end)
+            end
+            if frame.HookScript then
+                frame:HookScript("OnShow", function(self)
+                    StyleMirrorTimer(self, false)
+                end)
+            end
             SkinBase.SetFrameData(frame, "qMirrorHooked", true)
         end
-        StyleMirrorTimer(frame, false)
     end
     if type(_G.MirrorTimer_Show) == "function" and not SkinBase.GetFrameData(SkinBase, "qClassicMirrorHooked") then
-        hooksecurefunc("MirrorTimer_Show", function()
-            for index = 1, _G.MIRRORTIMER_NUMTIMERS or 3 do
-                local frame = _G["MirrorTimer" .. index]
-                if frame and frame:IsShown() then StyleMirrorTimer(frame, true) end
-            end
-        end)
+        hooksecurefunc("MirrorTimer_Show", StyleVisibleLegacyMirrorTimers)
         SkinBase.SetFrameData(SkinBase, "qClassicMirrorHooked", true)
     end
+    StyleVisibleMirrorTimers()
 end, 0)
-if ns.Registry then
-    ns.Registry:Register("skinMirrorTimers", {
-        refresh = RefreshMirrorTimers,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+if ns.SkinDispatcher and type(ns.SkinDispatcher.RegisterHudActivator) == "function" then
+    ns.SkinDispatcher:RegisterHudActivator("mirrorTimers", function(masterOn)
+        if masterOn then
+            StyleVisibleMirrorTimers()
+        end
+    end)
+end
+local mirrorTimersRefreshDef = {
+    refresh = RefreshMirrorTimers,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinMirrorTimers", mirrorTimersRefreshDef, {
+        addons = "Blizzard_MirrorTimer",
+        isLoaded = function() return next(mirrorTimers) ~= nil end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinMirrorTimers", mirrorTimersRefreshDef)
 end

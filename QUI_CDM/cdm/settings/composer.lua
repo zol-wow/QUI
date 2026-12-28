@@ -457,8 +457,13 @@ local function IsEntryUsableOnCurrentPlayer(entry, containerKey)
         and not IsEntryDormantOnCurrentPlayer(entry, containerKey)
 end
 
+local function MeetsTalentConditions(entry, key)
+    return type(entry) ~= "table" or entry.talentConditions == nil
+        or (ns.CDMTalentConditions and ns.CDMTalentConditions.MatchesEntry(key or activeContainer, entry)) == true
+end
+
 local function EntryCountsForCooldownRowCapacity(entry)
-    return IsEntryUsableOnCurrentPlayer(entry)
+    return IsEntryUsableOnCurrentPlayer(entry) and MeetsTalentConditions(entry)
 end
 
 local function CountCooldownRowUsage(db)
@@ -492,7 +497,7 @@ local function GetPreviewEntries(containerKey, db)
 
     local activeEntries = {}
     for _, entry in ipairs(entries) do
-        if IsEntryUsableOnCurrentPlayer(entry, containerKey) then
+        if IsEntryUsableOnCurrentPlayer(entry, containerKey) and MeetsTalentConditions(entry, containerKey) then
             activeEntries[#activeEntries + 1] = entry
         end
     end
@@ -515,11 +520,15 @@ local function SetSimpleBackdrop(frame, bgR, bgG, bgB, bgA, borderR, borderG, bo
         frame._bg = surface.background
         local border = {}
         function border:SetColorTexture(r, g, b, a)
-            surface:SetColors({r, g, b, a or 1}, {surface.background:GetVertexColor()})
+            if surface.SetBorderColor then
+                surface:SetBorderColor(r, g, b, a)
+            else
+                surface:SetColors({r, g, b, a}, {surface.background:GetVertexColor()})
+            end
         end
         frame._border = {border}
         frame.SetBackdropColor = function(self, r, g, b, a)
-            self._bg:SetColorTexture(r, g, b, a or 1)
+            self._bg:SetColorTexture(r, g, b, a)
         end
         frame.SetBackdropBorderColor = function(_, r, g, b, a)
             border:SetColorTexture(r, g, b, a)
@@ -1347,7 +1356,12 @@ local function BuildOverridePanel(parent)
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    panel:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    panel:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
+    end)
 
     local closeBtn = SkinBase.CreateCloseButton(panel, {
         size = 20,
@@ -1528,6 +1542,10 @@ local function GetOverrideWidget(GUI, key)
             end
             ui.onChange()
         end, { description = ns.L["Show only while the buff is active. Hides the cooldown phase entirely."] })
+    elseif key == "talents" then
+        widget = GUI:CreateButton(overridePanel, ns.L["Talent Conditions"], 180, 22, function()
+            ns.CDMComposer.ShowTalentConditions(ui.state.containerKey, ui.state.entry, ui.state.entryIndex)
+        end)
     elseif key == "alertEvent" then
         widget = GUI:CreateFormDropdown(overridePanel, ns.L["Event"],
             COOLDOWN_ALERT_EVENT_OPTIONS, "event", ui.alertDB, function()
@@ -1564,6 +1582,47 @@ local function GetOverrideWidget(GUI, key)
     return widget
 end
 
+-- The floating editor reuses its widgets across spells. Bind each opening
+-- to the actual container and immutable spell identity. Apply through the
+-- spell API so clearing the last override and saving the active spec work.
+local function BindOverrideHistory(ui)
+    local history = QUI.GUI.SettingsHistory
+    if not history or not ui.state.containerDB then return end
+    local containerKey, spellID = ui.state.containerKey, ui.state.spellID
+    local spec = Helpers.GetCurrentSpecID()
+    local binding = {
+        resolve = function(container, key)
+            if GetContainerDB(containerKey) == container and Helpers.GetCurrentSpecID() == spec
+                and GetCDMSpellData() then return container, key end
+        end,
+        read = function(key)
+            local overrides = GetCDMSpellData():GetSpellOverride(containerKey, spellID)
+            if overrides then return overrides[key] end
+        end,
+        write = function(key, value)
+            local data = GetCDMSpellData()
+            if value == nil then
+                if not data:ClearSpellOverride(containerKey, spellID, key) then return false end
+            elseif not data:SetSpellOverride(containerKey, spellID, key, value) then
+                return false
+            end
+            if ovUI and ovUI.state.containerKey == containerKey and ovUI.state.spellID == spellID then
+                if key == "sizeOverride" then ovUI.sizeDB.sizeOverride = value or 0 end
+                if key == "glowColor" then ovUI.glowColorDB.glowColor = value or { ACCENT_R, ACCENT_G, ACCENT_B, 1 } end
+                for _, widget in pairs(ovUI.widgets) do
+                    if widget._syncDBKey == key and widget.Refresh then widget.Refresh() end
+                end
+            end
+            RefreshCDM()
+            C_Timer.After(0.05, RefreshPreview)
+            return true
+        end,
+    }
+    for _, proxy in ipairs({ ui.proxyDB, ui.sizeDB, ui.glowColorDB }) do
+        history.RegisterProxy(proxy, ui.state.containerDB, binding, nil, ui.state.parentRow)
+    end
+end
+
 ShowOverridePanel = function(parentRow, containerKey, entry, entryIndex)
     if not overridePanel or not entry then return end
 
@@ -1586,6 +1645,7 @@ ShowOverridePanel = function(parentRow, containerKey, entry, entryIndex)
     ui.state.containerDB = GetContainerDB(containerKey)
     ui.state.parentRow = parentRow
     ui.state.entryIndex = entryIndex
+    BindOverrideHistory(ui)
 
     local overrides = spellData:GetSpellOverride(containerKey, spellID) or {}
     ui.glowColorDB.glowColor = overrides.glowColor or { ACCENT_R, ACCENT_G, ACCENT_B, 1 }
@@ -1656,6 +1716,9 @@ ShowOverridePanel = function(parentRow, containerKey, entry, entryIndex)
     PlaceWidget(GetOverrideWidget(GUI, "size"))
 
     local containerDB = ui.state.containerDB
+    if ns.CDMTalentConditions and ns.CDMTalentConditions.Supports(containerKey, containerDB, entry) then
+        PlaceWidget(GetOverrideWidget(GUI, "talents"))
+    end
     if ns.CDMShared
         and ns.CDMShared.ShouldShowItemDisplayModeRow
         and ns.CDMShared.ShouldShowItemDisplayModeRow(entry, containerKey, containerDB) then
@@ -1982,6 +2045,14 @@ local function GetOrCreateEntryCell(index)
                 tip:AddLine(ns.L["Not added to /cdm"], 0.95, 0.6, 0.2)
             end
             local entry = self._entry
+            if entry.talentConditions ~= nil and ns.CDMTalentConditions
+                and ns.CDMTalentConditions.ForEntry(activeContainer, entry) ~= nil then
+                if MeetsTalentConditions(entry) then
+                    tip:AddLine(ns.L["Talent conditions met."], 0.5, 1, 0.65)
+                else
+                    tip:AddLine(ns.L["Hidden by talent conditions."], 1, 0.7, 0.35)
+                end
+            end
             local srcSpec = type(entry) == "table"
                 and (entry._sourceSpecID or tonumber(entry._renderSpecKey))
                 or nil
@@ -2320,6 +2391,192 @@ local function ClearActiveContainerEntries()
     return true
 end
 
+local talentEditor
+
+local function CurrentTalentEditor()
+    local panel = talentEditor
+    if not panel or not panel.entry then return end
+    if (activeContainer and panel.key ~= activeContainer)
+        or not GetCDMSpellData():IsTalentConditionTarget(panel.key, panel.index, panel.entry) then
+        panel:Hide()
+        return
+    end
+    return panel
+end
+
+local function TalentLabel(id)
+    local name = Sources and Sources.QuerySpellName and Sources.QuerySpellName(id)
+    if issecretvalue and issecretvalue(name) then name = nil end
+    return name and (name .. " (" .. id .. ")") or string.format(ns.L["Spell #%s"], id)
+end
+
+local function BuildTalentEditor()
+    local GUI = QUI.GUI
+    local panel = CreateFrame("Frame", "QUI_CDMTalentEditor", UIParent, "BackdropTemplate")
+    panel:SetSize(428, 366)
+    panel:SetPoint("CENTER")
+    panel:SetClampedToScreen(true)
+    panel:SetFrameStrata("FULLSCREEN_DIALOG")
+    panel:SetFrameLevel(500)
+    panel:EnableMouse(true)
+    local r, g, b = GetChromeBgPanel()
+    SetSimpleBackdrop(panel, r, g, b, 0.99, ACCENT_R, ACCENT_G, ACCENT_B, 0.8)
+    tinsert(UISpecialFrames, "QUI_CDMTalentEditor")
+
+    local function Label(parent, y, right)
+        local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if SkinBase and SkinBase.SkinFontString then
+            SkinBase.SkinFontString(fs, { fontOnly = true, font = GetChromeFont(), outline = "" })
+        end
+        fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, y)
+        fs:SetPoint("RIGHT", parent, "RIGHT", -right, 0)
+        fs:SetJustifyH("LEFT")
+        fs:SetTextColor(1, 1, 1)
+        return fs
+    end
+
+    panel.title = Label(panel, -12, 12)
+    panel.title:SetWordWrap(false)
+    panel.title:SetTextColor(ACCENT_R, ACCENT_G, ACCENT_B)
+    Label(panel, -36, 12):SetText(ns.L["Show this icon and play its alerts only when all required talents are selected and all excluded talents are absent."])
+    local picker = GUI:CreateFormDropdown(panel, nil, {}, "talent", { _quiTransientOptionsProxy = true }, nil, nil, {
+        searchable = true, placeholder = ns.L["Search talents by name or spell ID"],
+    })
+    picker:SetPoint("TOPLEFT", 12, -70)
+    picker:SetWidth(404)
+    panel.picker = picker
+    local scroll, content = CreateScrollArea(panel, 404, 136)
+    scroll:SetPoint("TOPLEFT", 12, -144)
+    panel.status = Label(panel, -290, 12)
+    local rows = {}
+
+    local function UpdatePicker()
+        local states, visible = ns.CDMTalentConditions.GetStates()
+        if states == panel.states then return end
+        panel.states = states or {}
+        local options = {}
+        for id in pairs(visible or {}) do
+            local selected = panel.states[id]
+            options[#options + 1] = { value = id, text = TalentLabel(id) .. (selected and ("  • " .. ns.L["Selected"]) or "") }
+        end
+        table.sort(options, function(a, b) return a.text < b.text end)
+        -- SetOptions updates the button, but an expanded search menu owns
+        -- its own rows. Close that menu when replacing its backing list.
+        picker:Hide()
+        if not (visible and visible[picker.GetValue()]) then picker:SetValue(nil, true) end
+        picker:SetOptions(options)
+        picker:Show()
+    end
+
+    local function Redraw()
+        UpdatePicker()
+        for _, row in ipairs(rows) do row:Hide() end
+        local draft = panel.draft
+        local matches, problem = ns.CDMTalentConditions.Check(draft)
+        if panel.malformed then problem = "invalid" end
+        local ids = {}
+        if problem ~= "invalid" then
+            for id in pairs(draft) do ids[#ids + 1] = id end
+            table.sort(ids)
+        end
+        for i, id in ipairs(ids) do
+            local row = rows[i]
+            if not row then
+                row = CreateFrame("Frame", nil, content)
+                row:SetPoint("TOPLEFT", 0, -(i - 1) * 27)
+                row:SetSize(390, 27)
+                row.label = Label(row, -6, 90)
+                row.label:SetWordWrap(false)
+                local remove = GUI:CreateButton(row, ns.L["Remove"], 80, 22, function()
+                    panel.draft[row.id] = nil
+                    Redraw()
+                end)
+                remove:SetPoint("TOPRIGHT")
+                rows[i] = row
+            end
+            row.id = id
+            local prefix = draft[id] and ns.L["Require"] or ns.L["Exclude"]
+            row.label:SetText(prefix .. "  " .. TalentLabel(id))
+            if panel.states[id] == draft[id] then
+                row.label:SetTextColor(0.5, 1, 0.65)
+            else
+                row.label:SetTextColor(1, 0.7, 0.35)
+            end
+            row:Show()
+        end
+        content:SetHeight(math_max(1, #ids * 27))
+        content._updateScroll()
+        local message
+        if problem == "invalid" then
+            message = ns.L["Invalid talent conditions. Clear them to start again."]
+        elseif problem == "choice" then
+            message = ns.L["Only one talent from a choice node can be required."]
+        elseif problem == "unknown" or not next(panel.states) then
+            message = ns.L["Talent data unavailable. Affected icons stay hidden until their talents can be checked."]
+        elseif #ids == 0 then
+            message = ns.L["No talent conditions."]
+        else
+            message = matches and ns.L["Talent conditions met."] or ns.L["Hidden by talent conditions."]
+        end
+        panel.status:SetText(message)
+        panel.save:SetEnabled(not problem)
+    end
+
+    local function Add(required)
+        UpdatePicker()
+        local id = picker.GetValue()
+        if not id or panel.states[id] == nil then
+            panel.status:SetText(ns.L["Select a talent first."])
+        elseif panel.draft[id] ~= nil then
+            panel.status:SetText(ns.L["This talent already has a condition. Remove it first."])
+        else
+            panel.draft[id] = required
+            Redraw()
+        end
+    end
+
+    GUI:CreateButton(panel, ns.L["Require"], 198, 24, function() Add(true) end):SetPoint("TOPLEFT", 12, -108)
+    GUI:CreateButton(panel, ns.L["Exclude"], 198, 24, function() Add(false) end):SetPoint("TOPRIGHT", -12, -108)
+    GUI:CreateButton(panel, ns.L["Clear All"], 108, 24, function()
+        panel.malformed = false
+        panel.draft = {}
+        Redraw()
+    end):SetPoint("BOTTOMLEFT", 12, 12)
+    GUI:CreateButton(panel, ns.L["Cancel"], 100, 24, function() panel:Hide() end):SetPoint("BOTTOMRIGHT", -120, 12)
+    panel.save = GUI:CreateButton(panel, ns.L["Save"], 100, 24, function()
+        if not InCombatLockdown() and GetCDMSpellData():SetTalentConditions(
+            panel.key, panel.index, panel.entry, panel.draft) then
+            panel:Hide()
+            RefreshEntryList()
+            RefreshPreview()
+        else
+            panel.status:SetText(ns.L["Could not save. Reopen this icon outside combat."])
+        end
+    end, "primary")
+    panel.save:SetPoint("BOTTOMRIGHT", -12, 12)
+    panel.Redraw = Redraw
+    panel.scroll = scroll
+    panel:SetScript("OnHide", function()
+        panel.entry, panel.draft, panel.states = nil, nil, nil
+    end)
+    return panel
+end
+
+function ns.CDMComposer.ShowTalentConditions(key, entry, index)
+    if InCombatLockdown() or not ns.CDMTalentConditions.Supports(key, GetContainerDB(key), entry) then return end
+    HideOverridePanel(true)
+    talentEditor = talentEditor or BuildTalentEditor()
+    local panel = talentEditor
+    panel.key, panel.entry, panel.index = key, entry, index
+    panel.title:SetText(ns.L["Talent Conditions"] .. "  —  " .. GetEntryName(entry))
+    panel.picker:SetValue(nil, true)
+    panel.malformed = entry.talentConditions ~= nil and type(entry.talentConditions) ~= "table"
+    panel.draft = type(entry.talentConditions) == "table" and CopyTable(entry.talentConditions) or {}
+    panel.Redraw()
+    panel.scroll._resetScroll()
+    panel:Show()
+end
+
 local function ShowEntryContextMenu(anchorCell, entry, entryIndex)
     if _G.QUI_EntryContextMenu then
         _G.QUI_EntryContextMenu:Hide()
@@ -2344,6 +2601,12 @@ local function ShowEntryContextMenu(anchorCell, entry, entryIndex)
             ShowOverridePanel(anchorCell, activeContainer, entry, entryIndex)
         end
     end }
+
+    if ns.CDMTalentConditions and ns.CDMTalentConditions.Supports(activeContainer, db, entry) then
+        items[#items + 1] = { label = ns.L["Talent Conditions"], action = function()
+            ns.CDMComposer.ShowTalentConditions(activeContainer, entry, entryIndex)
+        end }
+    end
 
     if isCooldown then
         local activeRowNums, rowCounts, rowMax = CountCooldownRowUsage(db)
@@ -2511,6 +2774,7 @@ RefreshEntryList = function()
     end
 
     HideOverridePanel()
+    CurrentTalentEditor()
     if _G.QUI_EntryContextMenu then _G.QUI_EntryContextMenu:Hide() end
 
     local db = GetContainerDB(activeContainer)
@@ -2653,7 +2917,8 @@ RefreshEntryList = function()
             and not IsEntryRegisteredInBlizzCDM(entry)
 
         cell._icon:SetTexture(GetEntryIcon(entry))
-        cell._icon:SetDesaturated(cell._isUnknownToPlayer)
+        local filtered = not MeetsTalentConditions(entry)
+        cell._icon:SetDesaturated(cell._isUnknownToPlayer or filtered)
         if cell._isMissingFromCDM then
             cell._icon:SetVertexColor(1, 0.25, 0.25)
             cell:SetBackdropBorderColor(1, 0.2, 0.2, 1)
@@ -2667,7 +2932,7 @@ RefreshEntryList = function()
             if cell._warnBadgeText then cell._warnBadgeText:Hide() end
         end
         cell._icon:Show()
-        cell:SetAlpha(cell._isUnknownToPlayer and 0.6 or 1)
+        cell:SetAlpha((cell._isUnknownToPlayer or filtered) and 0.6 or 1)
 
         cell:SetScript("OnDragStart", function()
             StartDrag(cell, cell._entryIndex, rowNum)
@@ -2704,6 +2969,7 @@ RefreshEntryList = function()
     local rowEntries = {}
     local overflowEntries = {}
     local cooldownDormantEntries = {}
+    local filteredEntries = {}
     if isCooldown and #activeRowNums > 0 then
         for i, entry in ipairs(entries) do
             if entry and IsEntryApplicableOnCurrentPlayer(entry) then
@@ -2718,6 +2984,8 @@ RefreshEntryList = function()
                     else
                         overflowEntries[#overflowEntries + 1] = { entry = entry, idx = i }
                     end
+                elseif IsEntryUsableOnCurrentPlayer(entry) then
+                    filteredEntries[#filteredEntries + 1] = { entry = entry, idx = i }
                 else
                     cooldownDormantEntries[#cooldownDormantEntries + 1] = { entry = entry, idx = i }
                 end
@@ -2762,6 +3030,13 @@ RefreshEntryList = function()
         if #overflowEntries > 0 then
             RenderSectionHeader(string.format(ns.L["Overflow  (%d over row limits)"], #overflowEntries), false)
             for _, item in ipairs(overflowEntries) do
+                RenderEntryCell(item.entry, item.idx)
+            end
+            FinishRow()
+        end
+        if #filteredEntries > 0 then
+            RenderSectionHeader(string.format(ns.L["Hidden by Talent Conditions (%d)"], #filteredEntries), false)
+            for _, item in ipairs(filteredEntries) do
                 RenderEntryCell(item.entry, item.idx)
             end
             FinishRow()
@@ -2871,6 +3146,16 @@ local function ScheduleComposerCDMRefresh(delay)
             RefreshPreview()
         end
     end)
+end
+
+function ns.CDMComposer.IsTalentEditorOpen()
+    return talentEditor and talentEditor.entry ~= nil
+end
+
+function ns.CDMComposer.RefreshTalentConditions(refreshRuntime)
+    local panel = CurrentTalentEditor()
+    if panel then panel.Redraw() end
+    if refreshRuntime then ScheduleComposerCDMRefresh() end
 end
 
 local _CDM_SETTINGS_EVENT = "Cooldown" .. "ViewerSettings.OnDataChanged"
@@ -3537,7 +3822,12 @@ local function ShowNewContainerPopup(onCreated)
     popup:SetMovable(true)
     popup:RegisterForDrag("LeftButton")
     popup:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    popup:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    popup:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if ns.UIKit and ns.UIKit.RefreshRoundedSurfaces then
+            ns.UIKit.RefreshRoundedSurfaces(self)
+        end
+    end)
 
     local title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     if SkinBase and SkinBase.SkinFontString then SkinBase.SkinFontString(title, { fontOnly = true, font = GetChromeFont(), outline = "" }) end
@@ -3664,6 +3954,9 @@ local function ShowNewContainerPopup(onCreated)
     })
 
     newContainerPopup = popup
+    if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+        ns.UIKit.ScheduleRefreshRoundedSurfaces(popup)
+    end
     popup:Show()
 end
 
@@ -4036,6 +4329,9 @@ local function BuildComposerLayout(host)
     end
     host._composerLayout = frame
     composerFrame = frame
+    frame:HookScript("OnHide", function()
+        if talentEditor then talentEditor:Hide() end
+    end)
 
     local function FitToHost()
         local sw = scroll:GetWidth() or 0

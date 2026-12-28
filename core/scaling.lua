@@ -17,7 +17,39 @@ local issecretvalue = issecretvalue
 local GetPhysicalScreenSize = GetPhysicalScreenSize
 local GetScreenWidth, GetScreenHeight = GetScreenWidth, GetScreenHeight
 
-local cachedPhysicalHeight = select(2, GetPhysicalScreenSize())
+local INVALID_SCALE = 0 / 0
+local cachedPhysicalHeight = select(2, GetPhysicalScreenSize()) or 0
+local cachedPixelPerfectScale = (cachedPhysicalHeight > 0) and (768 / cachedPhysicalHeight) or 1
+local cachedUIParentScale = INVALID_SCALE
+local cachedUIParentPixelSize = 1
+local cachedLastScale = INVALID_SCALE
+local cachedLastPixelSize = 1
+
+local function RefreshPixelScaleCache()
+    cachedUIParentScale = INVALID_SCALE
+    cachedUIParentPixelSize = 1
+    cachedLastScale = INVALID_SCALE
+    cachedLastPixelSize = 1
+    cachedPixelPerfectScale = (cachedPhysicalHeight > 0) and (768 / cachedPhysicalHeight) or 1
+    if not UIParent or cachedPhysicalHeight == 0 then return end
+    local ok, val = pcall(UIParent.GetEffectiveScale, UIParent)
+    if not ok then return end
+    if issecretvalue and issecretvalue(val) then return end
+    if val and val ~= 0 then
+        cachedUIParentScale = val
+        cachedUIParentPixelSize = 768 / (cachedPhysicalHeight * val)
+    end
+end
+
+RefreshPixelScaleCache()
+
+function QUICore:InvalidatePixelScaleCache()
+    local _, physH = GetPhysicalScreenSize()
+    if physH then
+        cachedPhysicalHeight = physH
+    end
+    RefreshPixelScaleCache()
+end
 
 function QUICore:PushPixelReference(frame)
     self._pixelRefDepth = (self._pixelRefDepth or 0) + 1
@@ -37,19 +69,66 @@ function QUICore:GetPixelSize(frame)
     local ref = self._pixelRef
     if ref ~= nil then frame = ref or nil end
 
+    if not frame or frame == UIParent then
+        local getUIScale = UIParent and UIParent.GetEffectiveScale
+        if getUIScale then
+            local val2 = getUIScale(UIParent)
+            if not (issecretvalue and issecretvalue(val2)) then
+                if val2 == cachedUIParentScale then
+                    return cachedUIParentPixelSize
+                end
+                if val2 and val2 ~= 0 and cachedPhysicalHeight ~= 0 then
+                    local px = 768 / (cachedPhysicalHeight * val2)
+                    cachedUIParentScale = val2
+                    cachedUIParentPixelSize = px
+                    return px
+                end
+            end
+        end
+        return 1
+    end
+
     local es
-    if frame then
-        local ok, val = pcall(frame.GetEffectiveScale, frame)
-        if ok and not (issecretvalue and issecretvalue(val)) then es = val end
+    local getScale = frame.GetEffectiveScale
+    if getScale then
+        local ok, val = pcall(getScale, frame)
+        if ok and not (issecretvalue and issecretvalue(val)) then
+            es = val
+        end
     end
+
     if not es then
-        local ok2, val2 = pcall(UIParent.GetEffectiveScale, UIParent)
-        if ok2 and not (issecretvalue and issecretvalue(val2)) then es = val2 end
+        local getUIScale = UIParent and UIParent.GetEffectiveScale
+        if getUIScale then
+            local val2 = getUIScale(UIParent)
+            if not (issecretvalue and issecretvalue(val2)) then
+                if val2 == cachedUIParentScale then
+                    return cachedUIParentPixelSize
+                end
+                if val2 and val2 ~= 0 and cachedPhysicalHeight ~= 0 then
+                    local px = 768 / (cachedPhysicalHeight * val2)
+                    cachedUIParentScale = val2
+                    cachedUIParentPixelSize = px
+                    return px
+                end
+            end
+        end
+        return 1
     end
-    if not es then return 1 end
-    if es == 0 then return 1 end
-    if cachedPhysicalHeight == 0 then return 1 end
-    return 768 / (cachedPhysicalHeight * es)
+
+    if es == cachedUIParentScale then
+        return cachedUIParentPixelSize
+    end
+    if es == cachedLastScale then
+        return cachedLastPixelSize
+    end
+    if es == 0 or cachedPhysicalHeight == 0 then
+        return 1
+    end
+    local px = 768 / (cachedPhysicalHeight * es)
+    cachedLastScale = es
+    cachedLastPixelSize = px
+    return px
 end
 
 function QUICore:Pixels(n, frame)
@@ -218,8 +297,7 @@ local function GetUIScale(self)
 end
 
 function QUICore:GetPixelPerfectScale()
-    if cachedPhysicalHeight == 0 then return 1 end
-    return 768 / cachedPhysicalHeight
+    return cachedPixelPerfectScale
 end
 
 function QUICore:GetSmartDefaultScale()
@@ -228,20 +306,17 @@ function QUICore:GetSmartDefaultScale()
     return 1.0
 end
 
-local function DeferUIScaleToRegen(self)
-    if not self._UIScalePending then
-        self._UIScalePending = true
-        self:RegisterEvent('PLAYER_REGEN_ENABLED', function()
-            self._UIScalePending = nil
-            self:UnregisterEvent('PLAYER_REGEN_ENABLED')
-            self:ApplyUIScale()
-        end)
-    end
+local function ApplyDeferredUIScale()
+    QUICore:ApplyUIScale()
+end
+
+local function DeferUIScaleToRegen()
+    ns.CombatQueue.Enqueue("QUICore.UIScale", ApplyDeferredUIScale, "immediate", true)
 end
 
 function QUICore:ApplyUIScale()
     if InCombatLockdown() and not ns._inInitSafeWindow then
-        DeferUIScaleToRegen(self)
+        DeferUIScaleToRegen()
         return
     end
 
@@ -255,12 +330,13 @@ function QUICore:ApplyUIScale()
 
     local success = ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", scaleToApply)
     if not success then
-        DeferUIScaleToRegen(self)
+        DeferUIScaleToRegen()
         return
     end
 
     self.uiscale = UIParent:GetScale()
     self.screenWidth, self.screenHeight = GetScreenWidth(), GetScreenHeight()
+    RefreshPixelScaleCache()
     self:RefreshAllFonts()
     local UIKit = ns.UIKit
     if UIKit then
@@ -276,7 +352,8 @@ function QUICore:PixelScaleChanged(event)
     if event == 'UI_SCALE_CHANGED' or event == 'DISPLAY_SIZE_CHANGED' then
         self.physicalWidth, self.physicalHeight = GetPhysicalScreenSize()
         self.resolution = format('%dx%d', self.physicalWidth, self.physicalHeight)
-        cachedPhysicalHeight = self.physicalHeight
+        cachedPhysicalHeight = self.physicalHeight or 0
+        RefreshPixelScaleCache()
     end
     self:ApplyUIScale()
 end
@@ -284,7 +361,8 @@ end
 function QUICore:InitializePixelPerfect()
     self.physicalWidth, self.physicalHeight = GetPhysicalScreenSize()
     self.resolution = format('%dx%d', self.physicalWidth, self.physicalHeight)
-    cachedPhysicalHeight = self.physicalHeight
+    cachedPhysicalHeight = self.physicalHeight or 0
+    RefreshPixelScaleCache()
     self:RegisterEvent('UI_SCALE_CHANGED', 'PixelScaleChanged')
     self:RegisterEvent('DISPLAY_SIZE_CHANGED', 'PixelScaleChanged')
 end

@@ -10,7 +10,8 @@ local ROW_GAP = 3
 local container
 local rows = {}
 local tracked = {}
-local inCombat = false
+local healerUnits = {}
+local healerEventFrames = {}
 
 local function Cfg()
     local s = GetSettings()
@@ -102,15 +103,109 @@ local function UpdateBar(unit)
     ns.SafeCallMethod("sink-forward", row.bar, "SetValue", curPower)
 end
 
-local function RebuildRoster()
-    if InCombatLockdown() then return end
-    EnsureContainer()
-    wipe(tracked)
-
-    if not Enabled() then
-        container:Hide()
+local function OnHealerPowerEvent(_, event, unit, powerType)
+    if Helpers.IsSecretValue(unit) or not unit or not tracked[unit] then return end
+    if event == "UNIT_POWER_UPDATE" and not Helpers.IsSecretValue(powerType)
+        and powerType ~= nil and powerType ~= "MANA" then
         return
     end
+    UpdateBar(unit)
+end
+
+local function SyncHealerPowerEvents(count)
+    for i = 1, #healerEventFrames do
+        healerEventFrames[i]:UnregisterAllEvents()
+    end
+    if count <= 0 then return end
+
+    -- RegisterUnitEvent accepts at most 2 unit tokens per frame; 3 frames
+    -- cover MAX_HEALERS (5) with zero non-healer wakeups.
+    local frameIdx = 0
+    local i = 1
+    while i <= count do
+        frameIdx = frameIdx + 1
+        local uf = healerEventFrames[frameIdx]
+        if not uf then
+            uf = CreateFrame("Frame")
+            uf:SetScript("OnEvent", OnHealerPowerEvent)
+            healerEventFrames[frameIdx] = uf
+        end
+        local u1 = healerUnits[i]
+        local u2 = healerUnits[i + 1]
+        if uf.RegisterUnitEvent then
+            if u2 then
+                uf:RegisterUnitEvent("UNIT_POWER_UPDATE", u1, u2)
+                uf:RegisterUnitEvent("UNIT_MAXPOWER", u1, u2)
+            else
+                uf:RegisterUnitEvent("UNIT_POWER_UPDATE", u1)
+                uf:RegisterUnitEvent("UNIT_MAXPOWER", u1)
+            end
+        else
+            uf:RegisterEvent("UNIT_POWER_UPDATE")
+            uf:RegisterEvent("UNIT_MAXPOWER")
+        end
+        i = i + 2
+    end
+end
+
+local RebuildRoster
+
+local function QueueRebuild()
+    ns.CombatQueue.Enqueue("HealerMana.Roster", RebuildRoster, "deferred")
+end
+
+RebuildRoster = function()
+    if not Enabled() then
+        wipe(tracked)
+        wipe(healerUnits)
+        SyncHealerPowerEvents(0)
+        if InCombatLockdown() then
+            QueueRebuild()
+        else
+            ns.CombatQueue.Cancel("HealerMana.Roster")
+            if container then container:Hide() end
+        end
+        return
+    end
+
+    if InCombatLockdown() then
+        -- Unregister stale healer unit events immediately even during combat;
+        -- defer only protected layout/container mutations until PLAYER_REGEN_ENABLED.
+        local kept = 0
+        for i = 1, #healerUnits do
+            local unit = healerUnits[i]
+            local keepUnit = false
+            if UnitExists(unit) then
+                local role = UnitGroupRolesAssigned(unit)
+                -- @secret-policy: keep-tracked — unreadable combat role keeps existing healer tracked until post-combat rebuild
+                if Helpers.IsSecretValue(role) then
+                    keepUnit = true
+                elseif role == "HEALER" then
+                    keepUnit = true
+                end
+            end
+            if keepUnit then
+                kept = kept + 1
+                healerUnits[kept] = unit
+            else
+                tracked[unit] = nil
+            end
+        end
+        for i = kept + 1, #healerUnits do
+            healerUnits[i] = nil
+        end
+        if kept == 0 then
+            wipe(tracked)
+        end
+        SyncHealerPowerEvents(kept)
+        QueueRebuild()
+        return
+    end
+    ns.CombatQueue.Cancel("HealerMana.Roster")
+    wipe(tracked)
+    wipe(healerUnits)
+
+    EnsureContainer()
 
     local units = {}
     if IsInRaid() then
@@ -129,6 +224,7 @@ local function RebuildRoster()
         if UnitExists(unit) and role == "HEALER" then
             shown = shown + 1
             tracked[unit] = shown
+            healerUnits[shown] = unit
             local row = rows[shown]
             SetRowName(row, unit)
             row:Show()
@@ -136,6 +232,8 @@ local function RebuildRoster()
         end
     end
     for i = shown + 1, MAX_HEALERS do rows[i]:Hide() end
+
+    SyncHealerPowerEvents(shown)
 
     if shown > 0 then
         container:SetHeight(shown * (BAR_H + ROW_GAP) + 12)
@@ -150,24 +248,18 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("GROUP_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("PLAYER_REGEN_DISABLED")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:RegisterEvent("UNIT_POWER_UPDATE")
-frame:RegisterEvent("UNIT_MAXPOWER")
-frame:SetScript("OnEvent", function(_, event, arg1)
-    if event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" then
-        if arg1 and tracked[arg1] then UpdateBar(arg1) end
-    elseif event == "PLAYER_REGEN_DISABLED" then
-        inCombat = true
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        inCombat = false
-        RebuildRoster()
-    else
-        RebuildRoster()
-    end
-end)
+frame:SetScript("OnEvent", RebuildRoster)
 
 ns.RefreshHealerMana = RebuildRoster
+
+if ns.Registry then
+    ns.Registry:Register("healerMana", {
+        refresh = ns.RefreshHealerMana,
+        priority = 30,
+        group = "qol",
+        importCategories = { "qol" },
+    })
+end
 
 local previewActive = false
 ns.ToggleHealerManaPreview = function(show)

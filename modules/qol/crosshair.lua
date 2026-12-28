@@ -13,7 +13,7 @@ local eventFrame = CreateFrame("Frame")
 local eventRegistrationState = {}
 local UpdateEventRegistrations
 
-local GetSettings = Helpers.CreateDBGetter("crosshair")
+local GetSettings = Helpers.CreateDBGetter("crosshair", true)
 
 local IsOutOfMeleeRange = function() return ns.RangeUtils.IsOutOfMeleeRange() end
 local IsOutOfMidRange = function() return ns.RangeUtils.IsOutOfMidRange() end
@@ -71,22 +71,45 @@ local function StopRangeCheckTicker()
     end
 end
 
+local function HasValidTarget()
+    if not UnitExists then return false end
+    local ok, exists
+    if ns.SafeCall then
+        ok, exists = ns.SafeCall("secret-probe", UnitExists, "target")
+    else
+        ok, exists = true, UnitExists("target")
+    end
+    if not ok or (Helpers and Helpers.IsSecretValue and Helpers.IsSecretValue(exists)) then
+        return false
+    end
+    return exists == true
+end
+
+local function ShouldRunRangeTicker(settings, inCombat)
+    if not settings or not settings.enabled or not settings.changeColorOnRange then
+        return false
+    end
+    if (settings.onlyInCombat or settings.rangeColorInCombatOnly or settings.hideUntilOutOfRange) and not inCombat then
+        return false
+    end
+    if not HasValidTarget() then
+        return false
+    end
+    return true
+end
+
 local function PerformRangeUpdate()
     local settings = GetSettings()
-    if not settings or not settings.enabled or not settings.changeColorOnRange then
-        StopRangeCheckTicker()
-        return
-    end
-
     local inCombat = InCombatLockdown()
 
-    if settings.rangeColorInCombatOnly and not inCombat then
-        if isOutOfRange or isOutOfMidRange then
+    if not ShouldRunRangeTicker(settings, inCombat) then
+        StopRangeCheckTicker()
+        if settings and (isOutOfRange or isOutOfMidRange) then
             isOutOfRange = false
             isOutOfMidRange = false
             ApplyCrosshairColor(settings, false, false)
         end
-        if settings.hideUntilOutOfRange and crosshairFrame then
+        if settings and settings.hideUntilOutOfRange and crosshairFrame then
             crosshairFrame:Hide()
         end
         return
@@ -114,27 +137,35 @@ local function PerformRangeUpdate()
     end
 end
 
-local function UpdateRangeChecking()
-    if not crosshairFrame then return end
+local function UpdateRangeChecking(forceInCombat)
+    if not crosshairFrame then
+        StopRangeCheckTicker()
+        return
+    end
 
     local settings = GetSettings()
     if settings and settings.enabled and settings.changeColorOnRange then
-        StopRangeCheckTicker()
-        rangeCheckTicker = C_Timer.NewTicker(RANGE_CHECK_INTERVAL, PerformRangeUpdate)
-
-        local inCombat = InCombatLockdown()
-
+        local inCombat
+        if forceInCombat == nil then
+            inCombat = InCombatLockdown()
+        else
+            inCombat = forceInCombat
+        end
         local meleeCheck = settings.enableMeleeRangeCheck ~= false
         local midCheck = settings.enableMidRangeCheck == true
 
-        if settings.rangeColorInCombatOnly and not inCombat then
-            isOutOfRange = false
-            isOutOfMidRange = false
-            ApplyCrosshairColor(settings, false, false)
-        else
+        if ShouldRunRangeTicker(settings, inCombat) then
+            if not rangeCheckTicker then
+                rangeCheckTicker = C_Timer.NewTicker(RANGE_CHECK_INTERVAL, PerformRangeUpdate)
+            end
             isOutOfRange = meleeCheck and IsOutOfMeleeRange() or false
             isOutOfMidRange = midCheck and IsOutOfMidRange() or false
             ApplyCrosshairColor(settings, isOutOfRange, isOutOfMidRange)
+        else
+            StopRangeCheckTicker()
+            isOutOfRange = false
+            isOutOfMidRange = false
+            ApplyCrosshairColor(settings, false, false)
         end
 
         if settings.hideUntilOutOfRange then
@@ -216,13 +247,7 @@ local function UpdateCrosshair()
     horizLine:SetSize(size * 2, thickness)
     vertLine:SetSize(thickness, size * 2)
 
-    if settings.changeColorOnRange then
-        local meleeCheck = settings.enableMeleeRangeCheck ~= false
-        local midCheck = settings.enableMidRangeCheck == true
-        isOutOfRange = meleeCheck and IsOutOfMeleeRange() or false
-        isOutOfMidRange = midCheck and IsOutOfMidRange() or false
-        ApplyCrosshairColor(settings, isOutOfRange, isOutOfMidRange)
-    else
+    if not settings.changeColorOnRange then
         local r = settings.r or 1
         local g = settings.g or 0.949
         local b = settings.b or 0
@@ -246,32 +271,37 @@ end
 
 local function OnCombatStart()
     local settings = GetSettings()
-    if settings and settings.enabled and settings.onlyInCombat then
-        if crosshairFrame then
-            crosshairFrame:Show()
-            UpdateRangeChecking()
-        end
+    if not settings or not settings.enabled then return end
+    local hideUntilOOR = settings.changeColorOnRange and settings.hideUntilOutOfRange
+    if settings.onlyInCombat and crosshairFrame and not hideUntilOOR then
+        crosshairFrame:Show()
+    end
+    if settings.changeColorOnRange then
+        UpdateRangeChecking(true)
     end
 end
 
 local function OnCombatEnd()
     local settings = GetSettings()
-    if settings and settings.onlyInCombat then
-        if crosshairFrame then
-            crosshairFrame:Hide()
-            crosshairFrame:SetScript("OnUpdate", nil)
-        end
+    if not settings then
+        StopRangeCheckTicker()
+        return
+    end
+    if settings.onlyInCombat and crosshairFrame then
+        crosshairFrame:Hide()
+        crosshairFrame:SetScript("OnUpdate", nil)
+    end
+    if settings.onlyInCombat or settings.rangeColorInCombatOnly or settings.hideUntilOutOfRange then
+        UpdateRangeChecking(false)
     end
 end
 
 local function OnTargetChanged()
     local settings = GetSettings()
     if settings and settings.enabled and settings.changeColorOnRange then
-        local meleeCheck = settings.enableMeleeRangeCheck ~= false
-        local midCheck = settings.enableMidRangeCheck == true
-        isOutOfRange = meleeCheck and IsOutOfMeleeRange() or false
-        isOutOfMidRange = midCheck and IsOutOfMidRange() or false
-        ApplyCrosshairColor(settings, isOutOfRange, isOutOfMidRange)
+        UpdateRangeChecking()
+    else
+        StopRangeCheckTicker()
     end
 end
 

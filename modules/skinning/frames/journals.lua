@@ -19,7 +19,16 @@ local BLACK_TEXT_STYLE = { color = { 0, 0, 0, 1 } }
 -- Keep visual styling live in combat. Only changes to protected frame
 -- geometry wait for combat end; native spell actions and handlers stay intact.
 local pendingPlayerSpellsStyles = {}
-local playerSpellsCombatFrame
+
+local function ApplyPendingPlayerSpellsStyles()
+    local pending = pendingPlayerSpellsStyles
+    pendingPlayerSpellsStyles = {}
+    if not IsSettingEnabled("skinSpellBook") then return end
+    for owner, queued in pairs(pending) do
+        for apply in pairs(queued) do apply(owner) end
+    end
+end
+
 local function DeferPlayerSpellsStyle(callback, frame)
     local callbacks = pendingPlayerSpellsStyles[frame]
     if not callbacks then
@@ -27,20 +36,7 @@ local function DeferPlayerSpellsStyle(callback, frame)
         pendingPlayerSpellsStyles[frame] = callbacks
     end
     callbacks[callback] = true
-    if not playerSpellsCombatFrame then
-        playerSpellsCombatFrame = CreateFrame("Frame")
-        playerSpellsCombatFrame:SetScript("OnEvent", function(self)
-            if InCombatLockdown() then return end
-            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            local pending = pendingPlayerSpellsStyles
-            pendingPlayerSpellsStyles = {}
-            if not IsSettingEnabled("skinSpellBook") then return end
-            for owner, queued in pairs(pending) do
-                for apply in pairs(queued) do apply(owner) end
-            end
-        end)
-    end
-    playerSpellsCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("PlayerSpellsSkin", ApplyPendingPlayerSpellsStyles, "deferred")
 end
 
 local function GetSpellBookFrame(frame)
@@ -512,13 +508,22 @@ local function RefreshPlayerSpells()
     SkinPlayerSpellsText(frame)
 end
 _G.QUI_RefreshSpellBookColors = RefreshPlayerSpells
-if ns.Registry then
-    ns.Registry:Register("skinSpellBook", {
-        refresh = RefreshPlayerSpells,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local spellBookRefreshDef = {
+    refresh = RefreshPlayerSpells,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinSpellBook", spellBookRefreshDef, {
+        addons = "Blizzard_PlayerSpells",
+        isLoaded = function()
+            return (_G.PlayerSpellsFrame ~= nil and SkinBase.IsSkinned(_G.PlayerSpellsFrame))
+                or (_G.SpellBookFrame ~= nil and SkinBase.IsSkinned(_G.SpellBookFrame))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinSpellBook", spellBookRefreshDef)
 end
 
 local function SkinEncounterJournalTextFrame(frame)
@@ -1418,7 +1423,7 @@ local function SkinEncounterJournalContents(frame)
 end
 
 local function SkinEncounterJournal()
-    if not IsSettingEnabled("skinEncounterJournal") then return end
+    if not IsSettingEnabled("skinEncounterJournal") then return false end
     local frame = _G.EncounterJournal
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinEncounterJournal) then return end
@@ -1453,13 +1458,21 @@ local function RefreshEncounterJournal()
     SkinEncounterJournalText(frame)
 end
 _G.QUI_RefreshEncounterJournalColors = RefreshEncounterJournal
-if ns.Registry then
-    ns.Registry:Register("skinEncounterJournal", {
-        refresh = RefreshEncounterJournal,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local encounterJournalRefreshDef = {
+    refresh = RefreshEncounterJournal,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinEncounterJournal", encounterJournalRefreshDef, {
+        addons = "Blizzard_EncounterJournal",
+        isLoaded = function()
+            return _G.EncounterJournal ~= nil and SkinBase.IsSkinned(_G.EncounterJournal)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinEncounterJournal", encounterJournalRefreshDef)
 end
 
 local function LockCollectionsScrollBox(scrollBox)
@@ -1970,15 +1983,23 @@ local function RefreshCollections()
     StyleCollectionsControls()
 end
 _G.QUI_RefreshCollectionsColors = RefreshCollections
-if ns.Registry then
-    ns.Registry:Register("skinCollections", {
-        refresh = RefreshCollections,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local collectionsRefreshDef = {
+    refresh = RefreshCollections,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinCollections", collectionsRefreshDef, {
+        addons = "Blizzard_Collections",
+        isLoaded = function()
+            return _G.CollectionsJournal ~= nil and SkinBase.IsSkinned(_G.CollectionsJournal)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinCollections", collectionsRefreshDef)
 end
 
-SkinBase.OnAddOnLoaded("Blizzard_PlayerSpells",     SkinPlayerSpells,     0)
-SkinBase.OnAddOnLoaded("Blizzard_EncounterJournal", SkinEncounterJournal, 0)
-SkinBase.OnAddOnLoaded("Blizzard_Collections",      SkinCollections,      0)
+SkinBase.OnAddOnLoaded("Blizzard_PlayerSpells",     SkinPlayerSpells,     0, { settingKey = "skinSpellBook", deferInCombat = false })
+SkinBase.OnAddOnLoaded("Blizzard_EncounterJournal", SkinEncounterJournal, 0, { settingKey = "skinEncounterJournal" })
+SkinBase.OnAddOnLoaded("Blizzard_Collections",      SkinCollections,      0, { settingKey = "skinCollections" })

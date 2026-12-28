@@ -18,10 +18,15 @@ end
 
 function ScanMail.OnMailClosed()
     atMailbox = false
+    hasDirty = false
 end
 
 function ScanMail.MarkDirty()
     hasDirty = true
+end
+
+function ScanMail.IsDirty()
+    return hasDirty and atMailbox
 end
 
 function ScanMail.Drain()
