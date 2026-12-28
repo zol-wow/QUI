@@ -1925,6 +1925,10 @@ function C_BattleNet.IsFriendTagSupportedForCurrentGameType(friendTag, ...) end
 ---@param ... any
 ---@return boolean isOnSameRealm
 function C_BattleNet.IsGameAccountOnSameRealm(id, ...) end
+---@param bnetAccountID? number
+---@param ... any
+---@return boolean isSelf
+function C_BattleNet.IsSelf(bnetAccountID, ...) end
 ---@param searchInfo? any
 ---@param ... any
 ---@return table friendsData
