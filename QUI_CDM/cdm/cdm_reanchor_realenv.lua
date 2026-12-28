@@ -80,14 +80,14 @@ local function _ResolveCountdownFontString(cd)
     if fs then return fs end
     if cd.GetCountdownFontString then
         local ok, got = ns.SafeCallMethod("best-effort-style", cd, "GetCountdownFontString")
-        if ok and got and not _issecretvalue(got) then fs = got end
+        if ok and not _issecretvalue(got) and got then fs = got end
     end
     if not fs and cd.GetRegions then
         local ok, regions = ns.SafeCall("best-effort-style", _CollectRegions, cd)
         if ok and type(regions) == "table" then
             for i = 1, #regions do
                 local region = regions[i]
-                if region and not _issecretvalue(region)
+                if not _issecretvalue(region) and region
                     and region.GetObjectType and region:GetObjectType() == "FontString" then
                     fs = region
                     break
@@ -130,6 +130,10 @@ local function _ResolveStackText(frame)
     end
     return nil, nil
 end
+
+-- Let the settings picker resolve the same regions the decorator styles.
+CDMReanchorRealEnv.ResolveStackText = _ResolveStackText
+CDMReanchorRealEnv.ResolveCountdownFontString = _ResolveCountdownFontString
 
 local _stackTextAlpha = setmetatable({}, { __mode = "k" })
 
@@ -179,7 +183,7 @@ local function _StyleStackText(frame, rowConfig, baseFont, outline)
         return
     end
     local font = baseFont
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
     if LSM and rowConfig.stackFont and rowConfig.stackFont ~= "" then
         font = LSM:Fetch("font", rowConfig.stackFont) or font
     end
@@ -260,7 +264,7 @@ local function _BarReskinWork(live, settings)
         bar:SetPoint("BOTTOMRIGHT", live, "BOTTOMRIGHT", -1, 1)
     end
 
-    local LSM = ns.LSM
+    local LSM = ns.MediaCache or ns.LSM
     if bar.SetStatusBarTexture and LSM and LSM.Fetch then
         local tex = LSM:Fetch("statusbar", settings.texture or "Quazii v5")
             or LSM:Fetch("statusbar", "Quazii v5")
@@ -404,7 +408,7 @@ function CDMReanchorRealEnv.BuildEnv(ctx)
         end
         if generalFont then
             local durationFont = generalFont
-            local LSM = ns.LSM
+            local LSM = ns.MediaCache or ns.LSM
             if LSM and rowConfig.durationFont and rowConfig.durationFont ~= "" then
                 durationFont = LSM:Fetch("font", rowConfig.durationFont) or durationFont
             end

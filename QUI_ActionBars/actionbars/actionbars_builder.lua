@@ -103,6 +103,16 @@ function EnsureOwnedActionButton(container, barKey, btnName, index)
                 self:ClearTypeOverlay()
             end
         end
+        -- OnEnter forces UpdateAction(true), re-registering the button for range
+        -- events. The template uses this event only to recolor HotKey. QUI
+        -- handles it separately in UsabilityCheckFrameOnEvent to tint the icon.
+        local blizzardOnEvent = btn.OnEvent
+        if type(blizzardOnEvent) == "function" then
+            btn.OnEvent = function(self, event, ...)
+                if event == "ACTION_RANGE_CHECK_UPDATE" then return end
+                return blizzardOnEvent(self, event, ...)
+            end
+        end
         local blizzardPingUpdate = btn.UpdatePingAttributes
         if type(blizzardPingUpdate) == "function" then
             btn.UpdatePingAttributes = function(self)
@@ -513,26 +523,12 @@ function BuildBar(barKey)
         if not ActionBarsOwned._microLayoutHooked then
             ActionBarsOwned._microLayoutHooked = true
 
-            local microCombatLayoutPending = false
             local microLayoutQueued = false
             local function ApplyMicroLayout()
                 microLayoutQueued = false
                 if not ActionBarsOwned.initialized or ActionBarsOwned._microOwnedByUI then return end
                 if InCombatLockdown() then
-                    if not microCombatLayoutPending then
-                        microCombatLayoutPending = true
-                        local f = ActionBarsOwned._microLayoutFrame
-                        if not f then
-                            f = CreateFrame("Frame")
-                            ActionBarsOwned._microLayoutFrame = f
-                        end
-                        f:RegisterEvent("PLAYER_REGEN_ENABLED")
-                        f:SetScript("OnEvent", function(self)
-                            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                            microCombatLayoutPending = false
-                            ApplyMicroLayout()
-                        end)
-                    end
+                    ns.CombatQueue.Enqueue("ActionBars.MicroLayout", ApplyMicroLayout, "immediate")
                 else
                     LayoutNativeButtons("microbar")
                 end
@@ -555,14 +551,7 @@ function BuildBar(barKey)
                 end
 
                 if needsReparent and InCombatLockdown() then
-                    if not ActionBarsOwned._microDeferPending then
-                        ActionBarsOwned._microDeferPending = true
-                        ns.Addon:RegisterEvent("PLAYER_REGEN_ENABLED", function()
-                            ns.Addon:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                            ActionBarsOwned._microDeferPending = false
-                            ReclaimMicroButtons()
-                        end)
-                    end
+                    ns.CombatQueue.Enqueue("ActionBars.MicroReclaim", ReclaimMicroButtons, "immediate")
                     return
                 end
 

@@ -114,15 +114,20 @@ ProviderPanels:RegisterAfterLoad(function(ctx)
         end
 
         if not page or page == "general" then
+            local function RefreshScanners()
+                if ns.Storage and ns.Storage.RefreshAltsEvents then
+                    ns.Storage.RefreshAltsEvents()
+                end
+            end
             L.headerAt(ns.L["Scanners"])
             local s2 = L.sectionAt()
-            local repW = GUI:CreateFormCheckbox(s2.frame, nil, "reputations", alts.scanners, NoRefresh,
+            local repW = GUI:CreateFormCheckbox(s2.frame, nil, "reputations", alts.scanners, RefreshScanners,
                 { description = ns.L["Track faction standings on this character."] })
-            local weekW = GUI:CreateFormCheckbox(s2.frame, nil, "weeklies", alts.scanners, NoRefresh,
+            local weekW = GUI:CreateFormCheckbox(s2.frame, nil, "weeklies", alts.scanners, RefreshScanners,
                 { description = ns.L["Track Great Vault, M+ rating, and keystone."] })
             s2.AddRow(row(s2.frame, ns.L["Reputations"], repW), row(s2.frame, ns.L["Weeklies"], weekW))
 
-            local lockW = GUI:CreateFormCheckbox(s2.frame, nil, "lockouts", alts.scanners, NoRefresh,
+            local lockW = GUI:CreateFormCheckbox(s2.frame, nil, "lockouts", alts.scanners, RefreshScanners,
                 { description = ns.L["Track saved instances."] })
             s2.AddRow(row(s2.frame, ns.L["Lockouts"], lockW))
             L.closeSection(s2)

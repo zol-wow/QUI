@@ -16,6 +16,10 @@ function ScanCurrencies.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanCurrencies.IsDirty()
+    return hasDirty
+end
+
 function ScanCurrencies.Drain()
     if not hasDirty then return false end
     local rec = Storage.Store.GetCurrentCharacter()

@@ -723,6 +723,26 @@ local function GetCachedWarlockPresence()
     return snapshotCache.hasWarlock
 end
 
+-- Lockdown blocks Hide(), and an alpha-0 secure button still takes clicks, so
+-- every secure click target needs a driver that hides it on combat entry.
+local function RegisterCombatHide(frame)
+    if frame.hidesInCombat == true or not RegisterStateDriver or InCombatLockdown() then return end
+    frame.hidesInCombat = true
+    RegisterStateDriver(frame, "visibility", "[combat] hide; ignore")
+end
+
+local function UnregisterCombatHide(frame)
+    if frame.hidesInCombat ~= true or InCombatLockdown() then return end
+    frame.hidesInCombat = nil
+    -- UnregisterStateDriver only clears the condition; the driver manager would
+    -- keep polling every button a rebuild retires.
+    if _G.UnregisterAttributeDriver then
+        _G.UnregisterAttributeDriver(frame)
+    else
+        UnregisterStateDriver(frame, "visibility")
+    end
+end
+
 local function ConfigureButtonClickAction(button, buttonType, data, showGlow)
     if not button or not button.click or not data then return end
     button.selectedItemID = data.itemID
@@ -743,6 +763,7 @@ local function ConfigureButtonClickAction(button, buttonType, data, showGlow)
             button.click:SetAttribute("macrotext1", "/use " .. useToken)
         end
     end
+    RegisterCombatHide(button.click)
     button.click:Show()
     button.countText:SetText(data.count and data.count > 0 and tostring(data.count) or "")
     if data.icon then
@@ -828,13 +849,23 @@ ConsumablesFrame:SetSize(DEFAULT_BUTTON_SIZE * 6 + BUTTON_SPACING * 5, DEFAULT_B
 ConsumablesFrame:Hide()
 ConsumablesFrame.buttons = {}
 
-local consumableCombatDeferFrame
 local hideConsumablesAfterCombat = false
 local showConsumablesAfterCombat = false
+local refreshConsumablesAfterCombat = false
+local ShowConsumablesStandalone
+local RebuildShownConsumablesFrame
+
+-- Lockdown masks the frame instead of hiding it. The insecure Close button has
+-- to go with it, or an unseen click ends the display session.
+local function SetConsumablesMasked(masked)
+    ConsumablesFrame:SetAlpha(masked and 0 or 1)
+    ConsumablesFrame.closeButton:SetShown(not masked)
+end
 
 local function HideConsumablesFrameNow()
     if not ConsumablesFrame then return end
-    ConsumablesFrame:SetAlpha(1)
+    refreshConsumablesAfterCombat = false
+    SetConsumablesMasked(false)
     ConsumablesFrame:Hide()
     for _, button in pairs(ConsumablesFrame.buttons) do
         if type(button) == "table" and button.click then
@@ -844,44 +875,86 @@ local function HideConsumablesFrameNow()
     snapshotCache.lastStates = nil
 end
 
-local function EnsureConsumableCombatDeferFrame()
-    if consumableCombatDeferFrame then return end
-    consumableCombatDeferFrame = CreateFrame("Frame")
-    consumableCombatDeferFrame:SetScript("OnEvent", function(f, event)
-        if event ~= "PLAYER_REGEN_ENABLED" then return end
-        f:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        if hideConsumablesAfterCombat then
-            hideConsumablesAfterCombat = false
-            local settings = GetSettings()
-            if settings and settings.consumablePersistent and settings.consumableCheckEnabled ~= false then
-                ConsumablesFrame:SetAlpha(1)
-                UpdateConsumables()
-                return
-            end
-            HideConsumablesFrameNow()
-        end
-    end)
+local displaySessionActive = false
+
+local function IsConsumablesGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = (Helpers and Helpers.GetCore and Helpers.GetCore()) or ns.Addon
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.consumables == true
 end
 
-RequestHideConsumablesFrame = function()
+local function ApplyConsumablesAfterCombat()
+    local pendingHide = hideConsumablesAfterCombat
+    local pendingRefresh = refreshConsumablesAfterCombat
+    hideConsumablesAfterCombat = false
+    refreshConsumablesAfterCombat = false
+    local settings = GetSettings()
+    local shouldShow = settings and settings.consumableCheckEnabled ~= false
+        and (settings.consumablePersistent or displaySessionActive)
+        and not IsConsumablesGameplayHidden()
+    if pendingHide then
+        if shouldShow then
+            SetConsumablesMasked(false)
+            if pendingRefresh then
+                RebuildShownConsumablesFrame()
+            else
+                UpdateConsumables()
+            end
+            return
+        end
+        HideConsumablesFrameNow()
+        return
+    end
+    if pendingRefresh then
+        if ConsumablesFrame:IsShown() then
+            local inLM = ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive
+            if not shouldShow and not inLM then
+                HideConsumablesFrameNow()
+            else
+                SetConsumablesMasked(false)
+                RebuildShownConsumablesFrame()
+            end
+        elseif shouldShow then
+            ShowConsumablesStandalone(false)
+        end
+    end
+end
+
+local function QueueConsumablesAfterCombat()
+    ns.CombatQueue.Enqueue("Consumables.Frame", ApplyConsumablesAfterCombat, "immediate")
+end
+
+local function HideConsumablesIfNotNeeded(clearSession)
+    if clearSession then
+        displaySessionActive = false
+    end
     HideConsumablePicker()
     local settings = GetSettings()
-    if settings and settings.consumablePersistent and settings.consumableCheckEnabled ~= false then
+    if settings and settings.consumableCheckEnabled ~= false
+        and (settings.consumablePersistent or displaySessionActive)
+        and not IsConsumablesGameplayHidden()
+    then
         return
     end
     showConsumablesAfterCombat = false
     if InCombatLockdown() then
         hideConsumablesAfterCombat = true
         if ConsumablesFrame:IsShown() then
-            ConsumablesFrame:SetAlpha(0)
+            SetConsumablesMasked(true)
         end
-        EnsureConsumableCombatDeferFrame()
-        consumableCombatDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+        QueueConsumablesAfterCombat()
         return
     end
 
     hideConsumablesAfterCombat = false
     HideConsumablesFrameNow()
+end
+
+RequestHideConsumablesFrame = function()
+    HideConsumablesIfNotNeeded(true)
 end
 
 local CLOSE_BUTTON_HEIGHT = 18
@@ -990,7 +1063,6 @@ end
 
 local pickerFrame = nil
 local pickerOverlay = nil
-local pickerCombatHideFrame = nil
 
 local function CreatePickerRow(parent)
     local row = CreateFrame("Button", nil, parent, "SecureActionButtonTemplate")
@@ -1082,40 +1154,49 @@ local function EnsurePickerFrame()
                     row:SetAttribute("macrotext1", nil)
                     row:SetAttribute("type2", nil)
                     row:SetAttribute("macrotext2", nil)
+                    row:Hide()
                 end
                 row.nameText:SetTextColor(1, 1, 1, 1)
-                row:Hide()
             end
         )
     end
     pickerFrame:SetScript("OnHide", function()
         if pickerOverlay then pickerOverlay:Hide() end
     end)
+    RegisterCombatHide(pickerFrame)
+end
+
+local function ReleasePickerRowsNow()
+    if pickerFrame and pickerFrame.rowPool and pickerFrame.activeRows then
+        for i = #pickerFrame.activeRows, 1, -1 do
+            local row = pickerFrame.activeRows[i]
+            pickerFrame.rowPool:Release(row)
+            pickerFrame.activeRows[i] = nil
+        end
+    end
+end
+
+local function HidePickerNow()
+    ReleasePickerRowsNow()
+    pickerFrame:Hide()
+    pickerFrame:SetAlpha(1)
 end
 
 HideConsumablePicker = function()
-    if pickerFrame then
-        if pickerFrame.rowPool and pickerFrame.activeRows then
-            for i = #pickerFrame.activeRows, 1, -1 do
-                local row = pickerFrame.activeRows[i]
-                pickerFrame.rowPool:Release(row)
-                pickerFrame.activeRows[i] = nil
-            end
+    if not pickerFrame then return end
+    -- The combat driver hides the frame without releasing its armed rows.
+    if not pickerFrame:IsShown() and #pickerFrame.activeRows == 0 then return end
+    pickerFrame.ownerButton = nil
+    if InCombatLockdown() then
+        pickerFrame:SetAlpha(0)
+        if pickerOverlay then
+            pickerOverlay:Hide()
         end
-        pickerFrame.ownerButton = nil
-        if InCombatLockdown() then
-            if not pickerCombatHideFrame then
-                pickerCombatHideFrame = CreateFrame("Frame")
-                pickerCombatHideFrame:SetScript("OnEvent", function(self)
-                    self:UnregisterAllEvents()
-                    if pickerFrame then pickerFrame:Hide() end
-                end)
-            end
-            pickerCombatHideFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-        else
-            pickerFrame:Hide()
-        end
+        ns.CombatQueue.Enqueue("Consumables.Picker", HidePickerNow, "immediate")
+        return
     end
+    ns.CombatQueue.Cancel("Consumables.Picker")
+    HidePickerNow()
 end
 
 local function ConfigurePickerRow(row, buttonType, data)
@@ -1208,7 +1289,9 @@ end
 
 local function ShowConsumablePicker(button, ownedItems)
     if not button or not button.buttonType or not ownedItems or #ownedItems == 0 then return end
+    ns.CombatQueue.Cancel("Consumables.Picker")
     BuildPickerRows(button.buttonType, ownedItems)
+    pickerFrame:SetAlpha(1)
     pickerFrame:SetScale(GetConsumableScale())
     pickerFrame.ownerButton = button
     pickerFrame:ClearAllPoints()
@@ -1242,6 +1325,7 @@ local function InitializeButtons()
     for k, button in pairs(buttons) do
         if type(button) == "table" and button.Hide then
             button:Hide()
+            if button.click then UnregisterCombatHide(button.click) end
         end
         buttons[k] = nil
     end
@@ -1601,7 +1685,9 @@ local function PositionConsumablesFrame()
     end
     ConsumablesFrame:ClearAllPoints()
     ConsumablesFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 100)
-    if _G.QUI_ApplyAllFrameAnchors then
+    if anchoring and anchoring.ApplyFrameAnchorSubtree then
+        anchoring:ApplyFrameAnchorSubtree("consumables")
+    elseif _G.QUI_ApplyAllFrameAnchors then
         _G.QUI_ApplyAllFrameAnchors()
     end
 end
@@ -1616,19 +1702,26 @@ local function IsInRaidInstance()
     return instanceType == "raid"
 end
 
-local function ShowConsumablesStandalone()
+ShowConsumablesStandalone = function(isTransientSession)
+    if isTransientSession then
+        displaySessionActive = true
+    end
+    if IsConsumablesGameplayHidden() then
+        return
+    end
     if InCombatLockdown() then
         showConsumablesAfterCombat = true
         return
     end
     showConsumablesAfterCombat = false
     hideConsumablesAfterCombat = false
+    refreshConsumablesAfterCombat = false
     HideConsumablePicker()
     if not next(ConsumablesFrame.buttons) or ConsumablesFrame.buttonSize ~= GetButtonSize() then
         InitializeButtons()
     end
     UpdateConsumables()
-    ConsumablesFrame:SetAlpha(1)
+    SetConsumablesMasked(false)
     PositionConsumablesFrame()
     ConsumablesFrame:Show()
 end
@@ -1638,7 +1731,7 @@ local function OnReadyCheck(starter, timer)
     if not settings or settings.consumableCheckEnabled == false then return end
     if settings.consumableOnReadyCheck == false then return end
 
-    ShowConsumablesStandalone()
+    ShowConsumablesStandalone(true)
 end
 
 local function OnReadyCheckFinished()
@@ -1654,11 +1747,11 @@ local function OnInstanceEnter()
     if InCombatLockdown() then return end
 
     if settings.consumableOnDungeon and IsInDungeonInstance() then
-        ShowConsumablesStandalone()
+        ShowConsumablesStandalone(true)
         return
     end
     if settings.consumableOnRaid and IsInRaidInstance() then
-        ShowConsumablesStandalone()
+        ShowConsumablesStandalone(true)
         return
     end
 end
@@ -1669,7 +1762,7 @@ local function OnResurrect()
     if not settings.consumableOnResurrect then return end
     if InCombatLockdown() then return end
     if not ns.Utils.IsInInstancedContent() then return end
-    ShowConsumablesStandalone()
+    ShowConsumablesStandalone(true)
 end
 
 local expirationTicker = nil
@@ -1770,7 +1863,7 @@ local function ShowExpirationWarning()
     if not expiringBuffs then return end
     if ConsumablesFrame:IsShown() then return end
     lastExpirationWarning = now
-    ShowConsumablesStandalone()
+    ShowConsumablesStandalone(true)
 end
 
 local function StartExpirationMonitoring()
@@ -1868,9 +1961,11 @@ combatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 combatFrame:SetScript("OnEvent", function(self, event)
     if event == "PLAYER_REGEN_DISABLED" then
         HideConsumablePicker()
-        for _, button in pairs(ConsumablesFrame.buttons) do
-            if type(button) == "table" and button.click then
-                button.click:Hide()
+        if not InCombatLockdown() then
+            for _, button in pairs(ConsumablesFrame.buttons) do
+                if type(button) == "table" and button.click then
+                    button.click:Hide()
+                end
             end
         end
         snapshotCache.lastStates = nil
@@ -1878,11 +1973,14 @@ combatFrame:SetScript("OnEvent", function(self, event)
         if showConsumablesAfterCombat then
             showConsumablesAfterCombat = false
             local settings = GetSettings()
-            if settings and settings.consumableCheckEnabled ~= false then
-                ShowConsumablesStandalone()
+            if settings and settings.consumableCheckEnabled ~= false
+                and (settings.consumablePersistent or displaySessionActive)
+                and not IsConsumablesGameplayHidden()
+            then
+                ShowConsumablesStandalone(false)
             end
         end
-        if hideConsumablesAfterCombat then
+        if hideConsumablesAfterCombat or refreshConsumablesAfterCombat then
             return
         end
         UpdateConsumables()
@@ -1901,15 +1999,61 @@ zoneFrame:SetScript("OnEvent", function()
     end)
 end)
 
-_G.QUI_RefreshConsumables = function()
-    InvalidateInventorySnapshot()
-    if ConsumablesFrame:IsShown() then
-        local point, relativeTo, relativePoint, x, y = ConsumablesFrame:GetPoint()
-        InitializeButtons()
-        UpdateConsumables()
-        ConsumablesFrame:SetScale(GetConsumableScale())
+RebuildShownConsumablesFrame = function()
+    if not ConsumablesFrame:IsShown() then return end
+    local point, relativeTo, relativePoint, x, y = ConsumablesFrame:GetPoint()
+    HideConsumablePicker() -- anchored to a button the rebuild retires
+    InitializeButtons()
+    UpdateConsumables()
+    ConsumablesFrame:SetScale(GetConsumableScale())
+    if point then
         ConsumablesFrame:ClearAllPoints()
         ConsumablesFrame:SetPoint(point, relativeTo, relativePoint, x, y)
+    end
+end
+
+_G.QUI_RefreshConsumables = function()
+    InvalidateInventorySnapshot()
+    local settings = GetSettings()
+    local shouldShow = settings and settings.consumableCheckEnabled ~= false
+        and (settings.consumablePersistent or displaySessionActive)
+        and not IsConsumablesGameplayHidden()
+    if not shouldShow then
+        showConsumablesAfterCombat = false
+    end
+    if shouldShow and not ConsumablesFrame:IsShown() then
+        ShowConsumablesStandalone(false)
+    elseif ConsumablesFrame:IsShown() and IsConsumablesGameplayHidden() then
+        HideConsumablePicker()
+        showConsumablesAfterCombat = false
+        if InCombatLockdown() then
+            hideConsumablesAfterCombat = true
+            SetConsumablesMasked(true)
+            QueueConsumablesAfterCombat()
+        else
+            hideConsumablesAfterCombat = false
+            HideConsumablesFrameNow()
+        end
+    elseif ConsumablesFrame:IsShown() then
+        if InCombatLockdown() then
+            refreshConsumablesAfterCombat = true
+            if hideConsumablesAfterCombat and shouldShow then
+                hideConsumablesAfterCombat = false
+                SetConsumablesMasked(false)
+            end
+            QueueConsumablesAfterCombat()
+            UpdateConsumables()
+        else
+            refreshConsumablesAfterCombat = false
+            hideConsumablesAfterCombat = false
+            local inLM = ns.QUI_LayoutMode and ns.QUI_LayoutMode.isActive
+            if not shouldShow and not inLM then
+                HideConsumablesFrameNow()
+            else
+                SetConsumablesMasked(false)
+                RebuildShownConsumablesFrame()
+            end
+        end
     end
     if pickerFrame then
         local bgr, bgg, bgb = 0.05, 0.05, 0.05
@@ -1926,8 +2070,13 @@ _G.QUI_RefreshConsumables = function()
     end
 end
 
-_G.QUI_ShowConsumables = function() ShowConsumablesStandalone() end
+_G.QUI_ShowConsumables = function() ShowConsumablesStandalone(false) end
 _G.QUI_HideConsumables = function() RequestHideConsumablesFrame() end
+
+ns.QUI_Consumables = ns.QUI_Consumables or {}
+ns.QUI_Consumables.DismissPreview = function()
+    HideConsumablesIfNotNeeded(false)
+end
 
 if ns.Registry then
     ns.Registry:Register("consumables", {

@@ -33,23 +33,11 @@ QUI.QUICore = QUICore
 ns.Addon = QUICore
 
 QUICore.__pendingReload = false
-QUICore.__reloadEventFrame = nil
 
-local function EnsureReloadEventFrame(self)
-    if self.__reloadEventFrame then
-        return self.__reloadEventFrame
-    end
-
-    self.__reloadEventFrame = CreateFrame("Frame")
-    self.__reloadEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    self.__reloadEventFrame:SetScript("OnEvent", function(frame, event)
-        if event == "PLAYER_REGEN_ENABLED" and QUICore.__pendingReload then
-            QUICore.__pendingReload = false
-            QUICore:ShowReloadPopup()
-        end
-    end)
-
-    return self.__reloadEventFrame
+local function ShowQueuedReload()
+    if not QUICore.__pendingReload then return end
+    QUICore.__pendingReload = false
+    QUICore:ShowReloadPopup()
 end
 
 local function UsesSettingsReload()
@@ -98,7 +86,7 @@ function QUICore:SafeReload()
         if not self.__pendingReload then
             self.__pendingReload = true
             print("|cFF30D1FFQUI:|r " .. ns.L["Reload queued - will execute when combat ends."])
-            EnsureReloadEventFrame(self)
+            ns.CombatQueue.Enqueue("QUICore.Reload", ShowQueuedReload, "deferred")
         end
     else
         ReloadClientUI()
@@ -180,14 +168,35 @@ function QUICore:OnInitialize()
     self.db.RegisterCallback(self, "OnNewProfile", "SeedNewProfile")
 
     if ns.Compatibility and ns.Compatibility.RunShippedDefaultsMaintenance then
-        ns.Compatibility.RunShippedDefaultsMaintenance(self.db)
+        ns.Compatibility.RunShippedDefaultsMaintenance(self.db, { compact = true })
     end
 
+    local migrationsSucceeded = true
+    ns._deferPinApply = true
     if ns.Migrations and ns.Migrations.Run then
-        ns.Migrations.Run(self.db)
+        if ns.SafeCall then
+            migrationsSucceeded = ns.SafeCall("report", function()
+                ns.Migrations.Run(self.db)
+            end) and true or false
+        else
+            ns.Migrations.Run(self.db)
+        end
+    end
+    ns._deferPinApply = nil
+
+    if ns.Compatibility and ns.Compatibility.ReseedStarterFlaggedProfiles then
+        ns.Compatibility.ReseedStarterFlaggedProfiles(self.db)
     end
 
-    ns._startupTierPassDone = true
+    ns._startupEnablePending = true
+    if migrationsSucceeded then
+        ns._startupTierPassDone = true
+        ns._deferredStartupPinsNeeded = nil
+        ns._activeProfilePinsPending = nil
+    else
+        ns._deferredStartupPinsNeeded = true
+        ns._activeProfilePinsPending = true
+    end
 
     if ns.Migrations and ns.Migrations.RunLate then
         self:RegisterEvent("PLAYER_LOGIN", function(event)
@@ -195,8 +204,6 @@ function QUICore:OnInitialize()
             self:UnregisterEvent("PLAYER_LOGIN")
         end)
     end
-
-    local profile = self.db.profile
 
     self._preservedUIScale = nil
 
@@ -206,16 +213,34 @@ function QUICore:OnInitialize()
     self.db.RegisterCallback(self, "OnProfileCopied",  "OnProfileChanged")
     self.db.RegisterCallback(self, "OnProfileReset",   "OnProfileChanged")
 
+    self._appliedPinsInProfileChange = false
     if LibDualSpec then
         LibDualSpec:EnhanceDatabase(self.db, ADDON_NAME)
     end
+    local appliedByDualSpec = self._appliedPinsInProfileChange
+    self._appliedPinsInProfileChange = nil
 
     local pins = ns.Settings and ns.Settings.Pins
-    if pins and type(pins.ApplyProfileFeaturePins) == "function" then
-        pins:ApplyProfileFeaturePins(self.db)
+    if pins and migrationsSucceeded and not appliedByDualSpec then
+        if type(pins.PrepareActiveProfileForApply) == "function" then
+            pins:PrepareActiveProfileForApply(self.db)
+        end
+        if type(pins.ApplyProfileFeaturePins) == "function" then
+            pins:ApplyProfileFeaturePins(self.db)
+        end
         if type(pins.ApplyAllForDB) == "function" then
             pins:ApplyAllForDB(self.db)
         end
+        ns._deferredStartupPinsNeeded = nil
+        ns._activeProfilePinsPending = nil
+    end
+
+    local profile
+    if not ns._deferredStartupPinsNeeded then
+        profile = self.db.profile
+    else
+        local activeKey = self.db.keys and self.db.keys.profile
+        profile = activeKey and self.db.sv and self.db.sv.profiles and self.db.sv.profiles[activeKey]
     end
 
     RunAfterFirstFrame(function()
@@ -305,6 +330,10 @@ function QUICore:OnProfileChanged(event, db, profileKey)
     end
     self._lastKnownProfile = effectiveProfileKey
 
+    if QUI and QUI.GUI and QUI.GUI.InvalidateSearchDBPathCache then
+        QUI.GUI:InvalidateSearchDBPathCache()
+    end
+
     if ns.CDMResolvers and ns.CDMResolvers._RebuildCatalog then
         ns.CDMResolvers._RebuildCatalog()
     end
@@ -314,20 +343,54 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         pins:HandleProfileEvent(event, self.db, effectiveProfileKey)
     end
 
+    local compatSucceeded = true
     local addon = _G.QUI
     if addon and addon.BackwardsCompat then
-        addon:BackwardsCompat()
+        ns._deferPinApply = true
+        if not isCopyOrReset and ns._startupEnablePending then
+            ns._preserveStartupTierPass = true
+        end
+        if ns.SafeCall then
+            compatSucceeded = ns.SafeCall("report", addon.BackwardsCompat, addon) and true or false
+        else
+            addon:BackwardsCompat()
+        end
+        ns._preserveStartupTierPass = nil
+        ns._deferPinApply = nil
     end
+
+    if not compatSucceeded then
+        ns._activeProfilePinsPending = true
+        return
+    end
+
+    -- Keep _activeProfilePinsPending armed across RunLate and pin application so
+    -- any error thrown before ApplyAllForDB completes still blocks pin-source syncs.
+    ns._activeProfilePinsPending = true
 
     if ns.Migrations and ns.Migrations.RunLate then
         ns.Migrations.RunLate(self.db)
     end
 
-    if pins and type(pins.ApplyProfileFeaturePins) == "function" then
-        pins:ApplyProfileFeaturePins(self.db)
+    if pins then
+        if type(pins.PrepareActiveProfileForApply) == "function" then
+            pins:PrepareActiveProfileForApply(self.db)
+        end
+        if type(pins.ApplyProfileFeaturePins) == "function" then
+            pins:ApplyProfileFeaturePins(self.db)
+        end
         if type(pins.ApplyAllForDB) == "function" then
             pins:ApplyAllForDB(self.db)
         end
+    end
+    ns._deferredStartupPinsNeeded = nil
+    ns._activeProfilePinsPending = nil
+    if self._appliedPinsInProfileChange == false then
+        self._appliedPinsInProfileChange = true
+    end
+
+    if ns.Settings and ns.Settings.Overrides then
+        ns.Settings.Overrides:Refresh(true)
     end
 
     if self.CleanupFontRegistry then
@@ -345,23 +408,26 @@ function QUICore:OnProfileChanged(event, db, profileKey)
             ns.UIKit.RefreshScaleBoundWidgets()
         end
     end
+    local function ApplyPendingUIScale()
+        local scale = QUICore._pendingUIScale
+        if not scale or InCombatLockdown() then return end
+        if ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", scale) then
+            FinalizeProfileScale(scale)
+            QUICore._pendingUIScale = nil
+            QUICore._scaleRetryFrame:UnregisterEvent("PLAYER_ENTERING_WORLD")
+            ns.CombatQueue.Cancel("QUICore.ProfileScale")
+        else
+            ns.CombatQueue.Enqueue("QUICore.ProfileScale", ApplyPendingUIScale, "immediate", true)
+        end
+    end
     local function DeferUIScale(scale)
         QUICore._pendingUIScale = scale
-        if not QUICore._scaleRegenFrame then
-            QUICore._scaleRegenFrame = CreateFrame("Frame")
-            QUICore._scaleRegenFrame:SetScript("OnEvent", function(self)
-                if QUICore._pendingUIScale and not InCombatLockdown() then
-                    local ok = ns.SafeCallMethod("defer-ooc", UIParent, "SetScale", QUICore._pendingUIScale)
-                    if ok then
-                        FinalizeProfileScale(QUICore._pendingUIScale)
-                        QUICore._pendingUIScale = nil
-                        self:UnregisterAllEvents()
-                    end
-                end
-            end)
+        if not QUICore._scaleRetryFrame then
+            QUICore._scaleRetryFrame = CreateFrame("Frame")
         end
-        QUICore._scaleRegenFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-        QUICore._scaleRegenFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        QUICore._scaleRetryFrame:SetScript("OnEvent", ApplyPendingUIScale)
+        QUICore._scaleRetryFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        ns.CombatQueue.Enqueue("QUICore.ProfileScale", ApplyPendingUIScale, "immediate", true)
     end
     local function ApplyUIScale(scale)
         if InCombatLockdown() then
@@ -442,6 +508,17 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         _G.QUI_RefreshSpecProfilesTab()
     end
 
+    local function ReconcileLayoutGameplayVisibility()
+        local lm = ns.QUI_LayoutMode
+        if lm and type(lm.EnforceGameplayVisibility) == "function" then
+            if ns.SafeCall then
+                ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+            else
+                lm:EnforceGameplayVisibility(true)
+            end
+        end
+    end
+
     local refreshGroups = { "cooldowns", "frames", "castbars", "qol", "combat", "trackers", "data", "chat", "character", "utility", "ui", "anchoring", "bags" }
     C_Timer.After(0.2, function()
         if ns.Registry then
@@ -449,6 +526,7 @@ function QUICore:OnProfileChanged(event, db, profileKey)
                 ns.Registry:RefreshAll(group)
             end
         end
+        ReconcileLayoutGameplayVisibility()
         self:ShowProfileChangeNotification()
     end)
 
@@ -459,6 +537,7 @@ function QUICore:OnProfileChanged(event, db, profileKey)
         if _G.QUI_RefreshStatusTrackingBarSkin then
             _G.QUI_RefreshStatusTrackingBarSkin()
         end
+        ReconcileLayoutGameplayVisibility()
     end)
 
     C_Timer.After(1.0, function()
@@ -480,12 +559,15 @@ function QUICore:OnProfileChanged(event, db, profileKey)
             end
 
             RepositionFramesAfterScale()
+            ReconcileLayoutGameplayVisibility()
         end)
     end
 
     if ns.AddonLoader then
         ns.AddonLoader:LoadEnabledLODModules()
     end
+
+    ReconcileLayoutGameplayVisibility()
 end
 
 function QUICore:ShowProfileChangeNotification()
@@ -555,56 +637,71 @@ function QUICore:OnEnable()
         self:InitializePixelPerfect()
     end
 
-    ns._inInitSafeWindow = true
-
-    if self.ApplyUIScale then
-        self:ApplyUIScale()
-    elseif self.db.profile.general then
-        local savedScale = self.db.profile.general.uiScale
-        local scaleToApply
-        if savedScale and savedScale > 0 then
-            scaleToApply = savedScale
-        else
-            scaleToApply = ResolveSmartDefaultScale()
-            self.db.profile.general.uiScale = scaleToApply
-        end
-        UIParent:SetScale(scaleToApply)
-    end
-
-    self._preservedUIScale = UIParent:GetScale()
-    self._preservedPanelScale = self.db.profile.configPanelScale
-    self._preservedPanelAlpha = self.db.profile.configPanelAlpha
-
     local function ApplyFrameOverrides(force)
         if ns.QUI_Anchoring then
             ns.QUI_Anchoring:ApplyAllFrameAnchors(force)
         end
     end
 
-    if QUI.BuffBorders and QUI.BuffBorders.Init then
-        QUI.BuffBorders.Init()
-    end
+    ns._inInitSafeWindow = true
+    local initOk, initErr = xpcall(function()
+        if self.ApplyUIScale then
+            self:ApplyUIScale()
+        elseif self.db.profile.general then
+            local savedScale = self.db.profile.general.uiScale
+            local scaleToApply
+            if savedScale and savedScale > 0 then
+                scaleToApply = savedScale
+            else
+                scaleToApply = ResolveSmartDefaultScale()
+                self.db.profile.general.uiScale = scaleToApply
+            end
+            UIParent:SetScale(scaleToApply)
+        end
 
-    if ns.AddonLoader and ns.AddonLoader.LoadEnabledLODModulesEager then
-        ns.AddonLoader:LoadEnabledLODModulesEager()
-    end
+        self._preservedUIScale = UIParent:GetScale()
+        self._preservedPanelScale = self.db.profile.configPanelScale
+        self._preservedPanelAlpha = self.db.profile.configPanelAlpha
 
-    if self.Minimap and self.Minimap.InitializeOnce then
-        self.Minimap:InitializeOnce()
-    end
+        if QUI.BuffBorders and QUI.BuffBorders.Init then
+            QUI.BuffBorders.Init()
+        end
 
-    if self.InfoBar and self.InfoBar.ApplyAll then
-        self.InfoBar:ApplyAll()
-    end
+        if ns.AddonLoader and ns.AddonLoader.LoadEnabledLODModulesEager then
+            ns.AddonLoader:LoadEnabledLODModulesEager(true)
+        end
 
-    ApplyFrameOverrides(true)
+        if self.Minimap and self.Minimap.InitializeOnce then
+            self.Minimap:InitializeOnce()
+        end
 
+        if self.InfoBar and self.InfoBar.ApplyAll then
+            self.InfoBar:ApplyAll()
+        end
+
+        if ns.QUI_Anchoring and ns.QUI_Anchoring.RegisterAllFrameTargets then
+            if ns.SafeCall then
+                ns.SafeCall("best-effort-style", ns.QUI_Anchoring.RegisterAllFrameTargets, ns.QUI_Anchoring)
+            else
+                xpcall(function()
+                    ns.QUI_Anchoring:RegisterAllFrameTargets()
+                end, function(e) return e end)
+            end
+        end
+        ApplyFrameOverrides(true)
+    end, function(e)
+        return debug and debug.traceback and debug.traceback(e, 2) or e
+    end)
     ns._inInitSafeWindow = false
+    if not initOk then
+        error(initErr, 0)
+    end
 
     RunAfterFirstFrame(function()
         self:HookEditMode()
     end, 0.1)
 
+    local alertAnchorKeys = { "alertAnchor", "toastAnchor", "bnetToastAnchor" }
     RunAfterFirstFrame(function()
         if self.Alerts and self.db.profile.general then
             self.Alerts:Initialize()
@@ -615,7 +712,9 @@ function QUICore:OnEnable()
         if self.ApplyGlobalDefaultFont then
             self:ApplyGlobalDefaultFont()
         end
-        ApplyFrameOverrides()
+        if ns.QUI_Anchoring and ns.QUI_Anchoring.ApplyFrameAnchorSubtree then
+            ns.QUI_Anchoring:ApplyFrameAnchorSubtree(alertAnchorKeys)
+        end
     end, 0.2)
 
     RunAfterFirstFrame(function()
@@ -627,12 +726,7 @@ function QUICore:OnEnable()
         if RefreshBuffBorders then
             RefreshBuffBorders()
         end
-        ApplyFrameOverrides()
     end, 0.35)
-
-    RunAfterFirstFrame(function()
-        ApplyFrameOverrides()
-    end, 0.8)
 
     RunAfterFirstFrame(function()
         if ns.QUI_Anchoring then
@@ -674,6 +768,8 @@ function QUICore:CreateMinimapButton()
             elseif button == "RightButton" then
                 if _G.QUI_ToggleLayoutMode then
                     _G.QUI_ToggleLayoutMode()
+                elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+                    ns.QUI_LayoutMode:Toggle()
                 end
             end
         end,
@@ -716,8 +812,8 @@ function QUICore:HookEditMode()
 
         local function ShouldSuppressEditModeFrame(name)
             if name == "PartyFrame" then
-                local gfDB = QUI.db and QUI.db.profile and QUI.db.profile.quiGroupFrames
-                return gfDB and gfDB.enabled ~= false
+                local gf = ns.QUI_GroupFrames
+                return gf and gf.initialized and gf:IsScopeEnabled("party")
             end
             return true
         end
@@ -738,12 +834,12 @@ function QUICore:HookEditMode()
                         _editModeSuppressedFrames[frame] = true
                         if frame.HighlightSystem then
                             hooksecurefunc(frame, "HighlightSystem", function(f)
-                                SuppressEditModeSelection(f)
+                                if ShouldSuppressEditModeFrame(name) then SuppressEditModeSelection(f) end
                             end)
                         end
                         if frame.SelectSystem then
                             hooksecurefunc(frame, "SelectSystem", function(f)
-                                SuppressEditModeSelection(f)
+                                if ShouldSuppressEditModeFrame(name) then SuppressEditModeSelection(f) end
                             end)
                         end
                         SuppressEditModeSelection(frame)
@@ -799,15 +895,34 @@ function QUICore:HookEditMode()
 
     local combatEndFrame = CreateFrame("Frame")
     combatEndFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    combatEndFrame:SetScript("OnEvent", function(frame, event)
-        if event == "PLAYER_REGEN_ENABLED" then
-            C_Timer.After(0.3, function()
+    local combatEndPending = false
+    combatEndFrame:SetScript("OnEvent", function(_, event)
+        if event ~= "PLAYER_REGEN_ENABLED" then return end
+        local anchoring = ns.QUI_Anchoring
+        -- A secret that keeps a frame from its place may be gone by the time the timer looks again.
+        if not (anchoring and anchoring.HasPendingCombatWork
+            and (anchoring:HasPendingCombatWork() or anchoring:HasUnplacedFrames())) then
+            return
+        end
+        if combatEndPending then return end
+        combatEndPending = true
+        C_Timer.After(0.3, function()
+            combatEndPending = false
+            if InCombatLockdown and InCombatLockdown() then return end
+            local currentAnchoring = ns.QUI_Anchoring
+            if currentAnchoring and currentAnchoring.HasPendingCombatWork
+                and not currentAnchoring:HasPendingCombatWork() then
+                return
+            end
+            if currentAnchoring and currentAnchoring.RunCombatFallbackPass then
+                currentAnchoring:RunCombatFallbackPass()
+            else
                 local ApplyAllFrameAnchors = _G.QUI_ApplyAllFrameAnchors
                 if ApplyAllFrameAnchors then
                     ApplyAllFrameAnchors()
                 end
-            end)
-        end
+            end
+        end)
     end)
 end
 

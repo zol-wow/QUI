@@ -411,12 +411,23 @@ local function ForEachPlayerHelpfulAura(callback)
     end
 end
 
+local ProcessPendingScanning
+
+local function SchedulePendingScanning()
+    C_Timer.After(0.3, ProcessPendingScanning)
+end
+
+local function QueuePendingScanning()
+    ns.CombatQueue.Enqueue("SpellScanner.Pending", SchedulePendingScanning, "immediate")
+end
+
 local function ScanSpellFromBuffs(castSpellID, itemID)
     if InCombatLockdown() then
         SpellScanner.pendingScanning[castSpellID] = {
             timestamp = GetTime(),
             itemID = itemID,
         }
+        QueuePendingScanning()
         return false
     end
 
@@ -516,9 +527,12 @@ local function ScanSpellFromBuffs(castSpellID, itemID)
     return false
 end
 
-local function ProcessPendingScanning()
-    if InCombatLockdown() then return end
+ProcessPendingScanning = function()
     if not next(SpellScanner.pendingScanning) then return end
+    if InCombatLockdown() then
+        QueuePendingScanning()
+        return
+    end
 
     for spellID, data in pairs(SpellScanner.pendingScanning) do
         ScanSpellFromBuffs(spellID, data.itemID)
@@ -572,6 +586,7 @@ local function OnSpellCastSucceeded(_, castGUID, spellID)
                 timestamp = GetTime(),
                 itemID = registeredItemID,
             }
+            QueuePendingScanning()
         else
             C_Timer.After(0.3, function()
                 ScanSpellFromBuffs(spellID, registeredItemID)
@@ -586,6 +601,7 @@ local function OnSpellCastSucceeded(_, castGUID, spellID)
                 timestamp = GetTime(),
                 itemID = nil,
             }
+            QueuePendingScanning()
         else
             C_Timer.After(0.3, function()
                 ScanSpellFromBuffs(spellID, nil)
@@ -706,7 +722,6 @@ function SpellScanner.ScanSpell(spellID, itemID)
 end
 
 local eventFrame = CreateFrame("Frame")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("BAG_UPDATE_COOLDOWN")
 eventFrame:RegisterUnitEvent("UNIT_AURA", "player")
 eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
@@ -716,10 +731,7 @@ if ns.WhenLoggedIn then
 end
 
 eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
-    if event == "PLAYER_REGEN_ENABLED" then
-        C_Timer.After(0.3, ProcessPendingScanning)
-
-    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
         OnSpellCastSucceeded(arg1, arg2, arg3)
 
     elseif event == "BAG_UPDATE_COOLDOWN" then

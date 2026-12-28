@@ -88,6 +88,9 @@ local function BuildAurasGroupContent(host, ctx, section)
         })
         local rowHeight = (built and built.row and built.row.GetHeight and built.row:GetHeight()) or 30
         y = rowHeight + 8
+        if GFSurface and GFSurface.BindHistory then
+            GFSurface.BindHistory(built, function() ctx:RerenderSection(section.id) end)
+        end
     end
 
     local editorHost = CreateFrame("Frame", nil, host)
@@ -178,7 +181,10 @@ Registry:RegisterFeature(Schema.Feature({
             minHeight = 80,
             getContextKey = function()
                 local surface = ns.QUI_GroupFramesSettingsSurface
-                return surface and surface.GetContextMode() or "party"
+                local mode = surface and surface.GetContextMode() or "party"
+                -- Undo can change a cached editor's bindings without switching groups.
+                local history = ns.QUI_GroupFramesHistory
+                return mode .. "/" .. (history and history.auraRevision or 0)
             end,
             build = BuildAurasGroupContent,
         }),

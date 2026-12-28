@@ -11,6 +11,10 @@ function ScanLockouts.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanLockouts.IsDirty()
+    return hasDirty and type(GetNumSavedInstances) == "function"
+end
+
 function ScanLockouts.Drain()
     if not hasDirty then return false end
     if type(GetNumSavedInstances) ~= "function" then return false end

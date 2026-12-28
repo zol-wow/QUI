@@ -9,8 +9,12 @@ local RECAP_RETRY_DELAYS = { 0.3, 1.0 }
 local alertFrame, alertText
 local deadState = {}
 local tracked = {}
+local trackedUnits = {}
 local hideTimer = 0
 local alertSerial = 0
+local unitEventFrames = {}
+local fallbackUnitEventsRegistered = false
+local frame
 
 local function Cfg()
     local s = GetSettings()
@@ -347,7 +351,7 @@ local function ShowAlert(unit)
 end
 
 local function CheckUnit(unit)
-    if not tracked[unit] then return end
+    if Helpers.IsSecretValue(unit) or not unit or not tracked[unit] then return end
     local okDead, dead = pcall(UnitIsDeadOrGhost, unit)
     if not okDead or Helpers.IsSecretValue(dead) then return end
     dead = dead and true or false
@@ -364,40 +368,103 @@ local function CheckUnit(unit)
     end
 end
 
+local function OnUnitDeathEvent(_, _, arg1)
+    if Helpers.IsSecretValue(arg1) or not arg1 then return end
+    CheckUnit(arg1)
+end
+
+local function ClearUnitEventWatchers()
+    for i = 1, #unitEventFrames do
+        unitEventFrames[i]:UnregisterAllEvents()
+    end
+    if fallbackUnitEventsRegistered and frame then
+        fallbackUnitEventsRegistered = false
+        if frame.UnregisterEvent then
+            frame:UnregisterEvent("UNIT_HEALTH")
+            frame:UnregisterEvent("UNIT_FLAGS")
+        end
+    end
+end
+
+local function SyncUnitEventWatchers(count)
+    ClearUnitEventWatchers()
+    if count <= 0 then return end
+
+    if frame and frame.RegisterUnitEvent then
+        -- RegisterUnitEvent accepts up to 2 unit tokens per frame; pool frames
+        -- dynamically for tracked group members only (0 nameplate/pet/boss wakeups).
+        local frameIdx = 0
+        local i = 1
+        while i <= count do
+            frameIdx = frameIdx + 1
+            local uf = unitEventFrames[frameIdx]
+            if not uf then
+                uf = CreateFrame("Frame")
+                uf:SetScript("OnEvent", OnUnitDeathEvent)
+                unitEventFrames[frameIdx] = uf
+            end
+            local u1 = trackedUnits[i]
+            local u2 = trackedUnits[i + 1]
+            if u2 then
+                uf:RegisterUnitEvent("UNIT_HEALTH", u1, u2)
+                uf:RegisterUnitEvent("UNIT_FLAGS", u1, u2)
+            else
+                uf:RegisterUnitEvent("UNIT_HEALTH", u1)
+                uf:RegisterUnitEvent("UNIT_FLAGS", u1)
+            end
+            i = i + 2
+        end
+    elseif frame then
+        fallbackUnitEventsRegistered = true
+        frame:RegisterEvent("UNIT_HEALTH")
+        frame:RegisterEvent("UNIT_FLAGS")
+    end
+end
+
+local function TrackRosterUnit(unit, count)
+    if not UnitExists(unit) then return count end
+    count = count + 1
+    trackedUnits[count] = unit
+    tracked[unit] = true
+    local okDead, dead = pcall(UnitIsDeadOrGhost, unit)
+    deadState[unit] = (okDead and not Helpers.IsSecretValue(dead) and dead) and true or false
+    return count
+end
+
 local function RebuildRoster()
     wipe(tracked)
+    wipe(trackedUnits)
     wipe(deadState)
     wipe(pendingDeaths)
-    if not Enabled() then return end
+    if not Enabled() then
+        ClearUnitEventWatchers()
+        return
+    end
     local cfg = Cfg()
     if cfg and cfg.showKillingBlow then
         -- Baseline: any recap already on record predates tracking and must
         -- not be announced as the cause of a later death.
         SnapshotKnownRecapIDs()
     end
-    local units = {}
+    local count = 0
     if IsInRaid() then
-        for i = 1, GetNumGroupMembers() do units[#units + 1] = "raid" .. i end
+        for i = 1, GetNumGroupMembers() do
+            count = TrackRosterUnit("raid" .. i, count)
+        end
     else
-        for i = 1, 4 do units[#units + 1] = "party" .. i end
-    end
-    for _, unit in ipairs(units) do
-        if UnitExists(unit) then
-            tracked[unit] = true
-            local okDead, dead = pcall(UnitIsDeadOrGhost, unit)
-            deadState[unit] = (okDead and not Helpers.IsSecretValue(dead) and dead) and true or false
+        for i = 1, 4 do
+            count = TrackRosterUnit("party" .. i, count)
         end
     end
+    SyncUnitEventWatchers(count)
 end
 
-local frame = CreateFrame("Frame")
+frame = CreateFrame("Frame")
 frame:RegisterEvent("GROUP_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("UNIT_HEALTH")
-frame:RegisterEvent("UNIT_FLAGS")
 frame:SetScript("OnEvent", function(_, event, arg1)
     if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" then
-        if arg1 then CheckUnit(arg1) end
+        if not Helpers.IsSecretValue(arg1) and arg1 then CheckUnit(arg1) end
     else
         RebuildRoster()
     end
@@ -406,6 +473,15 @@ end)
 ns.RefreshDeathAlert = function()
     RebuildRoster()
     if alertFrame then ApplyPosition() end
+end
+
+if ns.Registry then
+    ns.Registry:Register("deathAlert", {
+        refresh = ns.RefreshDeathAlert,
+        priority = 30,
+        group = "qol",
+        importCategories = { "qol" },
+    })
 end
 
 ns.ToggleDeathAlertPreview = function(show)

@@ -176,11 +176,8 @@ local function DefaultResolve(element)
         element.offsetX or 0, element.offsetY or 0
 end
 
-local function LayoutElement(host, pool, poolCursor, element, resolve, opts)
-    local p, framePoint, offX, offY, pinCorner = resolve(element)
-    if not p then return poolCursor end
-    local anchorTo = (opts and opts.anchorTo) or host
-
+-- Visit the configured slot geometry without creating or changing any frames.
+function P.ForEachSlot(host, element, p, pinCorner, visit)
     local count
     if element.mode == "tracked" then
         local spells = element.spells
@@ -194,7 +191,7 @@ local function LayoutElement(host, pool, poolCursor, element, resolve, opts)
         count = p.maxIcons
     end
     if count > 40 then count = 40 end
-    if count < 1 then return poolCursor end
+    if count < 1 then return end
 
     local grow = p.grow
     local column = (grow == "UP" or grow == "DOWN")
@@ -227,22 +224,8 @@ local function LayoutElement(host, pool, poolCursor, element, resolve, opts)
     local rowGap = (p.rowSpacing and p.rowSpacing > 0) and p.rowSpacing or gap
     local stepX = w + (column and rowGap or gap)
     local stepY = h + (column and gap or rowGap)
-    local color = element.color
 
     for i = 1, count do
-        poolCursor = poolCursor + 1
-        local f = AcquireIcon(host, pool, poolCursor, p, not isSwatch)
-        f:SetSize(w, h)
-        if isSwatch then
-            f._tex:SetTexCoord(0, 1, 0, 1)
-            f._tex:SetColorTexture((color and color[1]) or 1, (color and color[2]) or 1,
-                (color and color[3]) or 1, (color and color[4]) or 1)
-        else
-            ApplyIconSample(f, element, p, i, {
-                icon = opts and opts.icon,
-                dispelColor = opts and opts.dispelColor,
-            })
-        end
         local row = math.floor((i - 1) / perRow)
         local col = (i - 1) % perRow
         local dx
@@ -256,10 +239,34 @@ local function LayoutElement(host, pool, poolCursor, element, resolve, opts)
             dx = ((column and row or col) * stepX) * (left and -1 or 1)
         end
         local dy = ((column and col or row) * stepY) * (up and 1 or -1)
+        visit(i, corner, dx, dy, w, h, isSwatch)
+    end
+end
+
+local function LayoutElement(host, pool, poolCursor, element, resolve, opts)
+    local p, framePoint, offX, offY, pinCorner = resolve(element)
+    if not p then return poolCursor end
+    local anchorTo = (opts and opts.anchorTo) or host
+
+    local color = element.color
+    P.ForEachSlot(host, element, p, pinCorner, function(i, corner, dx, dy, w, h, isSwatch)
+        poolCursor = poolCursor + 1
+        local f = AcquireIcon(host, pool, poolCursor, p, not isSwatch)
+        f:SetSize(w, h)
+        if isSwatch then
+            f._tex:SetTexCoord(0, 1, 0, 1)
+            f._tex:SetColorTexture((color and color[1]) or 1, (color and color[2]) or 1,
+                (color and color[3]) or 1, (color and color[4]) or 1)
+        else
+            ApplyIconSample(f, element, p, i, {
+                icon = opts and opts.icon,
+                dispelColor = opts and opts.dispelColor,
+            })
+        end
         f:ClearAllPoints()
         f:SetPoint(corner, anchorTo, framePoint, offX + dx, offY + dy)
         f:SetAlpha(element.enabled ~= false and 1 or 0.35)
-    end
+    end)
     return poolCursor
 end
 

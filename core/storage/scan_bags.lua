@@ -20,6 +20,10 @@ function ScanBags.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanBags.IsDirty()
+    return hasDirty
+end
+
 function ScanBags.Drain()
     if not hasDirty then return false end
     local rec = Storage.Store.GetCurrentCharacter()

@@ -98,10 +98,26 @@ function R.FlushDeferredCooldowns()
     return true
 end
 
+local skinBorderCache = { valid = false, cfgGen = nil, fn = nil, r = 0, g = 0, b = 0, a = 1 }
+
+function R.InvalidateSkinCache()
+    skinBorderCache.valid = false
+end
+
 local function GetSkinBorderColor()
     local H = ns.Helpers
-    if H and H.GetSkinBorderColor then return H.GetSkinBorderColor() end
-    return 0, 0, 0, 1
+    local fn = H and H.GetSkinBorderColor
+    if not fn then return 0, 0, 0, 1 end
+    local cfgGen = (ns.QUI_GroupFrameAuras and ns.QUI_GroupFrameAuras._configGeneration) or 0
+    if skinBorderCache.valid and skinBorderCache.cfgGen == cfgGen and skinBorderCache.fn == fn then
+        return skinBorderCache.r, skinBorderCache.g, skinBorderCache.b, skinBorderCache.a
+    end
+    local r, g, b, a = fn()
+    skinBorderCache.r, skinBorderCache.g, skinBorderCache.b, skinBorderCache.a = r, g, b, a
+    skinBorderCache.cfgGen = cfgGen
+    skinBorderCache.fn = fn
+    skinBorderCache.valid = true
+    return r, g, b, a
 end
 
 local function SkinBase() return ns.SkinBase end
@@ -112,7 +128,7 @@ local function GetFrameUnit(frame)
 end
 
 local function GetFontPath(size)
-    local sm = ns.LSM
+    local sm = ns.MediaCache or ns.LSM
     local fontName = "Quazii"
     local profile = ns.Helpers and ns.Helpers.GetProfile and ns.Helpers.GetProfile()
     local general = profile and profile.general
@@ -122,7 +138,7 @@ local function GetFontPath(size)
 end
 
 local function GetStatusBarTexturePath()
-    local sm = ns.LSM
+    local sm = ns.MediaCache or ns.LSM
     local textureName = "Quazii v5"
     local profile = ns.Helpers and ns.Helpers.GetProfile and ns.Helpers.GetProfile()
     local general = profile and profile.general
@@ -339,6 +355,7 @@ local function StartHealthTintAnimation(overlay, mode, targetValue, targetAlpha)
 end
 
 local iconPool = {}
+local stripIconPool = {}
 local barPool = {}
 
 local function CreateIconFrame(parent)
@@ -444,14 +461,15 @@ local function ApplyAuraIconSkinOwnership(frame)
     end
 end
 
-local function AcquireIconFrame(parent)
-    local item = table.remove(iconPool)
+local function AcquireIconFrame(parent, strip)
+    local item = table.remove(strip and stripIconPool or iconPool)
     if item then
         item:SetParent(parent)
         item:ClearAllPoints()
     else
         item = CreateIconFrame(parent)
     end
+    item._priorityStrip = strip
     ApplyAuraIconSkinOwnership(item)
     if item.icon then item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
     item._cfgElement = nil
@@ -474,11 +492,16 @@ local function ReleaseIconFrame(item)
     end
     if item.solidColor then item.solidColor:Hide() end
     item._auraInstanceID = nil
+    item._stripUnit = nil
+    item._quiSize = nil
     item:SetAlpha(1)
     local br, bg, bb, ba = GetSkinBorderColor()
     item:SetBackdropBorderColor(br, bg, bb, ba)
-    if #iconPool < POOL_SIZE then
-        table.insert(iconPool, item)
+    local pool = item._priorityStrip and stripIconPool or iconPool
+    -- A restriction can retire an entire raid's strips at once. Frames
+    -- cannot be destroyed, so reuse that peak when the restriction lifts.
+    if item._priorityStrip or #pool < POOL_SIZE then
+        table.insert(pool, item)
     end
 end
 
@@ -731,9 +754,9 @@ local function ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve)
     local instID = auraData and auraData.auraInstanceID
     if not instID then return false end
     local ok, color = pcall(C_UnitAuras.GetAuraDispelTypeColor, unit, instID, borderCurve)
-    if not ok then return false end
+    if not ok then return false, true end
     -- @secret-policy: reject-secret-value
-    if RenderIsSecretValue(color) then color = nil end
+    if RenderIsSecretValue(color) then return false, true end
     if not color then return false end
     ShowTypeBorder(icon, color)
     return true
@@ -756,7 +779,9 @@ local function ApplyLinearSwipe(sb, unit, element, auraData)
     local ok, durObj = pcall(C_UnitAuras.GetAuraDuration, unit, instID)
     if not ok or not durObj then
         sb:Hide()
-        return false
+        local dur = auraData and auraData.duration
+        local incomplete = (not ok) or RenderIsSecretValue(dur) or dur ~= 0
+        return false, incomplete
     end
     sb:SetOrientation(style == "vertical" and "VERTICAL" or "HORIZONTAL")
     sb:SetTimerDuration(durObj, 0, (element.reverseSwipe and 0) or 1)
@@ -767,8 +792,129 @@ local function ApplyLinearSwipe(sb, unit, element, auraData)
 end
 -- <<< QUI_TEST_EXTRACT ApplyLinearSwipe
 
+local function StripText(fs, parent, cfg, fallback)
+    local size, point = cfg.fontSize or 9, cfg.anchor or fallback
+    CJKFont(fs, cfg.font or GetFontPath(size), size, "OUTLINE")
+    fs:ClearAllPoints()
+    fs:SetPoint(point, parent, point, cfg.offsetX or 0, cfg.offsetY or 0)
+    local color = cfg.color
+    if color then fs:SetTextColor(color[1], color[2], color[3], color[4] or 1) end
+end
+
+local function HideStripTooltip(icon)
+    if GameTooltip and GameTooltip:IsOwned(icon) then GameTooltip:Hide() end
+end
+
+local function ShowStripTooltip(icon)
+    local e = icon._cfgElement
+    if not e or not GameTooltip or not GameTooltip.SetUnitAuraByAuraInstanceID
+        or (e.tooltipHideInCombat and InCombatLockdown()) or ns.AuraGlue.AurasAreSecret() then return end
+    if not e.tooltipAnchor and GameTooltip_SetDefaultAnchor then
+        GameTooltip_SetDefaultAnchor(GameTooltip, icon)
+    else
+        GameTooltip:SetOwner(icon, e.tooltipAnchor or "ANCHOR_BOTTOMLEFT", e.tooltipAnchorX or 0, e.tooltipAnchorY or 0)
+    end
+    ns.SafeCall("secret-probe", GameTooltip.SetUnitAuraByAuraInstanceID, GameTooltip,
+        icon._stripUnit, icon._auraInstanceID, e.nameplateOnly and "HARMFUL|INCLUDE_NAME_PLATE_ONLY" or "HARMFUL")
+end
+
+-- A readable strip can temporarily replace a native group. Keep its icons
+-- in a separate pool so text anchors and mouse motion never leak into other
+-- displays. Clicks still pass through to the unit button.
+local function StyleStrip(icon, element)
+    local cd = icon.cooldown
+    if not icon._stripStack then
+        -- Stack counts remain visible on permanent auras with no cooldown.
+        local text = CreateFrame("Frame", nil, icon)
+        text:SetAllPoints(icon)
+        icon._stripText = text
+        icon._stripStack = text:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+        icon:SetMouseMotionEnabled(true)
+        icon:SetMouseClickEnabled(false)
+        icon:SetScript("OnEnter", ShowStripTooltip)
+        icon:SetScript("OnLeave", HideStripTooltip)
+        icon:SetScript("OnHide", HideStripTooltip)
+    end
+    -- SetFrameLevel pins the child even when a pooled icon changes hosts.
+    icon._stripText:SetFrameLevel(cd:GetFrameLevel() + 1)
+    local duration, stack = element.duration or {}, element.stack or {}
+    ConfigureCountdown(cd, duration.show ~= false)
+    if ns.AuraSkin.BuildDurationTextOptions then
+        local opts = ns.AuraSkin.BuildDurationTextOptions(element)
+        if opts.textFormatter then
+            ns.SafeCallMethodIfPresent("sink-forward", cd, "SetCountdownFormatter", opts.textFormatter)
+        end
+    end
+    local ok, fs = ns.SafeCallMethodIfPresent("sink-forward", cd, "GetCountdownFontString")
+    if ok and fs then StripText(fs, icon, duration, "CENTER") end
+    StripText(icon._stripStack, icon, stack, "BOTTOMRIGHT")
+    if element.casterName then
+        if not icon._stripCaster then
+            icon._stripCaster = icon._stripText:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            icon._stripCaster:SetWordWrap(false)
+        end
+        icon._stripCaster:SetWidth(element.iconSize or 22)
+        StripText(icon._stripCaster, icon, element.casterName, "BOTTOM")
+        icon._stripCaster:Show()
+    elseif icon._stripCaster then
+        icon._stripCaster:Hide()
+    end
+    if not icon._quiBridged then
+        local inset = element.hideBorder and 0 or element.borderSize or 1
+        icon.icon:ClearAllPoints()
+        icon.icon:SetPoint("TOPLEFT", icon, "TOPLEFT", inset, -inset)
+        icon.icon:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -inset, inset)
+        SkinBase().ApplyPixelBackdrop(icon, inset, false, false, element.borderColor)
+        if inset > 0 then
+            local edges = icon._quiTypeBorder
+            edges.top:SetHeight(inset)
+            edges.bottom:SetHeight(inset)
+            edges.left:SetWidth(inset)
+            edges.right:SetWidth(inset)
+        end
+    end
+end
+
+local function SetStripCaster(fs, cfg, source)
+    local incomplete = false
+    local name = source and GetUnitName(source, cfg.showRealmName == true)
+    if RenderIsSecretValue(name) then
+        incomplete = true -- @secret-policy: reject-secret-value
+        name = nil
+        fs:SetText("")
+    else
+        fs:SetText(name or "")
+    end
+    local class
+    if cfg.useClassColors then
+        local rawClass = source and _G.UnitClassBase and _G.UnitClassBase(source)
+        if RenderIsSecretValue(rawClass) then
+            incomplete = true -- @secret-policy: reject-secret-value
+        else
+            class = rawClass
+        end
+        local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+        if color then
+            fs:SetTextColor(color.r, color.g, color.b)
+        else
+            local fallback = cfg.color
+            fs:SetTextColor(fallback and fallback[1] or 1, fallback and fallback[2] or 1, fallback and fallback[3] or 1)
+        end
+    end
+    return incomplete, name, class
+end
+
+local function IsPermanentAuraTiming(dur, expTime)
+    if RenderIsSecretValue(dur) or RenderIsSecretValue(expTime) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    return type(dur) == "number" and type(expTime) == "number" and (dur <= 0 or expTime <= 0)
+end
+
 local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, ba, borderCurve)
+    local incomplete = false
     if icon.solidColor then icon.solidColor:Hide() end
+    local changed = icon._priorityStrip and icon._auraInstanceID ~= (auraData and auraData.auraInstanceID)
     icon._auraInstanceID = auraData and auraData.auraInstanceID
     if icon.icon then
         icon.icon:Show()
@@ -786,33 +932,80 @@ local function ApplyIconData(icon, unit, element, auraData, cfgGen, br, bg, bb, 
             if H and H.ApplyCooldownSwipeStyle then
                 H.ApplyCooldownSwipeStyle(cd, element)
             end
-            ConfigureCountdown(cd, showText)
-            if showText then
-                StyleCountdownText(cd, element.durationFontSize or 9)
+            if icon._priorityStrip then
+                StyleStrip(icon, element)
+            else
+                ConfigureCountdown(cd, showText)
+                if showText then StyleCountdownText(cd, element.durationFontSize or 9) end
             end
         end
 
         local dur = auraData and auraData.duration
         local expTime = auraData and auraData.expirationTime
-        if dur and expTime then
+        local hasDurExp = (RenderIsSecretValue(dur) or dur ~= nil) and (RenderIsSecretValue(expTime) or expTime ~= nil)
+        if hasDurExp then
             -- ApplyCooldownFromAura prefers SetCooldownFromDurationObject
             local H = ns.Helpers
-            if CanMutateCooldown(cd) and H and H.ApplyCooldownFromAura then
-                H.ApplyCooldownFromAura(cd, unit, auraData.auraInstanceID, expTime, dur,
+            if not CanMutateCooldown(cd) then
+                incomplete = true
+            elseif H and H.ApplyCooldownFromAura then
+                local applied = H.ApplyCooldownFromAura(cd, unit, auraData.auraInstanceID, expTime, dur,
                     nil, auraData.timeMod)
+                if not applied then
+                    if IsPermanentAuraTiming(dur, expTime) then
+                        if not ClearCooldown(cd) then incomplete = true end
+                    else
+                        incomplete = true
+                    end
+                end
             end
-            ApplyLinearSwipe(icon._swipeBar, unit, element, auraData)
-        elseif CanMutateCooldown(cd) then
-            ClearCooldown(cd)
+            if icon._priorityStrip and element.hideSwipe then
+                icon._swipeBar:Hide()
+            else
+                local _, swipeIncomplete = ApplyLinearSwipe(icon._swipeBar, unit, element, auraData)
+                if swipeIncomplete then incomplete = true end
+            end
+        else
+            if not CanMutateCooldown(cd) then
+                incomplete = true
+            elseif not ClearCooldown(cd) then
+                incomplete = true
+            end
+            if icon._swipeBar then icon._swipeBar:Hide() end
         end
-        if not (dur and expTime) and icon._swipeBar then icon._swipeBar:Hide() end
     end
 
+    if icon._priorityStrip then
+        icon._stripUnit = unit
+        local n = auraData.applications
+        local stack = element.stack
+        icon._stripStack:SetText((not stack or stack.show ~= false) and n and n > 1 and n or "")
+        if element.casterName then
+            local casterInc, cName, cClass = SetStripCaster(icon._stripCaster, element.casterName, auraData.sourceUnit)
+            icon._renderedCasterName = cName
+            icon._renderedCasterClass = cClass
+            if casterInc then incomplete = true end
+        else
+            icon._renderedCasterName = nil
+            icon._renderedCasterClass = nil
+        end
+        if changed and GameTooltip and GameTooltip:IsOwned(icon) then ShowStripTooltip(icon) end
+        local color = element.borderColor
+        if color then br, bg, bb, ba = color[1], color[2], color[3], color[4] or 1 end
+        if element.hideBorder or element.borderSize == 0 or icon._quiBridged then borderCurve, ba = nil, 0 end
+        local school = auraData.dispelName
+        if not school and element.dispelBorderMode ~= "all" then borderCurve = nil end
+        local ring = borderCurve and element.dispelColors and element.dispelColors[school or "None"]
+        if ring then br, bg, bb, ba, borderCurve = ring.r, ring.g, ring.b, 1, nil end
+    end
     icon:SetAlpha(1)
-    if not ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve) then
+    local borderApplied, borderIncomplete = ApplyDebuffTypeBorder(icon, unit, element, auraData, borderCurve)
+    if borderIncomplete then incomplete = true end
+    if not borderApplied then
         HideTypeBorder(icon)
         icon:SetBackdropBorderColor(br, bg, bb, ba)
     end
+    return incomplete
 end
 
 function R.RenderIcon(self, frame, element, matches)
@@ -837,7 +1030,9 @@ function R.RenderIcon(self, frame, element, matches)
     end
 
     local maxIcons = SafeToNumber(element.maxIcons, 0)
-    if maxIcons <= 0 then maxIcons = #ordered end
+    -- Ranked lists already apply the cap to each classification separately.
+    local strip = element.mode == "filterStrip" and frame._quiDebuffPriority ~= nil
+    if strip or maxIcons <= 0 then maxIcons = #ordered end
     local count = math_min(#ordered, maxIcons)
 
     if count == 0 then
@@ -849,25 +1044,29 @@ function R.RenderIcon(self, frame, element, matches)
         return
     end
 
-    local container = state.container
-    if not container then
-        container = CreateFrame("Frame", nil, frame)
-        container:SetSize(1, 1)
-        state.container = container
+    -- Ranked strips can switch to and from native groups on every update.
+    -- Use the host directly so releasing a selection leaves no empty frames.
+    local container = strip and frame or state.container
+    if not strip then
+        if not container then
+            container = CreateFrame("Frame", nil, frame)
+            container:SetSize(1, 1)
+            state.container = container
+        end
+        container:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.AURA_HOST)
+        container:ClearAllPoints()
+        container:SetAllPoints(frame)
+        container:Show()
     end
-    container:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.AURA_HOST)
-    container:ClearAllPoints()
-    container:SetAllPoints(frame)
-    container:Show()
 
-    local iconSize = SafeToNumber(element.iconSize, 14)
-    if iconSize <= 0 then iconSize = 14 end
+    local iconSize = SafeToNumber(element.iconSize, strip and 22 or 14)
+    if iconSize <= 0 then iconSize = strip and 22 or 14 end
     local growDir = element.growDirection or "RIGHT"
     local spacing = SafeToNumber(element.spacing, 2)
     local anchor = element.anchor or "TOPLEFT"
     local offX = SafeToNumber(element.offsetX, 0)
     local offY = SafeToNumber(element.offsetY, 0)
-    local bottomPad = frame._bottomPad or 0
+    local bottomPad = strip and 0 or frame._bottomPad or 0
     if type(anchor) == "string" and anchor:find("BOTTOM") then
         offY = offY + bottomPad
     end
@@ -885,7 +1084,9 @@ function R.RenderIcon(self, frame, element, matches)
     local iconAnchor = (IL and IL.GetIconAnchorForGrow and IL.GetIconAnchorForGrow(anchor, growDir))
         or anchor
 
+    local rowGap = element.rowSpacing or 0
     local layoutChanged = state._count ~= count
+        or state._rowGap ~= rowGap
         or state._iconSize ~= iconSize
         or state._growDir ~= growDir
         or state._spacing ~= spacing
@@ -894,7 +1095,11 @@ function R.RenderIcon(self, frame, element, matches)
         or state._offY ~= offY
         or state._bottomPad ~= bottomPad
         or state._perRow ~= perRow
+    if strip and layoutChanged then
+        state._stripProfile = ns.AuraGlue.ElementProfile(element)
+    end
     state._count = count
+    state._rowGap = rowGap
     state._iconSize = iconSize
     state._growDir = growDir
     state._spacing = spacing
@@ -908,27 +1113,46 @@ function R.RenderIcon(self, frame, element, matches)
     local cfgGen = (ns.QUI_GroupFrameAuras and ns.QUI_GroupFrameAuras._configGeneration) or 0
     local borderCurve = ns.QUI_GroupFrameAuraBorderCurve and ns.QUI_GroupFrameAuraBorderCurve(frame._isRaid)
 
+    local anyIncomplete = false
     for idx = 1, count do
         local icon = state.icons[idx]
         if not icon then
-            icon = AcquireIconFrame(container)
+            icon = AcquireIconFrame(container, strip)
+            if strip then icon:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.AURA_HOST + 1) end
             state.icons[idx] = icon
             layoutChanged = true
         end
-        icon:SetSize(iconSize, iconSize)
+        local needsResize = icon._quiSize ~= iconSize
+        if not needsResize and icon.GetWidth and icon.GetHeight then
+            local cw, ch = icon:GetWidth(), icon:GetHeight()
+            if RenderIsSecretValue(cw) or RenderIsSecretValue(ch) then
+                needsResize = true -- @secret-policy: fail-open-active
+            elseif cw and ch and (math.abs(cw - iconSize) > 0.01 or math.abs(ch - iconSize) > 0.01) then
+                needsResize = true
+            end
+        end
+        if needsResize then
+            icon._quiSize = iconSize
+            icon:SetSize(iconSize, iconSize)
+        end
 
         if layoutChanged then
             icon:ClearAllPoints()
-            local slotX, slotY = 0, 0
-            if IL and IL.CalculateSlotOffset then
-                slotX, slotY = IL.CalculateSlotOffset(idx, iconSize, spacing, growDir, count, perRow, rowDir)
+            if strip then
+                local corner, x, y = IL.StripSlot(state._stripProfile, idx, count)
+                icon:SetPoint(corner, frame, anchor, x, y)
             else
-                slotX = (idx - 1) * (iconSize + spacing)
+                local slotX, slotY = (idx - 1) * (iconSize + spacing), 0
+                if IL and IL.CalculateSlotOffset then
+                    slotX, slotY = IL.CalculateSlotOffset(idx, iconSize, spacing, growDir, count, perRow, rowDir)
+                end
+                icon:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
             end
-            icon:SetPoint(iconAnchor, frame, anchor, offX + slotX, offY + slotY)
         end
 
-        ApplyIconData(icon, unit, element, ordered[idx], cfgGen, br, bg, bb, ba, borderCurve)
+        if ApplyIconData(icon, unit, element, ordered[idx], cfgGen, br, bg, bb, ba, borderCurve) then
+            anyIncomplete = true
+        end
         icon:Show()
     end
 
@@ -938,6 +1162,7 @@ function R.RenderIcon(self, frame, element, matches)
     end
 
     for i = #ordered, 1, -1 do ordered[i] = nil end
+    return not anyIncomplete
 end
 
 function R.RenderSquare(self, frame, element, matches)
@@ -979,7 +1204,19 @@ function R.RenderSquare(self, frame, element, matches)
         offY = offY + bottomPad
     end
 
-    icon:SetSize(size, size)
+    local needsSquareResize = icon._quiSize ~= size
+    if not needsSquareResize and icon.GetWidth and icon.GetHeight then
+        local cw, ch = icon:GetWidth(), icon:GetHeight()
+        if RenderIsSecretValue(cw) or RenderIsSecretValue(ch) then
+            needsSquareResize = true -- @secret-policy: fail-open-active
+        elseif cw and ch and (math.abs(cw - size) > 0.01 or math.abs(ch - size) > 0.01) then
+            needsSquareResize = true
+        end
+    end
+    if needsSquareResize then
+        icon._quiSize = size
+        icon:SetSize(size, size)
+    end
     icon:SetFrameLevel(frame:GetFrameLevel() + CHROME_LEVELS.AURA_HOST)
     icon:ClearAllPoints()
     icon:SetPoint(anchor, frame, anchor, offX, offY)
@@ -1273,6 +1510,33 @@ local function HideBorderOverlay(frame)
     overlay:Hide()
 end
 
+-- Dedicated slots never inherit icon scripts, cooldowns or tint alpha from
+-- another display type. The template is empty. Keep the four edges scriptless
+-- so they inherit both Blizzard's slot visibility and the unit's range fade.
+local BORDER_EDGES = { "top", "bottom", "left", "right" }
+function R.StyleBorderSlot(self, slot, anchor, size, color, priority)
+    slot:EnableMouse(false)
+    slot:ClearAllPoints()
+    slot:SetPoint("TOPLEFT", anchor, "TOPLEFT", -size, size)
+    slot:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", size, -size)
+    local edges = slot._quiBorderEdges or {}
+    slot._quiBorderEdges = edges
+    for i, edge in ipairs(BORDER_EDGES) do
+        local tex = edges[i]
+        if not tex then
+            tex = slot:CreateTexture(nil, "OVERLAY")
+            if tex.DisablePixelSnap then tex:DisablePixelSnap() end
+            edges[i] = tex
+        end
+        -- Later elements win on shared pixels, in the same chrome band as
+        -- the readable border. Keep targeted spells and bars above the band.
+        -- Texture sublevels run from -8 through 7.
+        tex:SetDrawLayer("OVERLAY", math_min(priority - 1, 15) - 8)
+        tex:SetColorTexture(color[1] or 0.2, color[2] or 0.8, color[3] or 0.2, color[4] or 1)
+        ns.QUI_GroupFrameChrome.LayoutDispelBorderEdge(tex, slot, edge, size)
+    end
+end
+
 -- Live health tints ride secure feeder slots: a plain scriptless TEXTURE is
 -- parented into the slot, so the engine's (possibly secret) show/hide of the
 -- slot decides whether the tint renders — Lua never observes presence at all.
@@ -1544,6 +1808,7 @@ end
 local function SetupDebugInstrumentation()
     local mp = ns._memprobes or {}; ns._memprobes = mp
     mp[#mp + 1] = { name = "GF_Render_iconPool", tbl = iconPool }
+    mp[#mp + 1] = { name = "GF_Render_stripIconPool", tbl = stripIconPool }
     mp[#mp + 1] = { name = "GF_Render_barPool", tbl = barPool }
 end
 if ns.DebugRegister then

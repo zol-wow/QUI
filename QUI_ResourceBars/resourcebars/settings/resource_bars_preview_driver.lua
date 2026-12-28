@@ -182,9 +182,10 @@ local function GetPreviewBarColor(cfg, resource)
         local cc = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
         if cc then return cc.r, cc.g, cc.b end
     end
-    local col = resource and Internal and Internal.GetResourceColor
-        and Internal.GetResourceColor(resource)
-    if col then return col.r, col.g, col.b end
+    if resource and Internal and Internal.GetResourceColor then
+        local r, g, b = Internal.GetResourceColor(resource)
+        if r then return r, g, b end
+    end
     return 0.2, 0.5, 1.0
 end
 

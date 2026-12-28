@@ -193,7 +193,8 @@ local function CraftQualityAtlas(entry)
 end
 
 function ItemButtons.DressCached(button, entry, searchResult)
-    local appearance = GetSettings().appearance
+    local s = GetSettings()
+    local appearance = s and s.appearance
     if entry then
         button._link = entry.link
         button._icon:SetTexture(entry.icon)
@@ -313,7 +314,8 @@ end
 
 function ItemButtons.DressGuildLive(button, tab, slot, entry, searchResult)
     button._tab, button._slot = tab, slot
-    local appearance = GetSettings().appearance
+    local s = GetSettings()
+    local appearance = s and s.appearance
     if entry then
         button._link = entry.link
         button._icon:SetTexture(entry.icon)
@@ -362,7 +364,8 @@ local function WantsCornerWidget(appearance, id)
 end
 
 function ItemButtons.Dress(button, entry, searchResult, newGuid)
-    local appearance = GetSettings().appearance
+    local s = GetSettings()
+    local appearance = s and s.appearance
     if entry then
         SetItemButtonTexture(button, entry.icon)
         Helpers.ApplyIconStyle(button, button.icon or button.IconTexture)
@@ -376,7 +379,7 @@ function ItemButtons.Dress(button, entry, searchResult, newGuid)
             Bags.cooldownRefreshPending = true
         end
         local live = C_Container.GetContainerItemInfo(button:GetBagID(), button:GetID())
-        local junkCfg = GetSettings().behavior.junk
+        local junkCfg = s and s.behavior and s.behavior.junk
         local isJunk = (Bags.Junk and live
             and Bags.Junk.IsJunk(live, button:GetBagID(), junkCfg and junkCfg.exclusions))
             and true or false

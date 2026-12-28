@@ -6,8 +6,6 @@ local Helpers = ns.Helpers
 local QUI_BigWigs = {}
 ns.QUI_BigWigs = QUI_BigWigs
 
-local pendingUpdate = false
-
 local PROXY_NAMES = {
     normal = "QUI_BigWigs_NormalAnchorProxy",
     emphasized = "QUI_BigWigs_EmphasizedAnchorProxy",
@@ -92,6 +90,7 @@ local function EnsureProxy(key, anchorFrame)
 end
 
 local QueueRetry = ns.QUI_IntegrationShared.MakeQueueRetry("QUI_BigWigs")
+local QueueCombatRetry = ns.QUI_IntegrationShared.MakeCombatRetry("QUI_BigWigs")
 
 local function ClonePosition(pos)
     if type(pos) ~= "table" then
@@ -232,7 +231,7 @@ function QUI_BigWigs:ApplyPosition(key)
     local proxyName = PROXY_NAMES[key]
     if not cfg.enabled or cfg.anchorTo == "disabled" then
         if not RestoreBarsProfilePosition(key, proxyName) then
-            pendingUpdate = true
+            QueueCombatRetry()
             QueueRetry()
         end
         return
@@ -240,7 +239,7 @@ function QUI_BigWigs:ApplyPosition(key)
 
     local anchorFrame = self:GetAnchorFrame(cfg.anchorTo)
     if not anchorFrame then
-        pendingUpdate = true
+        QueueCombatRetry()
         QueueRetry()
         return
     end
@@ -253,7 +252,7 @@ function QUI_BigWigs:ApplyPosition(key)
     proxy:Sync()
 
     if not ApplyBarsProfilePosition(key, cfg, proxy:GetName()) then
-        pendingUpdate = true
+        QueueCombatRetry()
         QueueRetry()
     end
 end
@@ -283,14 +282,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
         C_Timer.After(1.0, function()
             QUI_BigWigs:Initialize()
         end)
-    elseif event == "PLAYER_REGEN_ENABLED" and pendingUpdate then
-        pendingUpdate = false
-        C_Timer.After(0.1, function()
-            QUI_BigWigs:ApplyAllPositions()
-        end)
     end
 end)
 
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")

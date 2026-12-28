@@ -10,7 +10,6 @@ local hostByWindow = {}
 local activeWindow
 local hiddenAnchor
 local loadWaiter
-local combatWaiter
 local stockFont
 local stockJustifyH
 local fontHookInstalled
@@ -45,21 +44,10 @@ end
 local secureShowDriver
 local SecureShowCycle
 
-local function QueueRegenCycle()
-    if not combatWaiter and _G.CreateFrame then
-        combatWaiter = _G.CreateFrame("Frame")
-    end
-    if not combatWaiter or combatWaiter.quiCyclePending then return end
-    combatWaiter.quiCyclePending = true
-    combatWaiter:SetScript("OnEvent", function(self)
-        self:UnregisterAllEvents()
-        self:SetScript("OnEvent", nil)
-        self.quiCyclePending = nil
-        local Sup = ns.QUI.Chat.BlizzardSuppress
-        if Sup and Sup.IsActive and not Sup.IsActive() then return end
-        SecureShowCycle(_G.ChatFrame2)
-    end)
-    combatWaiter:RegisterEvent("PLAYER_REGEN_ENABLED")
+local function ShowAfterCombat()
+    local Sup = ns.QUI.Chat.BlizzardSuppress
+    if Sup and Sup.IsActive and not Sup.IsActive() then return end
+    SecureShowCycle(_G.ChatFrame2)
 end
 
 function SecureShowCycle(cf)
@@ -68,7 +56,7 @@ function SecureShowCycle(cf)
         if not (cf.IsShown and cf:IsShown()) and cf.Show then
             ns.SafeCallMethod("best-effort-style", cf, "Show")
         end
-        QueueRegenCycle()
+        ns.CombatQueue.Enqueue("Chat.CombatLogTab", ShowAfterCombat, "immediate")
         return
     end
     if not secureShowDriver and _G.CreateFrame and not (ns.Client and ns.Client.restrictedExecutionUnavailable) then

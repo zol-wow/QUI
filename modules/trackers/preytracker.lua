@@ -630,6 +630,7 @@ local function UpdateBarAppearance()
 
     if InCombatLockdown() then
         State.deferredGeometry = true
+        ns.CombatQueue.Enqueue("PreyTracker.Geometry", State.ApplyDeferredGeometry, "deferred")
     else
         local w = settings.width or 250
         local h = settings.height or 20
@@ -1507,22 +1508,22 @@ local function OnEvent(self, event, arg1, arg2)
 
     elseif event == "CURRENCY_DISPLAY_UPDATE" then
         SaveWarbandSnapshot()
+    end
+end
 
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if State.deferredGeometry and State.frame then
-            local settings = GetSettings()
-            if settings then
-                local w = settings.width or 250
-                local h = settings.height or 20
-                State.frame:SetSize(w, h)
-                if State.frame.spark then
-                    State.frame.spark:SetSize(SPARK_WIDTH, h * SPARK_HEIGHT_MULT)
-                end
-            end
-            State.deferredGeometry = false
-            UpdateBarDisplay()
+State.ApplyDeferredGeometry = function()
+    if not State.deferredGeometry or not State.frame then return end
+    local settings = GetSettings()
+    if settings then
+        local w = settings.width or 250
+        local h = settings.height or 20
+        State.frame:SetSize(w, h)
+        if State.frame.spark then
+            State.frame.spark:SetSize(SPARK_WIDTH, h * SPARK_HEIGHT_MULT)
         end
     end
+    State.deferredGeometry = false
+    UpdateBarDisplay()
 end
 
 local function OnUpdate(self, elapsed)
@@ -1563,7 +1564,6 @@ eventFrame:RegisterEvent("CHAT_MSG_SYSTEM")
 eventFrame:RegisterEvent("GOSSIP_SHOW")
 eventFrame:RegisterEvent("GOSSIP_CLOSED")
 eventFrame:RegisterEvent("CURRENCY_DISPLAY_UPDATE")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 RefreshContinuousUpdateScript()
 

@@ -17,11 +17,8 @@ ns.LSM = LSM
 Helpers.AssetPath = "Interface\\AddOns\\" .. ADDON_NAME .. "\\assets\\"
 
 local issecretvalue = _G.issecretvalue
+local hasanysecretvalues = _G.hasanysecretvalues
 local canaccesstable = _G.canaccesstable
-
-function Helpers.IsSecretValue(value)
-    return issecretvalue and issecretvalue(value) or false
-end
 
 do
     local required, probe
@@ -73,15 +70,24 @@ function Helpers.GetHealthCurveAlpha(unit, curve)
     return UnitHealthPercent(unit, true, curve)
 end
 
-function Helpers.HasSecretValue(...)
-    if not issecretvalue then return false end
-    for i = 1, select("#", ...) do
-        if issecretvalue(select(i, ...)) then
-            return true
-        end
-    end
+local function ReturnFalse()
     return false
 end
+
+Helpers.IsSecretValue = issecretvalue or ReturnFalse
+Helpers._noopIsSecretValue = (issecretvalue == nil) and ReturnFalse or nil
+
+local function HasSecretValueFallback(a, b, c, d, e, ...)
+    if issecretvalue(a) or issecretvalue(b) or issecretvalue(c) or issecretvalue(d) or issecretvalue(e) then
+        return true -- @secret-policy: report-secret-detected (vararg secret predicate)
+    end
+    if select("#", ...) == 0 then
+        return false
+    end
+    return HasSecretValueFallback(...)
+end
+
+Helpers.HasSecretValue = hasanysecretvalues or (issecretvalue and HasSecretValueFallback or ReturnFalse)
 
 function Helpers.CanAccessTable(tbl)
     return not canaccesstable or canaccesstable(tbl)
@@ -152,29 +158,82 @@ local PIN_POINT_FRAC = {
     BOTTOMLEFT  = { 0,   0   }, BOTTOM = { 0.5, 0   }, BOTTOMRIGHT = { 1, 0   },
 }
 
+-- The second result is true for a secret.
 local function ReadGeom(value)
-    if issecretvalue and issecretvalue(value) then return nil end -- @secret-policy: reject-secret-value (geometry read degrades to nil)
+    if issecretvalue and issecretvalue(value) then return nil, true end -- @secret-policy: reject-secret-value (geometry read degrades to nil)
     if type(value) ~= "number" then return nil end
     return value
 end
 
-function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoint, offsetX, offsetY)
+-- Whether the fight keeps everybody from placing frame. On the way into the world that is allowed.
+local function IsOutOfReach(frame)
+    return InCombatLockdown and InCombatLockdown() and not ns._inInitSafeWindow and Helpers.FrameMutationRestricted(frame)
+end
+
+-- How often a module has claimed a frame, or let go of one. Any look at a frame may run code of others that does so, which
+-- nothing but this tells without asking around once more.
+Helpers.claimGen = 0
+
+-- Whether a pin may write to frame right now, see below. A frame that is asked whether it is out of reach may be claimed by
+-- that, so the answers only count when nobody has claimed anything in between. When that goes on and on it is left alone.
+local function MayPin(frame, wasOutOfReach, isTaken, key, owner)
+    for _ = 1, 8 do
+        if isTaken and isTaken(key, frame, owner) then return false end
+        if wasOutOfReach then return true end
+        local claimGen = Helpers.claimGen
+        local isOutOfReach = IsOutOfReach(frame)
+        if not isTaken or Helpers.claimGen == claimGen then return not isOutOfReach end
+    end
+    return false
+end
+
+-- Whether frame is pinned to px, py already, give or take half a pixel. frameToUI: its scale next to the one of the screen.
+-- What cannot be read says no.
+local function IsPinnedTo(frame, point, px, py, frameToUI)
+    if not frame.GetNumPoints or not frame.GetPoint then return false end
+    local numPts = frame:GetNumPoints()
+    if (issecretvalue and issecretvalue(numPts)) or numPts ~= 1 then return false end -- @secret-policy: reject-secret-value
+    local ok, p, rel, relP, cx, cy = pcall(frame.GetPoint, frame, 1)
+    if not ok or (issecretvalue and (issecretvalue(p) or issecretvalue(rel) or issecretvalue(relP))) then
+        return false -- @secret-policy: reject-secret-value
+    end
+    if p ~= point or rel ~= UIParent or relP ~= "BOTTOMLEFT" then return false end
+    local nx, ny = ReadGeom(cx), ReadGeom(cy)
+    return nx ~= nil and ny ~= nil and math.abs(nx * frameToUI - px) <= 0.5 and math.abs(ny * frameToUI - py) <= 0.5
+end
+
+-- The same for whoever has px and py from PinFrameToTargetAbsolute.
+function Helpers.IsFramePinnedTo(frame, sourcePoint, px, py)
+    local fS, uiS = ReadGeom(frame:GetEffectiveScale()), ReadGeom(UIParent:GetEffectiveScale())
+    if not fS or not uiS or fS <= 0 or uiS == 0 then return false end
+    return IsPinnedTo(frame, PIN_POINT_FRAC[sourcePoint] and sourcePoint or "CENTER", px, py, fS / uiS)
+end
+
+-- Returns true, the position and whether frame was there already, or false and whether a secret was in the way. That one may
+-- pass. isTaken(key, frame, owner) says whether frame, or the owner that it goes with, is up to somebody else. That may run
+-- code of others, and so may any look at the target and any write. So right before each write it is asked again, and then
+-- whether the fight has put frame out of reach since. wasInReach: frame was not when the caller looked, so there is no way
+-- that it may be written to once it is. Any other caller that comes with a frame which is out of reach already knows that it
+-- is allowed.
+function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoint, offsetX, offsetY, forceClear, isTaken, key, owner, wasInReach)
     if not frame or not target then return false end
+    local wasOutOfReach = not wasInReach and IsOutOfReach(frame)
     local frac = PIN_POINT_FRAC[targetPoint] or PIN_POINT_FRAC.CENTER
     local srcPt = PIN_POINT_FRAC[sourcePoint] and sourcePoint or "CENTER"
 
-    local tL = ReadGeom(target:GetLeft())
-    local tR = ReadGeom(target:GetRight())
-    local tT = ReadGeom(target:GetTop())
-    local tB = ReadGeom(target:GetBottom())
-    if not (tL and tR and tT and tB) then return false end
+    local tL, secretL = ReadGeom(target:GetLeft())
+    local tR, secretR = ReadGeom(target:GetRight())
+    local tT, secretT = ReadGeom(target:GetTop())
+    local tB, secretB = ReadGeom(target:GetBottom())
+    if not (tL and tR and tT and tB) then return false, secretL or secretR or secretT or secretB end
 
-    local tS = ReadGeom(target:GetEffectiveScale())
-    if not tS or tS == 0 then return false end
-    local uiS = UIParent and ReadGeom(UIParent:GetEffectiveScale())
-    if not uiS or uiS == 0 then return false end
-    local fS = ReadGeom(frame:GetEffectiveScale())
-    if not fS or fS <= 0 then return false end
+    local tS, secretTS = ReadGeom(target:GetEffectiveScale())
+    if not tS or tS == 0 then return false, secretTS end
+    if not UIParent then return false end
+    local uiS, secretUIS = ReadGeom(UIParent:GetEffectiveScale())
+    if not uiS or uiS == 0 then return false, secretUIS end
+    local fS, secretFS = ReadGeom(frame:GetEffectiveScale())
+    if not fS or fS <= 0 then return false, secretFS end
     local k = tS / uiS
     local frameToUI = fS / uiS
 
@@ -182,17 +241,11 @@ function Helpers.PinFrameToTargetAbsolute(frame, sourcePoint, target, targetPoin
     local px = tL + (tR - tL) * frac[1] + (offsetX or 0)
     local py = tB + (tT - tB) * frac[2] + (offsetY or 0)
 
-    if frame.GetNumPoints and frame:GetNumPoints() == 1 and frame.GetPoint then
-        local ok2, p, rel, relP, cx, cy = pcall(frame.GetPoint, frame, 1)
-        if ok2 and p == srcPt and rel == UIParent and relP == "BOTTOMLEFT" then
-            local nx, ny = ReadGeom(cx), ReadGeom(cy)
-            if nx and ny and math.abs(nx * frameToUI - px) <= 0.5 and math.abs(ny * frameToUI - py) <= 0.5 then
-                return true, px, py
-            end
-        end
-    end
+    if not forceClear and IsPinnedTo(frame, srcPt, px, py, frameToUI) then return true, px, py, true end
 
+    if not MayPin(frame, wasOutOfReach, isTaken, key, owner) then return false end
     Helpers.BaseClearAllPoints(frame)
+    if not MayPin(frame, wasOutOfReach, isTaken, key, owner) then return false end
     Helpers.BaseSetPoint(frame, srcPt, UIParent, "BOTTOMLEFT", px / frameToUI, py / frameToUI)
     return true, px, py
 end
@@ -213,19 +266,26 @@ function Helpers.FrameIsAnchoringRestricted(frame)
     return restricted == true
 end
 
+-- Whether nobody but the client may write to frame in a fight. Either question may run code of others that changes the answer
+-- to the other one, or to itself from the next time on. So in a fight both of them are asked once more, the other way round:
+-- what the second one has brought about shows as well, as often as that is.
 function Helpers.FrameMutationRestricted(frame)
     if not frame then return false end
-    if frame.IsProtected then
-        local ok, answer = pcall(frame.IsProtected, frame)
-        if not ok then return true end
-        if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
-        if answer then return true end
-    end
-    if frame.IsAnchoringRestricted then
-        local ok, answer = pcall(frame.IsAnchoringRestricted, frame)
-        if not ok then return true end
-        if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
-        if answer then return true end
+    for i = 1, 4 do
+        if i == 1 or i == 4 then
+            if frame.IsProtected then
+                local ok, answer = pcall(frame.IsProtected, frame)
+                if not ok then return true end
+                if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
+                if answer then return true end
+            end
+        elseif frame.IsAnchoringRestricted then
+            local ok, answer = pcall(frame.IsAnchoringRestricted, frame)
+            if not ok then return true end
+            if issecretvalue and issecretvalue(answer) then return true end -- @secret-policy: report-secret-detected (fail-closed: unprovable = restricted)
+            if answer then return true end
+        end
+        if i == 2 and not (InCombatLockdown and InCombatLockdown()) then return false end
     end
     return false
 end
@@ -479,7 +539,18 @@ function Helpers.GetProfile()
     return nil
 end
 
-function Helpers.CreateDBGetter(moduleName)
+function Helpers.CreateDBGetter(moduleName, useOverrides)
+    if useOverrides then
+        return function()
+            local profile = Helpers.GetProfile()
+            local base = profile and profile[moduleName]
+            local overrides = ns.Settings and ns.Settings.Overrides
+            if overrides and overrides.tree and overrides.profile == profile then
+                return overrides:Runtime(moduleName, base)
+            end
+            return base
+        end
+    end
     return function()
         local profile = Helpers.GetProfile()
         if profile then
@@ -513,18 +584,27 @@ function Helpers.GetCharConsumableMacrosDB()
     return core and core.db and core.db.char and core.db.char.consumableMacros
 end
 
-function Helpers.CreateConsumableMacrosSettings(profileDB)
-    local charDB = Helpers.GetCharConsumableMacrosDB()
-    local seedKeys = {
+local macroBinding = {
+    scopeKey = "characterSpecific",
+    fields = {
         "enabled", "selectedFlask", "selectedPotion", "selectedHealth",
         "selectedHealthstone", "selectedAugment", "selectedVantus",
         "selectedWeapon", "chatNotifications",
-    }
+    },
+    resolve = function(profileDB, key)
+        local charDB = Helpers.GetCharConsumableMacrosDB()
+        if key == "characterSpecific" or (charDB and charDB.characterSpecific) then return charDB, key end
+        return profileDB, key
+    end,
+}
+
+function Helpers.CreateConsumableMacrosSettings(profileDB)
+    local charDB = Helpers.GetCharConsumableMacrosDB()
     local function ActiveDB()
         if charDB and charDB.characterSpecific then return charDB end
         return profileDB
     end
-    return setmetatable({}, {
+    local proxy = setmetatable({}, {
         __index = function(_, key)
             if key == "characterSpecific" then
                 return charDB and charDB.characterSpecific or false
@@ -538,7 +618,7 @@ function Helpers.CreateConsumableMacrosSettings(profileDB)
                 local was = charDB.characterSpecific and true or false
                 charDB.characterSpecific = value and true or false
                 if charDB.characterSpecific and not was and profileDB then
-                    for _, seedKey in ipairs(seedKeys) do
+                    for _, seedKey in ipairs(macroBinding.fields) do
                         charDB[seedKey] = profileDB[seedKey]
                     end
                 end
@@ -548,6 +628,9 @@ function Helpers.CreateConsumableMacrosSettings(profileDB)
             if active then active[key] = value end
         end,
     })
+    local history = _G.QUI and _G.QUI.GUI and _G.QUI.GUI.SettingsHistory
+    if history then history.RegisterProxy(proxy, profileDB or charDB, macroBinding) end
+    return proxy
 end
 
 function Helpers.DeepCopy(value, seen)
@@ -911,6 +994,91 @@ function Helpers.IsEditModeActive()
     return false
 end
 
+-- Shared media lookups. Style passes ask LibSharedMedia for the same few names over and over, so an answer is kept until the
+-- library says something changed: packs register late, and a global override replaces every name of its type.
+local MediaCache = {}
+ns.MediaCache = MediaCache
+
+do
+    local MISS = {}
+    -- [mediaType][name] = path. With the library's default standing in for a name nobody registered, and without it.
+    local withDefault, withoutDefault = {}, {}
+    -- What the answers above came from. Nil when it cannot tell us about changes, then nothing is kept.
+    local source, sourceFetch
+
+    function MediaCache.Invalidate(mediaType)
+        if mediaType ~= nil then
+            withDefault[mediaType], withoutDefault[mediaType] = nil, nil
+            return
+        end
+        for key in pairs(withDefault) do withDefault[key] = nil end
+        for key in pairs(withoutDefault) do withoutDefault[key] = nil end
+    end
+
+    local function OnMediaChanged(_, mediaType)
+        MediaCache.Invalidate(mediaType)
+    end
+
+    -- Another addon may bring a newer copy of the library, which swaps its functions and may add names without a callback.
+    local function Track(lsm)
+        MediaCache.Invalidate()
+        source, sourceFetch = nil, nil
+        if not lsm.RegisterCallback then return false end
+        lsm.RegisterCallback(MediaCache, "LibSharedMedia_Registered", OnMediaChanged)
+        lsm.RegisterCallback(MediaCache, "LibSharedMedia_SetGlobal", OnMediaChanged)
+        source, sourceFetch = lsm, lsm.Fetch
+        return true
+    end
+
+    local function IsPath(name)
+        return name:find("[/\\]") ~= nil
+    end
+
+    local function Fetch(mediaType, name, noDefault)
+        if type(mediaType) ~= "string" then return nil end
+        if issecretvalue and issecretvalue(name) then name = nil end -- @secret-policy: reject-secret-value (nothing to look up, so the default)
+        local lsm = ns.LSM
+        if not (lsm and lsm.Fetch) then
+            return type(name) == "string" and IsPath(name) and name or nil
+        end
+        if type(name) ~= "string" then return lsm:Fetch(mediaType, name, noDefault) end
+
+        local tracked = (lsm == source and lsm.Fetch == sourceFetch) or Track(lsm)
+        local byType = noDefault and withoutDefault or withDefault
+        local names = byType[mediaType]
+        local path = names and names[name]
+        if path ~= nil then
+            if path == MISS then return nil end
+            return path
+        end
+
+        -- A path is its own answer, unless somebody registered media under a name with a slash in it.
+        if IsPath(name) and not (lsm.IsValid and lsm:IsValid(mediaType, name)) then
+            path = name
+        else
+            path = lsm:Fetch(mediaType, name, noDefault)
+        end
+        -- A type without a default may still get one, and nothing tells us when it does.
+        if tracked and (path ~= nil or noDefault or (lsm.GetDefault and lsm:GetDefault(mediaType) ~= nil)) then
+            if not names then
+                names = {}
+                byType[mediaType] = names
+            end
+            names[name] = path == nil and MISS or path
+        end
+        return path
+    end
+
+    Helpers.FetchMedia = Fetch
+
+    -- Takes the same call as the library, so a file can hold `ns.MediaCache or ns.LSM` in the library's place.
+    function MediaCache:Fetch(mediaType, name, noDefault)
+        return Fetch(mediaType, name, noDefault)
+    end
+
+    if LSM and LSM.Fetch then Track(LSM) end
+end
+
 local DEFAULT_FONT = "Fonts\\FRIZQT__.TTF"
 local DEFAULT_FONT_NAME = "Friz Quadrata TT"
 local DEFAULT_OUTLINE = "OUTLINE"
@@ -918,10 +1086,7 @@ local DEFAULT_OUTLINE = "OUTLINE"
 function Helpers.GetGeneralFont()
     local profile = Helpers.GetProfile()
     if profile and profile.general then
-        local fontName = profile.general.font or DEFAULT_FONT_NAME
-        if LSM then
-            return LSM:Fetch("font", fontName) or DEFAULT_FONT
-        end
+        return Helpers.FetchMedia("font", profile.general.font or DEFAULT_FONT_NAME) or DEFAULT_FONT
     end
     return DEFAULT_FONT
 end
@@ -946,59 +1111,221 @@ local FONT_ALPHABET_FILES = {
     { name = "russian",            cjk = false },
 }
 
-local function AlphabetValue(name)
+do
     local enum = _G.Enum and _G.Enum.FontAlphabet
+    local enumByLower
     if type(enum) == "table" then
+        enumByLower = {}
         for k, v in pairs(enum) do
-            if type(k) == "string" and k:lower() == name then return v end
+            if type(k) == "string" then
+                enumByLower[k:lower()] = v
+            end
         end
     end
-    return name
+    for i = 1, #FONT_ALPHABET_FILES do
+        local entry = FONT_ALPHABET_FILES[i]
+        entry.alphabet = (enumByLower and enumByLower[entry.name]) or entry.name
+    end
 end
 
 local fontFamilyCache = {}
+local fontFamilyByKey = {}
+local usedFamilyNames = {}
+local nextFamilyDisambig = 0
 
 function Helpers.GetFontFamilyObject(fontPath, size, flags)
-    if type(fontPath) ~= "string" or type(size) ~= "number" or size <= 0 then
+    if type(fontPath) ~= "string" or type(size) ~= "number" or size <= 0 or size ~= size then
         return nil
     end
     flags = flags or ""
     if not _G.CreateFontFamily then return nil end
 
+    local bySize = fontFamilyCache[fontPath]
+    local byFlags = bySize and bySize[size]
+    if byFlags then
+        local cached = byFlags[flags]
+        if cached then return cached end
+    end
+
     local key = fontPath .. "|" .. size .. "|" .. flags
-    local cached = fontFamilyCache[key]
-    if cached then return cached end
+    local family = fontFamilyByKey[key]
+    if not family then
+        local familyName = "QUIFB_" .. key:gsub("[^%w]", "_")
+        if usedFamilyNames[familyName] then
+            nextFamilyDisambig = nextFamilyDisambig + 1
+            familyName = familyName .. "_" .. nextFamilyDisambig
+        end
+        local members = {}
+        for i = 1, #FONT_ALPHABET_FILES do
+            local entry = FONT_ALPHABET_FILES[i]
+            members[i] = {
+                alphabet = entry.alphabet,
+                file = entry.cjk or fontPath,
+                height = size,
+                flags = flags,
+            }
+        end
 
-    local members = {}
-    for i = 1, #FONT_ALPHABET_FILES do
-        local entry = FONT_ALPHABET_FILES[i]
-        members[i] = {
-            alphabet = AlphabetValue(entry.name),
-            file = entry.cjk or fontPath,
-            height = size,
-            flags = flags,
-        }
+        local ok, created = pcall(_G.CreateFontFamily, familyName, members)
+        if not ok or not created then
+            return nil
+        end
+        family = created
+        usedFamilyNames[familyName] = true
+        fontFamilyByKey[key] = family
     end
-
-    local familyName = "QUIFB_" .. key:gsub("[^%w]", "_")
-    local ok, family = pcall(_G.CreateFontFamily, familyName, members)
-    if not ok or not family then
-        return nil
+    if not bySize then
+        bySize = {}
+        fontFamilyCache[fontPath] = bySize
     end
-    fontFamilyCache[key] = family
+    if not byFlags then
+        byFlags = {}
+        bySize[size] = byFlags
+    end
+    byFlags[flags] = family
     return family
 end
 
-function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
-    if not fontString or not fontString.SetFont then return end
-    flags = flags or ""
+local appliedFontState = setmetatable({}, { __mode = "k" })
 
+local lsmFontRev = 1
+local lsmTracksRev = false
+if LSM and LSM.RegisterCallback then
+    local lsmCallbackOwner = {}
+    local function OnLSMFontChanged(_, mediatype)
+        if mediatype == "font" then
+            lsmFontRev = lsmFontRev + 1
+        end
+    end
+    LSM.RegisterCallback(lsmCallbackOwner, "LibSharedMedia_Registered", OnLSMFontChanged)
+    LSM.RegisterCallback(lsmCallbackOwner, "LibSharedMedia_SetGlobal", OnLSMFontChanged)
+    lsmTracksRev = true
+end
+
+local function ResolveFontPath(fontNameOrPath)
     local fontPath = fontNameOrPath
     if LSM and type(fontNameOrPath) == "string" then
-        local fetched = LSM:Fetch("font", fontNameOrPath, true)
-        if fetched then fontPath = fetched end
+        local globalOverride = LSM.GetGlobal and LSM:GetGlobal("font")
+        if globalOverride ~= nil then
+            local fetched = LSM:Fetch("font", fontNameOrPath, true)
+            if fetched then fontPath = fetched end
+        elseif LSM.HashTable then
+            local fontTable = LSM:HashTable("font")
+            local mapped = fontTable and fontTable[fontNameOrPath]
+            if mapped and mapped ~= "" then
+                fontPath = mapped
+            end
+        else
+            local fetched = LSM:Fetch("font", fontNameOrPath, true)
+            if fetched then fontPath = fetched end
+        end
     end
     if type(fontPath) ~= "string" then fontPath = DEFAULT_FONT end
+    return fontPath
+end
+
+local fontStamp = 0
+
+local function SnapshotAppliedFont(fontString, state)
+    fontStamp = fontStamp + 1
+    state.stamp = fontStamp
+    if fontString.GetFont then
+        local curPath, curSize, curFlags = fontString:GetFont()
+        if issecretvalue and (issecretvalue(curPath) or issecretvalue(curSize) or issecretvalue(curFlags)) then
+            state.snapshotState = "secret" -- @secret-policy: reject-secret-value (prevent blind cache hit later)
+            state.appliedPath = nil
+            state.appliedSize = nil
+            state.appliedFlags = nil
+            return
+        end
+        state.snapshotState = "ok"
+        state.appliedPath = curPath
+        state.appliedSize = curSize
+        state.appliedFlags = curFlags or ""
+        return
+    end
+    state.snapshotState = "none"
+    state.appliedPath = nil
+    state.appliedSize = nil
+    state.appliedFlags = nil
+end
+
+local function MatchesAppliedFont(fontString, state)
+    if state.snapshotState == "secret" then
+        return false
+    end
+
+    local fam = state.family
+    if fam then
+        if not (_G.CreateFontFamily and fontString.GetFontObject and fontString:GetFontObject() == fam) then
+            return false
+        end
+    else
+        if _G.CreateFontFamily and type(state.size) == "number" and state.size > 0 and fontString.SetFontObject then
+            return false
+        end
+        if fontString.GetFontObject and fontString:GetFontObject() ~= nil then
+            return false
+        end
+        if state.snapshotState ~= "ok" then
+            return false
+        end
+    end
+
+    if state.snapshotState == "ok" then
+        if not fontString.GetFont then
+            return false
+        end
+        local curPath, curSize, curFlags = fontString:GetFont()
+        if issecretvalue and (issecretvalue(curPath) or issecretvalue(curSize) or issecretvalue(curFlags)) then
+            return false -- @secret-policy: reject-secret-value (cannot verify drift on secret font metrics)
+        end
+        if curPath ~= state.appliedPath
+            or curSize ~= state.appliedSize
+            or (curFlags or "") ~= state.appliedFlags
+        then
+            return false
+        end
+    end
+    return true
+end
+
+function Helpers.InvalidateFontCache(fontString)
+    if fontString then
+        appliedFontState[fontString] = nil
+    else
+        for k in pairs(appliedFontState) do
+            appliedFontState[k] = nil
+        end
+    end
+end
+
+local function IsFontApplied(fontString, state, fontNameOrPath, size, flags)
+    return state ~= nil
+        and (not LSM or (lsmTracksRev and state.lsmRev == lsmFontRev))
+        and state.input == fontNameOrPath
+        and state.reqSize == size
+        and state.flags == flags
+        and MatchesAppliedFont(fontString, state)
+end
+
+-- For a caller that puts its own style on top of the font: a number that changes with every font the string is given.
+-- Nil when ApplyFontWithFallback would have something to do, as it does after a failed SetFont.
+function Helpers.GetAppliedFontStamp(fontString, fontNameOrPath, size, flags)
+    local state = appliedFontState[fontString]
+    return IsFontApplied(fontString, state, fontNameOrPath, size, flags or "") and state.stamp or nil
+end
+
+function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
+    if not fontString then return end
+    flags = flags or ""
+
+    local state = appliedFontState[fontString]
+    if IsFontApplied(fontString, state, fontNameOrPath, size, flags) then return end
+
+    if not fontString.SetFont then return end
+
+    local fontPath = ResolveFontPath(fontNameOrPath)
 
     local family
     if type(size) == "number" and size > 0 then
@@ -1006,6 +1333,19 @@ function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
     end
 
     if family and fontString.SetFontObject then
+        if state
+            and state.family == family
+            and state.path == fontPath
+            and state.size == size
+            and state.flags == flags
+            and MatchesAppliedFont(fontString, state)
+        then
+            state.input = fontNameOrPath
+            state.reqSize = size
+            state.lsmRev = lsmFontRev
+            return
+        end
+
         local jh = fontString.GetJustifyH and fontString:GetJustifyH()
         local jv = fontString.GetJustifyV and fontString:GetJustifyV()
         local r, g, b, a
@@ -1014,12 +1354,56 @@ function Helpers.ApplyFontWithFallback(fontString, fontNameOrPath, size, flags)
         if pcall(fontString.SetFontObject, fontString, family) then
             if jh and fontString.SetJustifyH then fontString:SetJustifyH(jh) end
             if jv and fontString.SetJustifyV then fontString:SetJustifyV(jv) end
-            if r and fontString.SetTextColor then fontString:SetTextColor(r, g, b, a) end
+            if ((issecretvalue and issecretvalue(r)) or r) and fontString.SetTextColor then
+                fontString:SetTextColor(r, g, b, a)
+            end
+            if not state then
+                state = {}
+                appliedFontState[fontString] = state
+            end
+            state.input = fontNameOrPath
+            state.reqSize = size
+            state.lsmRev = lsmFontRev
+            state.path = fontPath
+            state.size = size
+            state.flags = flags
+            state.family = family
+            SnapshotAppliedFont(fontString, state)
             return
         end
     end
 
-    fontString:SetFont(fontPath, size or 12, flags)
+    local appliedSize = size or 12
+    if state
+        and state.family == nil
+        and state.path == fontPath
+        and state.size == appliedSize
+        and state.flags == flags
+        and MatchesAppliedFont(fontString, state)
+    then
+        state.input = fontNameOrPath
+        state.reqSize = size
+        state.lsmRev = lsmFontRev
+        return
+    end
+
+    local ok = fontString:SetFont(fontPath, appliedSize, flags)
+    if ok ~= false then
+        if not state then
+            state = {}
+            appliedFontState[fontString] = state
+        end
+        state.input = fontNameOrPath
+        state.reqSize = size
+        state.lsmRev = lsmFontRev
+        state.path = fontPath
+        state.size = appliedSize
+        state.flags = flags
+        state.family = nil
+        SnapshotAppliedFont(fontString, state)
+    else
+        appliedFontState[fontString] = nil
+    end
 end
 
 function Helpers.GetLocaleGlyphFallback()
@@ -1050,19 +1434,27 @@ function Helpers.GetSkinAccentColor()
     return sr, sg, sb, sa
 end
 
+local borderKeysCache = {
+    [""] = {
+        source = "borderColorSource",
+        color  = "borderColor",
+        hide   = "hideBorder",
+    },
+}
+
 local function GetBorderKeys(prefix)
-    if not prefix or prefix == "" then
-        return {
-            source = "borderColorSource",
-            color  = "borderColor",
-            hide   = "hideBorder",
-        }
+    local key = (prefix and prefix ~= "") and prefix or ""
+    local cached = borderKeysCache[key]
+    if cached then
+        return cached
     end
-    return {
-        source = prefix .. "BorderColorSource",
-        color  = prefix .. "BorderColor",
-        hide   = prefix .. "HideBorder",
+    cached = {
+        source = key .. "BorderColorSource",
+        color  = key .. "BorderColor",
+        hide   = key .. "HideBorder",
     }
+    borderKeysCache[key] = cached
+    return cached
 end
 
 Helpers.GetBorderKeys = GetBorderKeys
@@ -1416,6 +1808,10 @@ function Helpers.GetUnitDisplayName(unit, showLastName)
     return name
 end
 
+ local function SafeStringLength(s)
+     return #s
+ end
+
  function Helpers.TruncateUTF8(text, maxLength)
      if Helpers.IsSecretValue(text) then
          return text
@@ -1426,7 +1822,7 @@ end
      end
      if not maxLength or maxLength <= 0 then return text end
 
-     local lenOk, textLen = pcall(function() return #text end)
+     local lenOk, textLen = pcall(SafeStringLength, text)
      if not lenOk then
          return string.format("%." .. maxLength .. "s", text)
      end
@@ -1528,10 +1924,238 @@ end
 
 local _deferredHideHooked = setmetatable({}, { __mode = "k" })
 
+-- ns.CombatQueue: work that has to wait for combat lockdown to lift.
+--
+-- Every owner shares one frame that listens for PLAYER_REGEN_ENABLED only while
+-- something is queued.
+--   "immediate"  runs on PLAYER_REGEN_ENABLED itself, first in, first out. Use it
+--                for secure frames, protected layout and attributes.
+--   "deferred"   (default) runs on the following frames, about 2 ms per frame and
+--                at least one task per frame. Use it for cosmetics and upkeep.
+-- Work queued out of combat runs on the next frame. Pass afterNextCombat to hold
+-- it for the next combat end instead, e.g. to retry something that just failed.
+-- If combat resumes during a drain, the rest stays queued in order.
+do
+    local CombatQueue = {}
+    ns.CombatQueue = CombatQueue
+
+    local REGEN_EVENT = "PLAYER_REGEN_ENABLED"
+    local FRAME_BUDGET_MS = 2
+    local IMMEDIATE, DEFERRED, HELD = 1, 2, 3
+
+    -- One linked list per tier. Entries outlive a run, so re-queueing a known key
+    -- allocates nothing. Unset fields are false, not nil, so that a collection
+    -- cannot free their slots.
+    local heads, tails = { false, false, false }, { false, false, false }
+    local entries = setmetatable({}, { __mode = "k" })
+    local count, lastSeq = 0, 0
+    local frame
+    local registered, ticking, draining = false, false, false
+    local skipFrameTime
+    local OnUpdate
+
+    local function InLockdown()
+        if InCombatLockdown and InCombatLockdown() then return true end
+        return false
+    end
+
+    local function Append(list, entry)
+        local tail = tails[list]
+        lastSeq = lastSeq + 1
+        entry.list, entry.seq, entry.prev, entry.next = list, lastSeq, tail, false
+        if tail then tail.next = entry else heads[list] = entry end
+        tails[list] = entry
+    end
+
+    local function Unlink(entry)
+        local list, before, after = entry.list, entry.prev, entry.next
+        if before then before.next = after else heads[list] = after end
+        if after then after.prev = before else tails[list] = before end
+        entry.list, entry.prev, entry.next = false, false, false
+    end
+
+    local function Remove(entry)
+        local fn = entry.fn
+        Unlink(entry)
+        entry.fn = false
+        count = count - 1
+        return fn
+    end
+
+    local function RunTask(fn)
+        if ns.SafeCall then
+            ns.SafeCall("bulkhead", fn)
+        else
+            xpcall(fn, geterrorhandler and geterrorhandler() or print)
+        end
+    end
+
+    local function Sync()
+        local wantEvent = count > 0
+        if wantEvent ~= registered then
+            registered = wantEvent
+            if wantEvent then
+                frame:RegisterEvent(REGEN_EVENT)
+            else
+                frame:UnregisterEvent(REGEN_EVENT)
+            end
+        end
+        local wantTick = (heads[IMMEDIATE] or heads[DEFERRED]) and not InLockdown() or false
+        if wantTick ~= ticking then
+            ticking = wantTick
+            frame:SetScript("OnUpdate", wantTick and OnUpdate or nil)
+        end
+    end
+
+    -- The entry leaves the queue before its task runs, so the task may queue or
+    -- cancel anything, itself included. Work it queues is past `limit` and waits
+    -- for the next frame.
+    local function DrainImmediate(limit)
+        local ran = 0
+        local entry = heads[IMMEDIATE]
+        while entry and entry.seq <= limit and not InLockdown() do
+            RunTask(Remove(entry))
+            ran = ran + 1
+            entry = heads[IMMEDIATE]
+        end
+        return ran
+    end
+
+    local function BudgetSpent(startedAt)
+        if not startedAt then return true end
+        local elapsed = debugprofilestop() - startedAt
+        -- Negative: a task restarted the shared profiling clock.
+        return elapsed < 0 or elapsed >= FRAME_BUDGET_MS
+    end
+
+    OnUpdate = function()
+        if draining then return end
+        if skipFrameTime then
+            -- OnUpdate also fires on the frame that dispatched the event.
+            local sameFrame = GetTime and GetTime() == skipFrameTime
+            skipFrameTime = nil
+            if sameFrame then return end
+        end
+        draining = true
+        local startedAt = debugprofilestop and debugprofilestop()
+        local limit = lastSeq
+        local ran = DrainImmediate(limit)
+        local entry = heads[DEFERRED]
+        while entry and entry.seq <= limit and not InLockdown() do
+            if ran > 0 and BudgetSpent(startedAt) then break end
+            RunTask(Remove(entry))
+            ran = ran + 1
+            entry = heads[DEFERRED]
+        end
+        draining = false
+        Sync()
+    end
+
+    local function OnRegenEnabled()
+        if draining then return end
+        draining = true
+        local entry = heads[HELD]
+        while entry do
+            Unlink(entry)
+            Append(entry.tier, entry)
+            entry = heads[HELD]
+        end
+        DrainImmediate(lastSeq)
+        draining = false
+        skipFrameTime = GetTime and GetTime()
+        Sync()
+    end
+
+    local function EnsureFrame()
+        if frame then return end
+        frame = CreateFrame("Frame")
+        frame:SetScript("OnEvent", OnRegenEnabled)
+    end
+
+    -- A secret key can be neither compared nor used as an index, so the callback
+    -- stands in for it, as it does for a missing key.
+    local function KeyFor(key, fn)
+        if Helpers.IsSecretValue(key) or key == nil then return fn end
+        return key
+    end
+
+    local function QueuedEntry(key)
+        if Helpers.IsSecretValue(key) or key == nil then return nil end
+        local entry = entries[key]
+        return entry and entry.list and entry or nil
+    end
+
+    -- A second call with the same key replaces the callback and the hold: with
+    -- afterNextCombat the task now waits for the next combat end, without it a
+    -- held task is released. It can move a deferred task up to immediate, never
+    -- the other way round.
+    function CombatQueue.Enqueue(key, fn, priority, afterNextCombat)
+        if type(fn) ~= "function" then return false end
+        key = KeyFor(key, fn)
+        local entry = entries[key]
+        if not entry then
+            entry = { fn = false, tier = DEFERRED, list = false, seq = 0, prev = false, next = false }
+            entries[key] = entry
+        end
+        entry.fn = fn
+
+        local tier = priority == "immediate" and IMMEDIATE or DEFERRED
+        local list = entry.list
+        if list and entry.tier < tier then tier = entry.tier end
+        entry.tier = tier
+        -- In combat every tier already waits for the next combat end.
+        local target = afterNextCombat and not InLockdown() and HELD or tier
+        if list == target then return true end
+        if list then Unlink(entry) else count = count + 1 end
+        Append(target, entry)
+        if not draining then
+            EnsureFrame()
+            Sync()
+        end
+        return true
+    end
+
+    function CombatQueue.Cancel(key)
+        local entry = QueuedEntry(key)
+        if not entry then return false end
+        Remove(entry)
+        if not draining then Sync() end
+        return true
+    end
+
+    -- Returns true if fn ran now, false if it was queued. Running it now drops a
+    -- queued task with the same key.
+    function CombatQueue.RunOrQueue(key, fn, priority)
+        if type(fn) ~= "function" then return false end
+        if InLockdown() then
+            CombatQueue.Enqueue(key, fn, priority)
+            return false
+        end
+        CombatQueue.Cancel(KeyFor(key, fn))
+        RunTask(fn)
+        return true
+    end
+
+    function CombatQueue.IsPending(key)
+        return QueuedEntry(key) ~= nil
+    end
+
+    function CombatQueue.HasPending()
+        return count > 0
+    end
+
+    if ns.DebugRegister then
+        ns.DebugRegister(function()
+            EnsureFrame()
+            local registry = ns.QUI_PerfRegistry or {}
+            ns.QUI_PerfRegistry = registry
+            registry[#registry + 1] = { name = "CombatQueue", frame = frame }
+        end)
+    end
+end
+
 local _combatHideQueue = {}
-local _combatHideFrame
 local function FlushCombatHideQueue()
-    if InCombatLockdown() then return end
     for frame, shouldClearAlpha in pairs(_combatHideQueue) do
         if Helpers.CanAccessFrame(frame) then
             ns.SafeCallMethod("best-effort-style", frame, "Hide")
@@ -1539,15 +2163,10 @@ local function FlushCombatHideQueue()
         end
     end
     wipe(_combatHideQueue)
-    _combatHideFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
 end
 local function QueueCombatHide(frame, clearAlpha)
     _combatHideQueue[frame] = clearAlpha or false
-    if not _combatHideFrame then
-        _combatHideFrame = CreateFrame("Frame")
-        _combatHideFrame:SetScript("OnEvent", FlushCombatHideQueue)
-    end
-    _combatHideFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    ns.CombatQueue.Enqueue("Helpers.CombatHide", FlushCombatHideQueue, "immediate")
 end
 
 function Helpers.DeferredHideOnShow(frame, opts)
@@ -1781,11 +2400,34 @@ end
 local _backdropColorRecovery = Helpers.CreateStateTable()
 ns._backdropColorRecovery = _backdropColorRecovery
 
+function ns.RecoverBackdropColors()
+    for f in pairs(_backdropColorRecovery) do
+        _backdropColorRecovery[f] = nil
+        if f._quiBgR then
+            ns.SafeCallMethod("defer-ooc", f, "SetBackdropColor", f._quiBgR, f._quiBgG, f._quiBgB, f._quiBgA or 1)
+        end
+        if f._quiBorderR then
+            ns.SafeCallMethod("defer-ooc", f, "SetBackdropBorderColor", f._quiBorderR, f._quiBorderG, f._quiBorderB, f._quiBorderA or 1)
+        end
+    end
+    -- Login and world entry also call this directly.
+    if next(_backdropColorRecovery) == nil then ns.CombatQueue.Cancel("Helpers.BackdropColors") end
+end
+
+local function QueueBackdropColorRecovery(frame)
+    _backdropColorRecovery[frame] = true
+    -- The task covers every frame in the table. One that already waits must not
+    -- be held back past this combat end by a color that failed later.
+    if not ns.CombatQueue.IsPending("Helpers.BackdropColors") then
+        ns.CombatQueue.Enqueue("Helpers.BackdropColors", ns.RecoverBackdropColors, "deferred", true)
+    end
+end
+
 function Helpers.SetFrameBackdropColor(frame, r, g, b, a)
     frame._quiBgR, frame._quiBgG, frame._quiBgB, frame._quiBgA = r, g, b, a
     local ok = ns.SafeCallMethod("defer-ooc", frame, "SetBackdropColor", r, g, b, a)
     if not ok then
-        _backdropColorRecovery[frame] = true
+        QueueBackdropColorRecovery(frame)
     end
 end
 
@@ -1793,7 +2435,7 @@ function Helpers.SetFrameBackdropBorderColor(frame, r, g, b, a)
     frame._quiBorderR, frame._quiBorderG, frame._quiBorderB, frame._quiBorderA = r, g, b, a
     local ok = ns.SafeCallMethod("defer-ooc", frame, "SetBackdropBorderColor", r, g, b, a)
     if not ok then
-        _backdropColorRecovery[frame] = true
+        QueueBackdropColorRecovery(frame)
     end
 end
 
@@ -1809,4 +2451,54 @@ function Helpers.EnsureDefaults(tbl, defaults)
             end
         end
     end
+end
+
+-- Lists of tables (damageMeter.native.windows) are user-managed: an entry that
+-- is gone was deleted, so defaults must not bring it back.
+local function IsEntryList(defaults)
+    for k, v in pairs(defaults) do
+        if type(k) == "number" and type(v) == "table" then return true end
+    end
+    return false
+end
+
+-- Recursive EnsureDefaults for saved settings. Arrays are never padded.
+function Helpers.SeedMissingDefaults(target, defaults)
+    local wasEmpty = next(target) == nil
+    for k, default in pairs(defaults) do
+        local current = target[k]
+        if type(k) ~= "number" then
+            if current == nil then
+                if wasEmpty or type(default) ~= "table" or not IsEntryList(default) then
+                    target[k] = Helpers.DeepCopy(default)
+                end
+            elseif type(current) == "table" and type(default) == "table" then
+                Helpers.SeedMissingDefaults(current, default)
+            end
+        end
+    end
+end
+
+function Helpers.IsBagExcludedFromJunkSell(bagID)
+    if not C_Container then return false end
+    if bagID == 0 then
+        return C_Container.GetBackpackSellJunkDisabled
+            and C_Container.GetBackpackSellJunkDisabled() and true or false
+    end
+    if bagID >= 1 and bagID <= 5 then
+        local flag = Enum and Enum.BagSlotFlags and Enum.BagSlotFlags.ExcludeJunkSell
+        return flag and C_Container.GetBagSlotFlag
+            and C_Container.GetBagSlotFlag(bagID, flag) and true or false
+    end
+    return false
+end
+
+function Helpers.IsJunkItem(liveInfo, bagID, exclusions)
+    if not liveInfo then return false end
+    local poorQuality = (Enum and Enum.ItemQuality and Enum.ItemQuality.Poor) or 0
+    if liveInfo.quality ~= poorQuality then return false end
+    if liveInfo.hasNoValue then return false end
+    if exclusions and liveInfo.itemID and exclusions[liveInfo.itemID] then return false end
+    if Helpers.IsBagExcludedFromJunkSell(bagID) then return false end
+    return true
 end

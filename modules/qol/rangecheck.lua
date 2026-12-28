@@ -235,6 +235,15 @@ local function ApplyAppearance()
     end
 end
 
+local function IsGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = Helpers and Helpers.GetCore and Helpers.GetCore()
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.rangeCheck == true
+end
+
 local function SetDisplay(text, r, g, b, a)
     if not state.frame or not state.text then return end
 
@@ -255,7 +264,7 @@ local function SetDisplay(text, r, g, b, a)
 end
 
 local function HideDisplay()
-    if state.frame and state.lastShown then
+    if state.frame and (state.lastShown or state.frame:IsShown()) then
         state.frame:Hide()
         state.lastShown = false
     end
@@ -263,6 +272,9 @@ end
 
 local function ShouldShow(settings)
     if not settings.enabled then
+        return false
+    end
+    if IsGameplayHidden() then
         return false
     end
     if settings.combatOnly and not state.inCombat then
@@ -338,6 +350,9 @@ end
 
 local function RefreshRangeCheck()
     CreateRangeFrame()
+    if state.lastShown and state.frame and not state.frame:IsShown() then
+        state.lastShown = false
+    end
     ApplyAppearance()
     UpdateRangeDisplay()
     SyncTickerState()

@@ -159,6 +159,8 @@ local function EnsureWindow()
                 SearchWindow.Refresh()
             end)
         end,
+        -- A search builds the details of every item on the account.
+        onClose = function() Bags.Details.Invalidate() end,
     })
 
     local scroll = CreateFrame("ScrollFrame", nil, win._body)

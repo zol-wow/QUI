@@ -3,7 +3,6 @@ local GetSpecialization = (C_SpecializationInfo and C_SpecializationInfo.GetSpec
 local GetSpecializationInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or GetSpecializationInfo
 local ADDON_NAME, ns = ...
 local QUICore = ns.Addon
-local LSM = ns.LSM
 local UIKit = ns.UIKit
 
 local Helpers = ns.Helpers
@@ -84,6 +83,23 @@ end
 
 local SafeShow = Helpers.SafeShow
 local SafeHide = Helpers.SafeHide
+
+local DEFAULT_BG_COLOR = { 0.15, 0.15, 0.15, 1 }
+local DEFAULT_TICK_COLOR = { 0, 0, 0, 1 }
+local DEFAULT_INDICATOR_COLOR = { 1, 1, 1, 1 }
+local DEFAULT_CHARGED_COLOR = { 0.00, 0.68, 1.00, 1 }
+local NO_INDICATOR_VALUES = {}
+
+-- The token never changes in a session; the color it stands for can, so that is read each time.
+local cachedPlayerClass
+local function GetPlayerClass()
+    if cachedPlayerClass then return cachedPlayerClass end
+    local _, class = UnitClass("player")
+    -- @secret-policy: collapse-only — a secret class is no class, and is asked for again
+    if issecretvalue and issecretvalue(class) then return nil end
+    cachedPlayerClass = class
+    return class
+end
 
 local function SafeSetFrameLevel(frame, frameLevel)
     if not frame or frameLevel == nil then return false end
@@ -190,13 +206,68 @@ local function ApplyPowerBarTextPlacement(bar, cfg)
     local anchorPoint, normalizedAlign = GetTextAnchorPointForAlign(cfg and cfg.textAlign)
     local textX = QUICore:PixelRound((cfg and cfg.textX) or 0, bar.TextValue)
     local textY = QUICore:PixelRound((cfg and cfg.textY) or 0, bar.TextValue)
-    if bar._cachedTextX ~= textX or bar._cachedTextY ~= textY or bar._cachedTextAlign ~= normalizedAlign then
-        bar.TextValue:ClearAllPoints()
-        bar.TextValue:SetPoint(anchorPoint, bar.TextFrame, anchorPoint, textX, textY)
-        bar.TextValue:SetJustifyH(normalizedAlign)
-        bar._cachedTextX = textX
-        bar._cachedTextY = textY
-        bar._cachedTextAlign = normalizedAlign
+    local text = bar.TextValue
+    if text._quiX == textX and text._quiY == textY and text._quiAlign == normalizedAlign then return end
+    local gen = (text._quiPlaceGen or 0) + 1
+    text._quiPlaceGen, text._quiAlign = gen, nil
+    text:ClearAllPoints()
+    if text._quiPlaceGen ~= gen then return end
+    text:SetPoint(anchorPoint, bar.TextFrame, anchorPoint, textX, textY)
+    if text._quiPlaceGen ~= gen then return end
+    text:SetJustifyH(normalizedAlign)
+    if text._quiPlaceGen ~= gen then return end
+    text._quiX, text._quiY, text._quiAlign = textX, textY, normalizedAlign
+end
+
+-- Each widget remembers the style it wears, so a refresh only touches what a setting changed.
+-- The widget call can fail, or set off another refresh that gives the widget another style. So the old style is forgotten before
+-- the call, and the new one is only remembered when no newer call has numbered itself since.
+local function ApplySolidColor(texture, r, g, b, a)
+    if texture._quiR == r and texture._quiG == g and texture._quiB == b and texture._quiA == a then return end
+    local gen = (texture._quiColorGen or 0) + 1
+    texture._quiColorGen, texture._quiR = gen, nil
+    texture:SetColorTexture(r, g, b, a)
+    if texture._quiColorGen ~= gen then return end
+    texture._quiR, texture._quiG, texture._quiB, texture._quiA = r, g, b, a
+end
+
+-- The Satin style swaps the plain textures for its own, so it is part of what the bar wears.
+local function ApplyBarTexture(statusBar, path)
+    local satin = Helpers.IsSatinStyle and Helpers.IsSatinStyle()
+    if statusBar._quiTexture == path and statusBar._quiSatin == satin then return end
+    local gen = (statusBar._quiTexGen or 0) + 1
+    statusBar._quiTexGen, statusBar._quiTexture, statusBar._quiSatin = gen, nil, nil
+    local applied = Helpers.ApplyBarStyle(statusBar, path)
+    if statusBar._quiTexGen ~= gen or applied == false then return end
+    statusBar._quiTexture, statusBar._quiSatin = path, satin
+end
+
+-- The font helper knows what the font string really wears. What goes on top of it here is only as good as that.
+local function ApplyBarFont(fontString, size)
+    local path, outline = GetGeneralFont(), GetGeneralFontOutline()
+    size = QUICore:PixelRound(size or 12, fontString)
+    local GetStamp = Helpers.GetAppliedFontStamp
+    local stamp = fontString._quiFontStamp
+    if stamp and GetStamp(fontString, path, size, outline) == stamp then return end
+    local gen = (fontString._quiFontGen or 0) + 1
+    fontString._quiFontGen, fontString._quiFontStamp = gen, nil
+    fontString._quiR = nil -- a font object brings its own color
+    CJKFont(fontString, path, size, outline)
+    if fontString._quiFontGen ~= gen then
+        -- The helper has put back the color and alignment from before its call, and takes the newer font for the one it set.
+        fontString._quiR, fontString._quiAlign, fontString._quiFontStamp = nil, nil, nil
+        if Helpers.InvalidateFontCache then Helpers.InvalidateFontCache(fontString) end
+        return
+    end
+    fontString:SetShadowOffset(0, 0)
+    if fontString._quiFontGen ~= gen then return end
+    fontString._quiFontStamp = GetStamp and GetStamp(fontString, path, size, outline)
+end
+
+-- A rebuilt bar keeps its global frame, and on it what was remembered about the previous build.
+local function ForgetPreviousBuild(bar)
+    for key in pairs(bar) do
+        if type(key) == "string" and key:find("^_cached") then bar[key] = nil end
     end
 end
 
@@ -793,8 +864,9 @@ local fragmentedPowerTypes = {
 local runeUpdateElapsed = 0
 local runeUpdateRunning = false
 
-local runeScratch = {}
-local runeOrder = {}
+-- The lists that rune refreshes sort, each with the next one in nextSpare. A refresh takes one while it draws, so one that a
+-- widget call sets off in between gets another. There are only ever as many as there have been refreshes inside each other.
+local spareRuneOrder
 local function RuneDisplayLess(a, b)
     if a.ready ~= b.ready then return a.ready end
     if a.ready then return a.index < b.index end
@@ -1549,6 +1621,8 @@ local function GetSecondaryResource()
     end
 end
 
+-- Colors are handed around as r, g, b, a: a shared table would change under whoever still reads it when a widget call updates
+-- another bar.
 local function GetResourceColor(resource)
     local core = GetCore()
     local pc = core and core.db and core.db.profile.powerColors
@@ -1584,10 +1658,7 @@ local function GetResourceColor(resource)
         elseif resource == Enum.PowerType.SoulShards then
             customColor = pc.soulShards
         elseif resource == Enum.PowerType.Runes then
-            local _, class = UnitClass("player")
-            -- @secret-policy: collapse-only — secret class falls back to the base rune color
-            if issecretvalue and issecretvalue(class) then class = nil end
-            if class == "DEATHKNIGHT" then
+            if GetPlayerClass() == "DEATHKNIGHT" then -- no readable class gets the base rune color
                 local spec = GetSpecialization()
                 if spec == 1 then customColor = pc.bloodRunes
                 elseif spec == 2 then customColor = pc.frostRunes
@@ -1635,7 +1706,7 @@ local function GetResourceColor(resource)
         end
 
         if customColor then
-            return { r = customColor[1], g = customColor[2], b = customColor[3], a = customColor[4] }
+            return customColor[1], customColor[2], customColor[3], customColor[4]
         end
     end
 
@@ -1649,9 +1720,10 @@ local function GetResourceColor(resource)
         end
     end
 
-    return GetPowerBarColor(powerName)
+    local color = GetPowerBarColor(powerName)
         or GetPowerBarColor(resource)
         or GetPowerBarColor("MANA")
+    if color then return color.r, color.g, color.b, color.a end
 end
 
 local function GetResourceBarColorMode(cfg)
@@ -1670,18 +1742,17 @@ local function GetConfiguredResourceColor(cfg, resource)
     local mode = GetResourceBarColorMode(cfg)
     if mode == "custom" and cfg.customColor then
         local c = cfg.customColor
-        return { r = c[1], g = c[2], b = c[3], a = c[4] or 1 }
+        return c[1], c[2], c[3], c[4] or 1
     end
     if mode == "class" then
-        local _, class = UnitClass("player")
-        -- @secret-policy: collapse-only — secret class falls back to the power color
-        if issecretvalue and issecretvalue(class) then class = nil end
+        local class = GetPlayerClass() -- no readable class falls back to the power color
         local classColor = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
         if classColor then
-            return { r = classColor.r, g = classColor.g, b = classColor.b, a = classColor.a or 1 }
+            return classColor.r, classColor.g, classColor.b, classColor.a or 1
         end
     end
-    return GetResourceColor(resource)
+    local r, g, b, a = GetResourceColor(resource)
+    return r, g, b, a or 1
 end
 
 local cachedDHSoulBarParent = nil
@@ -1922,6 +1993,35 @@ local function GetCustomTextColor(textCfg)
     return c[1] or c.r or 1, c[2] or c.g or 1, c[3] or c.b or 1, c[4] or c.a or 1
 end
 
+local function ApplyBarTextColor(fontString, textCfg)
+    local r, g, b, a
+    if textCfg.textUseClassColor then
+        local class = GetPlayerClass()
+        local classColor = class and RAID_CLASS_COLORS[class]
+        if not classColor then return end -- no readable class keeps the current text color
+        r, g, b, a = classColor.r, classColor.g, classColor.b, 1
+    else
+        r, g, b, a = GetCustomTextColor(textCfg)
+    end
+    if fontString._quiR == r and fontString._quiG == g and fontString._quiB == b and fontString._quiA == a then return end
+    local gen = (fontString._quiColorGen or 0) + 1
+    fontString._quiColorGen, fontString._quiR = gen, nil
+    fontString:SetTextColor(r, g, b, a)
+    if fontString._quiColorGen ~= gen then return end
+    fontString._quiR, fontString._quiG, fontString._quiB, fontString._quiA = r, g, b, a
+end
+
+local function ApplySecondaryTextStyle(bar, textCfg)
+    ApplyBarFont(bar.TextValue, textCfg.textSize)
+    ApplyPowerBarTextPlacement(bar, textCfg)
+    ApplyBarTextColor(bar.TextValue, textCfg)
+
+    if bar.SoulShardDecimal then
+        ApplyBarFont(bar.SoulShardDecimal, textCfg.textSize)
+        ApplyBarTextColor(bar.SoulShardDecimal, textCfg)
+    end
+end
+
 ns.QUI_ResourceBars_Internal = {
     PseudoPowerTypes        = QUI_POWER,
     GetBarTexture           = GetBarTexture,
@@ -1976,12 +2076,12 @@ end
 
 local function GetIndicatorValuesForCurrentSpec(indicatorCfg, maxValue)
     if type(indicatorCfg) ~= "table" or not indicatorCfg.enabled then
-        return {}
+        return NO_INDICATOR_VALUES
     end
 
     local perSpec = indicatorCfg.perSpec
     if type(perSpec) ~= "table" then
-        return {}
+        return NO_INDICATOR_VALUES
     end
 
     local specID = GetCurrentSpecID()
@@ -2045,7 +2145,7 @@ local function UpdateBarIndicatorLines(bar, indicatorPool, values, maxValue, thi
 
     bar.indicatorRulers = bar.indicatorRulers or {}
     local lineThickness = QUICore:Pixels(thickness or 1, bar)
-    local lineColor = color or { 1, 1, 1, 1 }
+    local lineColor = color or DEFAULT_INDICATOR_COLOR
     local orientation = isVertical and "VERTICAL" or "HORIZONTAL"
 
     for i, value in ipairs(values) do
@@ -2055,6 +2155,11 @@ local function UpdateBarIndicatorLines(bar, indicatorPool, values, maxValue, thi
             ruler:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
             ruler:SetStatusBarColor(0, 0, 0, 0)
             ruler:EnableMouse(false)
+            -- Making it can set off another refresh, which makes its own. Nothing would ever hide one that the bar does not know.
+            if bar.indicatorRulers[i] then
+                ruler:Hide()
+                ruler = bar.indicatorRulers[i]
+            end
             bar.indicatorRulers[i] = ruler
         end
         ruler:ClearAllPoints()
@@ -2072,10 +2177,14 @@ local function UpdateBarIndicatorLines(bar, indicatorPool, values, maxValue, thi
         if not indicator then
             indicator = bar.StatusBar:CreateTexture(nil, "OVERLAY")
             QUICore:ApplyPixelSnapping(indicator)
+            if indicatorPool[i] then
+                indicator:Hide()
+                indicator = indicatorPool[i]
+            end
             indicatorPool[i] = indicator
         end
 
-        indicator:SetColorTexture(lineColor[1] or 1, lineColor[2] or 1, lineColor[3] or 1, lineColor[4] or 1)
+        ApplySolidColor(indicator, lineColor[1] or 1, lineColor[2] or 1, lineColor[3] or 1, lineColor[4] or 1)
         indicator:ClearAllPoints()
 
         if isVertical then
@@ -2100,6 +2209,7 @@ function QUICore:GetPowerBar()
     local cfg = self.db.profile.powerBar
 
     local bar = _G["QUIPowerBar"] or CreateFrame("Frame", "QUIPowerBar", UIParent)
+    ForgetPreviousBuild(bar)
     bar:SetFrameStrata("MEDIUM")
     local layerPriority = self.db.profile.hudLayering and self.db.profile.hudLayering.primaryPowerBar or 7
     local frameLevel = self:GetHUDFrameLevel(layerPriority)
@@ -2125,13 +2235,12 @@ function QUICore:GetPowerBar()
 
     bar:SetWidth(QUICore:PixelRound(width, bar))
 
-    local bgColor = cfg.bgColor or { 0.15, 0.15, 0.15, 1 }
+    local bgColor = cfg.bgColor or DEFAULT_BG_COLOR
     bar.Background = UIKit.CreateBackground(bar, bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
 
     bar.StatusBar = CreateFrame("StatusBar", nil, bar)
     bar.StatusBar:SetAllPoints()
-    local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-    Helpers.ApplyBarStyle(bar.StatusBar, tex)
+    ApplyBarTexture(bar.StatusBar, Helpers.FetchMedia("statusbar", GetBarTexture(cfg)))
     bar.StatusBar:SetFrameLevel(bar:GetFrameLevel())
 
     local sbR, sbG, sbB, sbA = Helpers.GetSkinBorderColor(cfg, "")
@@ -2144,8 +2253,7 @@ function QUICore:GetPowerBar()
 
     bar.TextValue = bar.TextFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     ApplyPowerBarTextPlacement(bar, cfg)
-    CJKFont(bar.TextValue, GetGeneralFont(), QUICore:PixelRound(cfg.textSize or 12, bar.TextValue), GetGeneralFontOutline())
-    bar.TextValue:SetShadowOffset(0, 0)
+    ApplyBarFont(bar.TextValue, cfg.textSize)
     bar.TextValue:SetText("0")
 
     bar.ticks = {}
@@ -2157,27 +2265,48 @@ function QUICore:GetPowerBar()
     return bar
 end
 
-local function LayoutSegmentDividers(bar, anchor, count, tickPx, tickThickness, tc, isVertical, offsetOf, crossSize)
+-- Divider i sits at i steps, or at its share (i / divisor) of the step when a divisor is given.
+-- Runes also pass the number of their refresh: once a newer one has laid out the dividers, the older one stops.
+local function LayoutSegmentDividers(bar, anchor, count, tickPx, tickThickness, tc, isVertical, step, divisor, crossSize, gen)
     for i = 1, count do
+        if gen and bar._runeDrawGen ~= gen then return end
         local tick = bar.ticks[i]
         if not tick then
             tick = bar:CreateTexture(nil, "OVERLAY")
+            -- A new texture shows, and nothing would ever hide one that the bar does not know.
+            if gen and bar._runeDrawGen ~= gen then
+                tick:Hide()
+                return
+            end
+            if bar.ticks[i] then
+                tick:Hide()
+                tick = bar.ticks[i]
+            end
             bar.ticks[i] = tick
         end
-        tick:SetColorTexture(tc[1], tc[2], tc[3], tc[4] or 1)
+        ApplySolidColor(tick, tc[1], tc[2], tc[3], tc[4] or 1)
+        if gen and bar._runeDrawGen ~= gen then return end
         tick:ClearAllPoints()
+        if gen and bar._runeDrawGen ~= gen then return end
 
+        local offset = snapPx((divisor and i / divisor or i) * step - (tickThickness / 2), tickPx)
         if isVertical then
-            tick:SetPoint("BOTTOM", anchor, "BOTTOM", 0, snapPx(offsetOf(i) - (tickThickness / 2), tickPx))
+            tick:SetPoint("BOTTOM", anchor, "BOTTOM", 0, offset)
+        else
+            tick:SetPoint("LEFT", anchor, "LEFT", offset, 0)
+        end
+        if gen and bar._runeDrawGen ~= gen then return end
+        if isVertical then
             tick:SetSize(crossSize, tickThickness)
         else
-            tick:SetPoint("LEFT", anchor, "LEFT", snapPx(offsetOf(i) - (tickThickness / 2), tickPx), 0)
             tick:SetSize(tickThickness, crossSize)
         end
+        if gen and bar._runeDrawGen ~= gen then return end
         tick:Show()
     end
 
     for i = count + 1, #bar.ticks do
+        if gen and bar._runeDrawGen ~= gen then return end
         if bar.ticks[i] then
             bar.ticks[i]:Hide()
         end
@@ -2197,8 +2326,8 @@ function QUICore:UpdatePowerBarValue(forceShown)
     if GetCDMHiddenAlpha() ~= nil then return nil end
     if not ShouldShowBar(cfg) then return nil end
 
-    local color = GetConfiguredResourceColor(cfg, resource)
-    bar.StatusBar:SetStatusBarColor(color.r, color.g, color.b, color.a or 1)
+    local r, g, b, a = GetConfiguredResourceColor(cfg, resource)
+    bar.StatusBar:SetStatusBarColor(r, g, b, a)
 
     local max, current, displayValue, valueType = GetPrimaryResourceValue(resource, cfg)
     if type(max) == "nil" then
@@ -2380,37 +2509,20 @@ function QUICore:UpdatePowerBar()
         end
     end
 
-    local bgColor = cfg.bgColor or { 0.15, 0.15, 0.15, 1 }
+    local bgColor = cfg.bgColor or DEFAULT_BG_COLOR
     if bar.Background then
-        bar.Background:SetColorTexture(bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
+        ApplySolidColor(bar.Background, bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
     end
 
-    local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-    if bar._cachedTex ~= tex then
-        Helpers.ApplyBarStyle(bar.StatusBar, tex)
-        bar._cachedTex = tex
-    end
+    ApplyBarTexture(bar.StatusBar, Helpers.FetchMedia("statusbar", GetBarTexture(cfg)))
 
     local vType, vMax, vResource = self:UpdatePowerBarValue(true)
     if not vType then
         return
     end
 
-    CJKFont(bar.TextValue, GetGeneralFont(), QUICore:PixelRound(cfg.textSize or 12, bar.TextValue), GetGeneralFontOutline())
-    bar.TextValue:SetShadowOffset(0, 0)
-
-    if cfg.textUseClassColor then
-        local _, class = UnitClass("player")
-        -- @secret-policy: collapse-only — secret class keeps the current text color
-        if issecretvalue and issecretvalue(class) then class = nil end
-        local classColor = class and RAID_CLASS_COLORS[class]
-        if classColor then
-            bar.TextValue:SetTextColor(classColor.r, classColor.g, classColor.b, 1)
-        end
-    else
-        bar.TextValue:SetTextColor(GetCustomTextColor(cfg))
-    end
-
+    ApplyBarFont(bar.TextValue, cfg.textSize)
+    ApplyBarTextColor(bar.TextValue, cfg)
     ApplyPowerBarTextPlacement(bar, cfg)
 
     bar.TextFrame:SetShown(cfg.showText ~= false)
@@ -2454,10 +2566,9 @@ function QUICore:UpdatePowerBarTicks(bar, resource, max)
     local tickPx = QUICore:GetPixelSize(bar)
     LayoutSegmentDividers(bar, bar.StatusBar, max - 1, tickPx,
         (cfg.tickThickness or 1) * tickPx,
-        cfg.tickColor or { 0, 0, 0, 1 },
+        cfg.tickColor or DEFAULT_TICK_COLOR,
         isVertical,
-        isVertical and function(i) return (i / max) * height end
-            or function(i) return (i / max) * width end,
+        isVertical and height or width, max,
         isVertical and width or height)
 end
 
@@ -2470,7 +2581,7 @@ function QUICore:UpdatePowerBarIndicators(bar, resource, max, isVertical)
     local indicatorCfg = cfg and cfg.indicators
     local values = GetIndicatorValuesForCurrentSpec(indicatorCfg, max)
     local thickness = indicatorCfg and indicatorCfg.thickness or 1
-    local color = indicatorCfg and indicatorCfg.color or { 1, 1, 1, 1 }
+    local color = indicatorCfg and indicatorCfg.color or DEFAULT_INDICATOR_COLOR
 
     UpdateBarIndicatorLines(bar, bar.indicatorLines, values, max, thickness, color, isVertical)
 end
@@ -2697,6 +2808,7 @@ function QUICore:GetSecondaryPowerBar()
     local cfg = self.db.profile.secondaryPowerBar
 
     local bar = _G["QUISecondaryPowerBar"] or CreateFrame("Frame", "QUISecondaryPowerBar", UIParent)
+    ForgetPreviousBuild(bar)
     bar:SetFrameStrata("MEDIUM")
     local layerPriority = self.db.profile.hudLayering and self.db.profile.hudLayering.secondaryPowerBar or 6
     local frameLevel = self:GetHUDFrameLevel(layerPriority)
@@ -2722,13 +2834,12 @@ function QUICore:GetSecondaryPowerBar()
 
     bar:SetWidth(QUICore:PixelRound(width, bar))
 
-    local bgColor = cfg.bgColor or { 0.15, 0.15, 0.15, 1 }
+    local bgColor = cfg.bgColor or DEFAULT_BG_COLOR
     bar.Background = UIKit.CreateBackground(bar, bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
 
     bar.StatusBar = CreateFrame("StatusBar", nil, bar)
     bar.StatusBar:SetAllPoints()
-    local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-    Helpers.ApplyBarStyle(bar.StatusBar, tex)
+    ApplyBarTexture(bar.StatusBar, Helpers.FetchMedia("statusbar", GetBarTexture(cfg)))
     bar.StatusBar:SetFrameLevel(bar:GetFrameLevel())
 
     local sbR, sbG, sbB, sbA = Helpers.GetSkinBorderColor(cfg, "")
@@ -2741,13 +2852,11 @@ function QUICore:GetSecondaryPowerBar()
 
     bar.TextValue = bar.TextFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     ApplyPowerBarTextPlacement(bar, cfg)
-    CJKFont(bar.TextValue, GetGeneralFont(), QUICore:PixelRound(cfg.textSize or 12, bar.TextValue), GetGeneralFontOutline())
-    bar.TextValue:SetShadowOffset(0, 0)
+    ApplyBarFont(bar.TextValue, cfg.textSize)
     bar.TextValue:SetText("0")
 
     bar.SoulShardDecimal = bar.TextFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    CJKFont(bar.SoulShardDecimal, GetGeneralFont(), QUICore:PixelRound(cfg.textSize or 12, bar.SoulShardDecimal), GetGeneralFontOutline())
-    bar.SoulShardDecimal:SetShadowOffset(0, 0)
+    ApplyBarFont(bar.SoulShardDecimal, cfg.textSize)
     bar.SoulShardDecimal:SetText(".")
     bar.SoulShardDecimal:Hide()
 
@@ -2779,20 +2888,26 @@ function QUICore:CreateFragmentedPowerBars(bar, resource, isVertical)
     for i = 1, maxPower do
         if not bar.FragmentedPowerBars[i] then
             local fragmentBar = CreateFrame("StatusBar", nil, bar)
-            local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-            Helpers.ApplyBarStyle(fragmentBar, tex)
+            ApplyBarTexture(fragmentBar, Helpers.FetchMedia("statusbar", GetBarTexture(cfg)))
             fragmentBar:SetOrientation(isVertical and "VERTICAL" or "HORIZONTAL")
             fragmentBar:SetFrameLevel(bar.StatusBar:GetFrameLevel())
-            bar.FragmentedPowerBars[i] = fragmentBar
+            if bar.FragmentedPowerBars[i] then -- a refresh in between has made its own
+                fragmentBar:Hide()
+            else
+                bar.FragmentedPowerBars[i] = fragmentBar
+            end
         end
     end
 end
 
 function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current)
     local cfg = self.db.profile.secondaryPowerBar
-    local maxPower
+    local maxPower, gen
     if resource == Enum.PowerType.Runes then
         maxPower = 6
+        -- A widget call can set off another rune refresh, which knows newer cooldowns. The older one draws nothing over it.
+        gen = (bar._runeDrawGen or 0) + 1
+        bar._runeDrawGen = gen
     else
         maxPower = UnitPowerMax("player", resource)
         if Helpers.IsSecretValue(maxPower) then
@@ -2815,23 +2930,24 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
 
     bar.StatusBar:SetAlpha(0)
 
-    local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-    if bar._quiFragmentTexture ~= tex then
-        bar._quiFragmentTexture = tex
-        for i = 1, #bar.FragmentedPowerBars do
-            Helpers.ApplyBarStyle(bar.FragmentedPowerBars[i], tex)
-        end
+    local tex = Helpers.FetchMedia("statusbar", GetBarTexture(cfg))
+    for i = 1, #bar.FragmentedPowerBars do
+        if gen and bar._runeDrawGen ~= gen then return gen end
+        ApplyBarTexture(bar.FragmentedPowerBars[i], tex)
     end
+    if gen and bar._runeDrawGen ~= gen then return gen end
 
-    local color = GetConfiguredResourceColor(cfg, resource)
+    local r, g, b = GetConfiguredResourceColor(cfg, resource)
 
     if resource == Enum.PowerType.Runes then
         local now = GetTime()
+        local runeOrder = spareRuneOrder or {}
+        spareRuneOrder = runeOrder.nextSpare
         for i = 1, maxPower do
-            local rec = runeScratch[i]
+            local rec = runeOrder[i]
             if not rec then
                 rec = {}
-                runeScratch[i] = rec
+                runeOrder[i] = rec
             end
             local start, duration, runeReady = GetRuneCooldown(i)
             rec.index = i
@@ -2850,10 +2966,6 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
                     rec.frac = 0
                 end
             end
-            runeOrder[i] = rec
-        end
-        for i = maxPower + 1, #runeOrder do
-            runeOrder[i] = nil
         end
 
         table.sort(runeOrder, RuneDisplayLess)
@@ -2862,9 +2974,13 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
             local rec = runeOrder[pos]
             local runeFrame = bar.FragmentedPowerBars[rec.index]
 
+            -- No check where all that comes before the next one writes the same in every refresh.
+            if bar._runeDrawGen ~= gen then break end
             if runeFrame then
                 runeFrame:ClearAllPoints()
+                if bar._runeDrawGen ~= gen then break end
                 runeFrame:SetSize(fragmentedBarWidth, fragmentedBarHeight)
+                if bar._runeDrawGen ~= gen then break end
                 if isVertical then
                     runeFrame:SetPoint("BOTTOM", bar, "BOTTOM", 0, (pos - 1) * fragmentedBarHeight)
                 else
@@ -2872,19 +2988,25 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
                 end
 
                 runeFrame:SetMinMaxValues(0, 1)
+                if bar._runeDrawGen ~= gen then break end
                 runeFrame:SetValue(rec.frac)
+                if bar._runeDrawGen ~= gen then break end
                 if rec.ready then
-                    runeFrame:SetStatusBarColor(color.r, color.g, color.b)
+                    runeFrame:SetStatusBarColor(r, g, b)
                 else
-                    runeFrame:SetStatusBarColor(color.r * 0.5, color.g * 0.5, color.b * 0.5)
+                    runeFrame:SetStatusBarColor(r * 0.5, g * 0.5, b * 0.5)
                 end
                 runeFrame:Show()
             end
         end
+        runeOrder.nextSpare = spareRuneOrder
+        spareRuneOrder = runeOrder
+        if bar._runeDrawGen ~= gen then return gen end
 
         for i = maxPower + 1, #bar.FragmentedPowerBars do
             if bar.FragmentedPowerBars[i] then
                 bar.FragmentedPowerBars[i]:Hide()
+                if bar._runeDrawGen ~= gen then return gen end
             end
         end
 
@@ -2892,13 +3014,13 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
             local runeTickPx = QUICore:GetPixelSize(bar)
             LayoutSegmentDividers(bar, bar, maxPower - 1, runeTickPx,
                 (cfg.tickThickness or 1) * runeTickPx,
-                cfg.tickColor or { 0, 0, 0, 1 },
+                cfg.tickColor or DEFAULT_TICK_COLOR,
                 isVertical,
-                isVertical and function(i) return i * fragmentedBarHeight end
-                    or function(i) return i * fragmentedBarWidth end,
-                isVertical and barWidth or barHeight)
+                isVertical and fragmentedBarHeight or fragmentedBarWidth, nil,
+                isVertical and barWidth or barHeight, gen)
         else
             for _, tick in ipairs(bar.ticks) do
+                if bar._runeDrawGen ~= gen then break end
                 tick:Hide()
             end
         end
@@ -2960,13 +3082,13 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
 
                 if pos <= current then
                     essenceFrame:SetValue(1)
-                    essenceFrame:SetStatusBarColor(color.r, color.g, color.b)
+                    essenceFrame:SetStatusBarColor(r, g, b)
                 elseif pos == current + 1 then
                     essenceFrame:SetValue(partialFill)
-                    essenceFrame:SetStatusBarColor(color.r * 0.5, color.g * 0.5, color.b * 0.5)
+                    essenceFrame:SetStatusBarColor(r * 0.5, g * 0.5, b * 0.5)
                 else
                     essenceFrame:SetValue(0)
-                    essenceFrame:SetStatusBarColor(color.r * 0.5, color.g * 0.5, color.b * 0.5)
+                    essenceFrame:SetStatusBarColor(r * 0.5, g * 0.5, b * 0.5)
                 end
 
                 essenceFrame:Show()
@@ -2983,10 +3105,9 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
             local essTickPx = QUICore:GetPixelSize(bar)
             LayoutSegmentDividers(bar, bar, maxPower - 1, essTickPx,
                 (cfg.tickThickness or 1) * essTickPx,
-                cfg.tickColor or { 0, 0, 0, 1 },
+                cfg.tickColor or DEFAULT_TICK_COLOR,
                 isVertical,
-                isVertical and function(i) return i * fragmentedBarHeight end
-                    or function(i) return i * fragmentedBarWidth end,
+                isVertical and fragmentedBarHeight or fragmentedBarWidth, nil,
                 isVertical and barWidth or barHeight)
         else
             for _, tick in ipairs(bar.ticks) do
@@ -2994,6 +3115,7 @@ function QUICore:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current
             end
         end
     end
+    return gen
 end
 
 local function RuneTimerOnUpdate(bar, delta)
@@ -3157,10 +3279,9 @@ function QUICore:UpdateSecondaryPowerBarTicks(bar, resource, max)
     local genTickPx = QUICore:GetPixelSize(bar)
     LayoutSegmentDividers(bar, bar.StatusBar, displayMax - 1, genTickPx,
         (cfg.tickThickness or 1) * genTickPx,
-        cfg.tickColor or { 0, 0, 0, 1 },
+        cfg.tickColor or DEFAULT_TICK_COLOR,
         isVertical,
-        isVertical and function(i) return (i / displayMax) * height end
-            or function(i) return (i / displayMax) * width end,
+        isVertical and height or width, displayMax,
         isVertical and width or height)
 end
 
@@ -3173,7 +3294,7 @@ function QUICore:UpdateSecondaryPowerBarIndicators(bar, resource, max, isVertica
     local indicatorCfg = cfg and cfg.indicators
     local values = GetIndicatorValuesForCurrentSpec(indicatorCfg, max)
     local thickness = indicatorCfg and indicatorCfg.thickness or 1
-    local color = indicatorCfg and indicatorCfg.color or { 1, 1, 1, 1 }
+    local color = indicatorCfg and indicatorCfg.color or DEFAULT_INDICATOR_COLOR
 
     UpdateBarIndicatorLines(bar, bar.indicatorLines, values, max, thickness, color, isVertical)
 end
@@ -3198,7 +3319,7 @@ function QUICore:UpdateChargedComboPoints(bar, resource, max, current, isVertica
     local pc = self.db.profile.powerColors
     if not pc then return end
 
-    local chargedColor = pc.chargedComboPoints or { 0.00, 0.68, 1.00, 1 }
+    local chargedColor = pc.chargedComboPoints or DEFAULT_CHARGED_COLOR
 
     local width = bar:GetWidth()
     local height = bar:GetHeight()
@@ -3213,6 +3334,11 @@ function QUICore:UpdateChargedComboPoints(bar, resource, max, current, isVertica
                 overlay = CreateFrame("Frame", nil, bar, "BackdropTemplate")
                 overlay.tex = overlay:CreateTexture(nil, "ARTWORK", nil, 2)
                 overlay.tex:SetAllPoints()
+                overlay.edgeColor = {}
+                if bar.chargedOverlays[idx] then -- a refresh in between has made its own
+                    overlay:Hide()
+                    overlay = bar.chargedOverlays[idx]
+                end
                 bar.chargedOverlays[idx] = overlay
             end
 
@@ -3232,15 +3358,16 @@ function QUICore:UpdateChargedComboPoints(bar, resource, max, current, isVertica
 
             local isFilled = cpIndex <= current
             if isFilled then
-                local tex = LSM:Fetch("statusbar", GetBarTexture(self.db.profile.secondaryPowerBar))
+                local tex = Helpers.FetchMedia("statusbar", GetBarTexture(self.db.profile.secondaryPowerBar))
                 Helpers.ApplyTextureStyle(overlay, overlay.tex, tex)
                 overlay.tex:SetVertexColor(chargedColor[1], chargedColor[2], chargedColor[3], chargedColor[4] or 1)
             else
                 Helpers.ApplyTextureStyle(overlay, overlay.tex, nil)
             end
 
-            SkinBase.ApplyPixelBackdrop(overlay, px, false, false,
-                { chargedColor[1], chargedColor[2], chargedColor[3], chargedColor[4] or 1 })
+            local edge = overlay.edgeColor
+            edge[1], edge[2], edge[3], edge[4] = chargedColor[1], chargedColor[2], chargedColor[3], chargedColor[4] or 1
+            SkinBase.ApplyPixelBackdrop(overlay, px, false, false, edge)
             overlay:Show()
         end
     end
@@ -3281,8 +3408,8 @@ function QUICore:UpdateSecondaryPowerBarValue(forceShown)
     local isVertical = bar._cachedIsVertical or false
     local textCfg = GetSecondaryTextConfig(cfg)
 
-    local color = GetConfiguredResourceColor(cfg, resource)
-    bar.StatusBar:SetStatusBarColor(color.r, color.g, color.b, color.a or 1)
+    local r, g, b, a = GetConfiguredResourceColor(cfg, resource)
+    bar.StatusBar:SetStatusBarColor(r, g, b, a)
 
     local max, current, displayValue, valueType = GetSecondaryResourceValue(resource)
     if valueType == "secret" then
@@ -3332,7 +3459,7 @@ function QUICore:UpdateSecondaryPowerBarValue(forceShown)
     end
 
     if fragmentedPowerTypes[resource] then
-        self:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current)
+        local gen = self:UpdateFragmentedPowerDisplay(bar, resource, isVertical, current) or bar._runeDrawGen -- essence has none
 
         if resource == Enum.PowerType.Essence then
             local essenceCur, essenceMax, essSecret = ReadPlayerPowerPair(Enum.PowerType.Essence)
@@ -3368,18 +3495,19 @@ function QUICore:UpdateSecondaryPowerBarValue(forceShown)
             end
         end
 
+        -- The count is as old as the runes above, and a newer refresh has written its own.
         bar.StatusBar:SetMinMaxValues(0, max)
-        bar.StatusBar:SetValue(current)
+        if bar._runeDrawGen == gen then bar.StatusBar:SetValue(current) end
 
-        bar.StatusBar:SetStatusBarColor(color.r, color.g, color.b, color.a or 1)
+        bar.StatusBar:SetStatusBarColor(r, g, b, a)
 
-        UpdateFragmentedPowerText(bar, cfg, displayValue, max)
+        if bar._runeDrawGen == gen then UpdateFragmentedPowerText(bar, cfg, displayValue, max) end
     else
         bar.StatusBar:SetAlpha(1)
         bar.StatusBar:SetMinMaxValues(0, max)
         bar.StatusBar:SetValue(current)
 
-        bar.StatusBar:SetStatusBarColor(color.r, color.g, color.b, color.a or 1)
+        bar.StatusBar:SetStatusBarColor(r, g, b, a)
 
         if valueType == "shards" then
             bar.TextValue:SetFormattedText("%.1f", displayValue or 0)
@@ -3780,16 +3908,12 @@ function QUICore:UpdateSecondaryPowerBar()
         end
     end
 
-    local bgColor = cfg.bgColor or { 0.15, 0.15, 0.15, 1 }
+    local bgColor = cfg.bgColor or DEFAULT_BG_COLOR
     if bar.Background then
-        bar.Background:SetColorTexture(bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
+        ApplySolidColor(bar.Background, bgColor[1], bgColor[2], bgColor[3], bgColor[4] or 1)
     end
 
-    local tex = LSM:Fetch("statusbar", GetBarTexture(cfg))
-    if bar._cachedTex ~= tex then
-        Helpers.ApplyBarStyle(bar.StatusBar, tex)
-        bar._cachedTex = tex
-    end
+    ApplyBarTexture(bar.StatusBar, Helpers.FetchMedia("statusbar", GetBarTexture(cfg)))
 
     bar._cachedIsVertical = isVertical
 
@@ -3802,40 +3926,7 @@ function QUICore:UpdateSecondaryPowerBar()
         return
     end
 
-    ns.SafeCall("best-effort-style", function()
-        CJKFont(bar.TextValue, GetGeneralFont(), QUICore:PixelRound(textCfg.textSize or 12, bar.TextValue), GetGeneralFontOutline())
-        bar.TextValue:SetShadowOffset(0, 0)
-        ApplyPowerBarTextPlacement(bar, textCfg)
-
-        if textCfg.textUseClassColor then
-            local _, class = UnitClass("player")
-            -- @secret-policy: collapse-only — secret class keeps the current text color
-            if issecretvalue and issecretvalue(class) then class = nil end
-            local classColor = class and RAID_CLASS_COLORS[class]
-            if classColor then
-                bar.TextValue:SetTextColor(classColor.r, classColor.g, classColor.b, 1)
-            end
-        else
-            bar.TextValue:SetTextColor(GetCustomTextColor(textCfg))
-        end
-
-        if bar.SoulShardDecimal then
-            CJKFont(bar.SoulShardDecimal, GetGeneralFont(), QUICore:PixelRound(textCfg.textSize or 12, bar.SoulShardDecimal), GetGeneralFontOutline())
-            bar.SoulShardDecimal:SetShadowOffset(0, 0)
-            if textCfg.textUseClassColor then
-                local _, class = UnitClass("player")
-                -- @secret-policy: collapse-only — secret class keeps the current text color
-                if issecretvalue and issecretvalue(class) then class = nil end
-                local classColor = class and RAID_CLASS_COLORS[class]
-                if classColor then
-                    bar.SoulShardDecimal:SetTextColor(classColor.r, classColor.g, classColor.b, 1)
-                end
-            else
-                bar.SoulShardDecimal:SetTextColor(GetCustomTextColor(textCfg))
-            end
-        end
-
-    end)
+    ns.SafeCall("best-effort-style", ApplySecondaryTextStyle, bar, textCfg)
 
     if fragmentedPowerTypes[vResource] then
         bar.TextFrame:SetShown(cfg.showFragmentedPowerBarText ~= false)

@@ -56,6 +56,9 @@ function G.ElementProfile(element, overrides)
         if maxIcons <= 0 then maxIcons = 40 end
     end
     local p = {
+        -- Pools are compacted by role and enabled state. Keep the source
+        -- identity so an editor can open the exact strip behind a live icon.
+        sourceElement = element,
         maxIcons     = maxIcons,
         iconSize     = (element.iconSize and element.iconSize > 0) and element.iconSize or 22,
         spacing      = element.spacing or 2,
@@ -305,7 +308,6 @@ function G.RunConfigPass(container, profile, groups, allowCreate)
 end
 
 local _pending = {}
-local _regenFrame
 local _pollArmed = false
 
 local function AurasAreSecret()
@@ -326,9 +328,17 @@ local function ArmRestrictionPoll()
     end)
 end
 
+local function QueueFlush()
+    ns.CombatQueue.Enqueue("AuraGlue.Flush", FlushPending, "immediate")
+end
+
 FlushPending = function()
     if next(_pending) == nil then return end
-    if (InCombatLockdown and InCombatLockdown()) or AurasAreSecret() then
+    if InCombatLockdown and InCombatLockdown() then
+        QueueFlush()
+        return
+    end
+    if AurasAreSecret() then
         ArmRestrictionPoll()
         return
     end
@@ -339,21 +349,16 @@ FlushPending = function()
     end
 end
 
-local function EnsureRegenFrame()
-    if _regenFrame or not CreateFrame then return end
-    _regenFrame = CreateFrame("Frame")
-    _regenFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    _regenFrame:SetScript("OnEvent", FlushPending)
-end
-
 function G.QueueRegenWork(owner, fn)
-    if (not InCombatLockdown or not InCombatLockdown()) and not AurasAreSecret() then
+    local inCombat = InCombatLockdown and InCombatLockdown()
+    if not inCombat and not AurasAreSecret() then
         fn(owner)
         return
     end
-    EnsureRegenFrame()
     _pending[owner] = fn
-    if not (InCombatLockdown and InCombatLockdown()) then
+    if inCombat then
+        QueueFlush()
+    else
         ArmRestrictionPoll()
     end
 end

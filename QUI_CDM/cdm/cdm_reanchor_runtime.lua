@@ -162,6 +162,11 @@ function CDMReanchorRuntime:GetEntryForFrame(frame)
     return self._entryByFrame[frame]
 end
 
+function CDMReanchorRuntime:GetRowForFrame(frame)
+    local placement = self._nativePlacementByFrame[frame]
+    return placement and placement.rowNum
+end
+
 function CDMReanchorRuntime:GetPlacementsForFrame(frame)
     if frame == nil then return nil end
     return self._consumersByFrame[frame]
@@ -431,6 +436,44 @@ function CDMReanchorRuntime:AssembleEntries(containerKey, frameMap, settings, pr
     return entries, claimedFrames
 end
 
+local centeredUnitScratch = {}
+
+local function UnregisterFrameEvents(f)
+    if f.UnregisterAllEvents then
+        f:UnregisterAllEvents()
+    elseif f.UnregisterEvent then
+        f:UnregisterEvent("UNIT_AURA")
+        f:UnregisterEvent("PLAYER_TARGET_CHANGED")
+        f:UnregisterEvent("PLAYER_FOCUS_CHANGED")
+    end
+end
+
+local function UnregisterCenteredAuraRowEvents(frame)
+    UnregisterFrameEvents(frame)
+    local extras = frame._extraAuraListeners
+    if extras then
+        for i = 1, #extras do
+            UnregisterFrameEvents(extras[i])
+        end
+    end
+    frame._registeredUnitKey = nil
+end
+
+local function DeactivateCenteredAuraRow(frame)
+    frame.active = false
+    for unit in pairs(frame.units) do frame.units[unit] = nil end
+    frame:SetScript("OnUpdate", nil)
+    frame:Hide()
+    UnregisterCenteredAuraRowEvents(frame)
+end
+
+local function DeactivateAllCenteredAuraRows(container)
+    if not container._quiCenteredAuraRows then return end
+    for _, frame in pairs(container._quiCenteredAuraRows) do
+        DeactivateCenteredAuraRow(frame)
+    end
+end
+
 local function ResizeCenteredAuraRow(frame)
     frame:SetSize(0.001, 0.001)
     frame:ResizeToBoundsRect()
@@ -455,6 +498,79 @@ local function QueueCenteredAuraRow(frame, event, unit)
     frame:SetScript("OnUpdate", UpdateCenteredAuraRow)
 end
 
+local function ForwardCenteredAuraRowEvent(self, event, unit)
+    QueueCenteredAuraRow(self._ownerRow, event, unit)
+end
+
+local function SyncCenteredAuraRowEvents(frame)
+    local n = 0
+    for unit in pairs(frame.units) do
+        if not (issecretvalue and issecretvalue(unit)) and type(unit) == "string" then
+            n = n + 1
+            centeredUnitScratch[n] = unit
+        end
+    end
+    for i = n + 1, #centeredUnitScratch do
+        centeredUnitScratch[i] = nil
+    end
+    if n > 1 then
+        table.sort(centeredUnitScratch)
+    end
+
+    local key = n == 0 and "" or (n == 1 and centeredUnitScratch[1] or table.concat(centeredUnitScratch, ","))
+    if frame._registeredUnitKey == key then
+        return
+    end
+
+    UnregisterCenteredAuraRowEvents(frame)
+    frame._registeredUnitKey = key
+
+    if n >= 1 then
+        if frame.RegisterUnitEvent then
+            if n == 1 then
+                frame:RegisterUnitEvent("UNIT_AURA", centeredUnitScratch[1])
+            else
+                frame:RegisterUnitEvent("UNIT_AURA", centeredUnitScratch[1], centeredUnitScratch[2])
+            end
+            if n > 2 then
+                local extras = frame._extraAuraListeners
+                if not extras then
+                    extras = {}
+                    frame._extraAuraListeners = extras
+                end
+                local slot = 0
+                for i = 3, n, 2 do
+                    slot = slot + 1
+                    local extra = extras[slot]
+                    if not extra then
+                        extra = CreateFrame("Frame")
+                        extra._ownerRow = frame
+                        extra:SetScript("OnEvent", ForwardCenteredAuraRowEvent)
+                        extras[slot] = extra
+                    end
+                    if extra.RegisterUnitEvent then
+                        local u2 = centeredUnitScratch[i + 1]
+                        if u2 then
+                            extra:RegisterUnitEvent("UNIT_AURA", centeredUnitScratch[i], u2)
+                        else
+                            extra:RegisterUnitEvent("UNIT_AURA", centeredUnitScratch[i])
+                        end
+                    end
+                end
+            end
+        elseif frame.RegisterEvent then
+            frame:RegisterEvent("UNIT_AURA")
+        end
+    end
+
+    if frame.units.target and frame.RegisterEvent then
+        frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+    end
+    if frame.units.focus and frame.RegisterEvent then
+        frame:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    end
+end
+
 local function GetCenteredAuraRow(container, row)
     local frames = container._quiCenteredAuraRows
     if not frames then frames = {}; container._quiCenteredAuraRows = frames end
@@ -463,9 +579,6 @@ local function GetCenteredAuraRow(container, row)
         frame = CreateFrame("Frame", nil, container)
         frame.units = {}
         frame.bounds = CreateFrame("Frame", nil, frame, "DisableUntrustedLayoutScriptsTemplate")
-        frame:RegisterEvent("UNIT_AURA")
-        frame:RegisterEvent("PLAYER_TARGET_CHANGED")
-        frame:RegisterEvent("PLAYER_FOCUS_CHANGED")
         frame:SetScript("OnEvent", QueueCenteredAuraRow)
         frame:SetScript("OnShow", QueueCenteredAuraRow)
         frames[row] = frame
@@ -477,15 +590,12 @@ end
 
 function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
     local deps, bridge = self._deps, self._bridge
-    if container._quiCenteredAuraRows then
-        for _, frame in pairs(container._quiCenteredAuraRows) do
-            frame.active = false
-            for unit in pairs(frame.units) do frame.units[unit] = nil end
-            frame:SetScript("OnUpdate", nil)
-            frame:Hide()
+    if not (plan and plan.placements) then
+        if container._quiCenteredAuraRows then
+            DeactivateAllCenteredAuraRows(container)
         end
+        return 0
     end
-    if not (plan and plan.placements) then return 0 end
     local n = 0
     local hasDynamic = false
     for index, placement in ipairs(plan.placements) do
@@ -508,6 +618,10 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
                 local rc = placement.rowConfig
                 local live = wrapper.liveFrame
                 if live and w and h then
+                    -- The preferred row can be full or disabled. Keep the actual
+                    -- layout row on our placement, off the native frame.
+                    local owner = self._nativePlacementByFrame[live]
+                    if owner then owner.rowNum = rc and rc.rowNum end
                     local tlX, tlY = x - w / 2, y + h / 2
                     local brX, brY = x + w / 2, y - h / 2
                     bridge:InstallAnchorGuard(live)
@@ -542,7 +656,18 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
             end
         end
     end
-    if not hasDynamic then return n end
+    if not hasDynamic then
+        if container._quiCenteredAuraRows then
+            DeactivateAllCenteredAuraRows(container)
+        end
+        return n
+    end
+    if container._quiCenteredAuraRows then
+        for _, frame in pairs(container._quiCenteredAuraRows) do
+            frame.active = false
+            for unit in pairs(frame.units) do frame.units[unit] = nil end
+        end
+    end
     local scratch = self._nativeFlowScratch
     if not scratch then
         scratch = { rows = {}, rowOrder = {}, positionedFrames = {} }
@@ -597,7 +722,12 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
                 local segment = segments[index]
                 local record, frame = segment.record, segment.frame
                 local dynamic = record and record.dynamic and not record.reserved
-                if centered and dynamic then centered.units[record.host:GetUnit()] = true end
+                if centered and dynamic then
+                    local unit = record.host and record.host.GetUnit and record.host:GetUnit()
+                    if not (issecretvalue and issecretvalue(unit)) and type(unit) == "string" then
+                        centered.units[unit] = true
+                    end
+                end
                 local placement = segment.placement
                 local padding = placement.rowConfig and placement.rowConfig.padding or 0
                 local w, h = PlacementRect(placement)
@@ -653,6 +783,7 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
                 bounds:SetSize(w, h)
                 bounds:SetPoint(anchor, segments[1].frame, anchor, 0, 0)
                 bounds:SetPoint(opposite, previous, opposite, 0, 0)
+                SyncCenteredAuraRowEvents(centered)
                 ResizeCenteredAuraRow(centered)
                 QueueCenteredAuraRow(centered)
             end
@@ -664,6 +795,13 @@ function CDMReanchorRuntime:PositionEntries(container, plan, containerKey)
         segments.count, segments.active, segments.direction, segments.hasDynamic = 0, nil, nil, nil
         segments.lastPlacement = nil
         rowOrder[rowIndex] = nil
+    end
+    if container._quiCenteredAuraRows then
+        for _, frame in pairs(container._quiCenteredAuraRows) do
+            if not frame.active then
+                DeactivateCenteredAuraRow(frame)
+            end
+        end
     end
     for frame in pairs(positionedFrames) do positionedFrames[frame] = nil end
     return n
@@ -889,8 +1027,18 @@ function CDMReanchorRuntime:RefreshContainer(containerKey, prepared, placementPl
     end
     local viewers = prepared.viewers
     local container = prepared.container
+    self._lastContainerByKey = self._lastContainerByKey or {}
+    local rememberedContainer = self._lastContainerByKey[containerKey]
+    if container and rememberedContainer and rememberedContainer ~= container then
+        DeactivateAllCenteredAuraRows(rememberedContainer)
+    end
+    if container then
+        self._lastContainerByKey[containerKey] = container
+    end
+    local prevContainer = container or rememberedContainer
     if not viewers or #viewers == 0 or not container then
         self:_NextDiag(containerKey, { earlyReturn = "no-viewers-or-container" })
+        if prevContainer then DeactivateAllCenteredAuraRows(prevContainer) end
         if not batchCommit then self:ClearContainerRegistry(containerKey) end
         self:ReleaseOwnedIcons(containerKey)
         return 0
@@ -898,6 +1046,7 @@ function CDMReanchorRuntime:RefreshContainer(containerKey, prepared, placementPl
     local settings = prepared.settings
     if not settings then
         self:_NextDiag(containerKey, { earlyReturn = "no-settings" })
+        if prevContainer then DeactivateAllCenteredAuraRows(prevContainer) end
         if not batchCommit then self:ClearContainerRegistry(containerKey) end
         self:ReleaseOwnedIcons(containerKey)
         return 0

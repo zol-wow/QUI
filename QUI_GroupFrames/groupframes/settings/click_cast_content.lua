@@ -340,7 +340,7 @@ local function BuildClickCastGeneral(L, cc, refreshClickCast, state)
     local perLoadoutW = GUI:CreateFormCheckbox(s.frame, nil, "perLoadout", cc, refreshClickCast,
         { description = ns.L["Also split bindings per talent loadout within each spec, so each saved loadout can have its own click-cast layout. Requires Per-Spec Bindings."] })
     local smartResW = GUI:CreateFormCheckbox(s.frame, nil, "smartRes", cc, refreshClickCast,
-        { description = ns.L["When hovering a dead unit, any spell binding is temporarily replaced by your class's resurrection spell if you know one. Restores the original spell when the unit is alive."] })
+        { description = ns.L["When hovering a dead ally, helpful spells set to Friendly only or Any use a known resurrection spell. Healers prefer mass resurrection for group members out of combat. In combat, only battle resurrection is used. Explicit resurrection bindings stay unchanged."] })
     local tooltipW = GUI:CreateFormCheckbox(s.frame, nil, "showTooltip", cc, RefreshGF,
         { description = ns.L["Append a summary of your current click-cast bindings to the unit tooltip whenever you hover a group frame, so you can see at a glance which click does what."] })
 
@@ -1842,7 +1842,7 @@ local function BuildClickCastContent(content)
 
     local refreshClickCast = function()
         local GFCC_ref = ns.QUI_GroupFrameClickCast
-        if GFCC_ref and not InCombatLockdown() then
+        if GFCC_ref then
             GFCC_ref:RefreshBindings()
         end
     end

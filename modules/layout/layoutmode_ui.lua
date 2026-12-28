@@ -1881,9 +1881,6 @@ function QUI_LayoutMode_UI:_RebuildDrawer()
 
                 toggleBtn:SetScript("OnClick", function()
                     local newState = not um:IsElementEnabled(key)
-                    if newState and um.ClearHiddenState then
-                        um:ClearHiddenState(key)
-                    end
                     um:SetElementEnabled(key, newState)
                     UpdateToggleVisual()
                     local Settings = ns.Settings

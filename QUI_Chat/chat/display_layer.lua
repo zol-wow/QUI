@@ -86,20 +86,11 @@ local function SaveFreePosition(win)
 end
 
 local ApplySavedGeometry
-local pendingGeometryRegen = false
-local regenWatcher
 
-local function EnsureRegenWatcher()
-    if regenWatcher or not _G.CreateFrame then return end
-    regenWatcher = CreateFrame("Frame")
-    regenWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-    regenWatcher:SetScript("OnEvent", function()
-        if not pendingGeometryRegen then return end
-        pendingGeometryRegen = false
-        for i = 1, #windows do
-            ApplySavedGeometry(windows[i])
-        end
-    end)
+local function ApplyAllSavedGeometry()
+    for i = 1, #windows do
+        ApplySavedGeometry(windows[i])
+    end
 end
 
 local function GeometryBlockedInCombat(win)
@@ -119,8 +110,7 @@ function ApplySavedGeometry(win)
     local wc = GetWindowsConfig()[win.id]
     if not wc or not win.container then return end
     if GeometryBlockedInCombat(win) then
-        pendingGeometryRegen = true
-        EnsureRegenWatcher()
+        ns.CombatQueue.Enqueue("Chat.WindowGeometry", ApplyAllSavedGeometry, "immediate", true)
         return
     end
     win.container:SetSize(wc.width or 430, wc.height or 190)
@@ -526,6 +516,9 @@ function Display.DeleteWindow(id)
     local win = table.remove(windows, id)
     if win.container.StopMovingOrSizing then win.container:StopMovingOrSizing() end
     win.container:Hide()
+    -- The next window takes over the anchor key, which must not bring this one back.
+    local anchoring = ns.QUI_Anchoring
+    if anchoring and anchoring.RetireFrame then anchoring:RetireFrame(win.container) end
     win.smf:Clear()
     win.filter = nil
     framePool[#framePool + 1] = win

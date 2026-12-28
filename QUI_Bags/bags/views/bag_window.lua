@@ -176,6 +176,7 @@ local function RenderCategoryHeaders(headers, xOff)
 end
 
 local RunScheduledRepaint
+local SyncLiveBagConsumer
 local ScheduleRefresh = Bags.Chassis.MakeScheduleRefresh(
     function() return win end,
     function() RunScheduledRepaint() end)
@@ -250,11 +251,18 @@ local function EnsureWindow()
         onClose = function(w)
             w:SetScript("OnUpdate", nil)
             w._updateScheduled = false
+            if Storage and Storage.SetLiveBagConsumer then
+                Storage.SetLiveBagConsumer(false)
+            end
         end,
         onUserClose = function() BagWindow.Hide() end,
         compactSearch = true,
         onChromeChanged = function() ScheduleRefresh() end,
     })
+
+    if win.HookScript then
+        win:HookScript("OnShow", SyncLiveBagConsumer)
+    end
 
     win._money = win._footer:CreateFontString(nil, "ARTWORK")
     win._money:SetPoint("RIGHT", -8, 0)
@@ -596,19 +604,25 @@ function BagWindow.PrepareLiveButtons()
     end
 end
 
-local function CollectSlots()
+-- The shown cells stay in use between refreshes (repaint.placed), so the look at whether the layout changed fills its own.
+local shownCells, probeCells = {}, {}
+
+local function CollectSlots(cells)
     local rec = ViewedRecord()
-    local out = {}
+    local count = 0
     for _, bagID in ipairs(PLAYER_BAG_ORDER) do
         if not IsBagHidden(bagID) then
             local bag = rec and rec.bags and rec.bags[bagID]
             local size = bag and bag.size or 0
             for slot = 1, size do
-                out[#out + 1] = { bagID = bagID, slot = slot, entry = bag.slots and bag.slots[slot] }
+                count = count + 1
+                local cell = Bags.GridLayout.ClaimCell(cells, count)
+                cell.bagID, cell.slot, cell.entry = bagID, slot, bag.slots and bag.slots[slot]
             end
         end
     end
-    return out
+    Bags.GridLayout.TrimCells(cells, count)
+    return cells
 end
 
 local function SearchResultFor(cell)
@@ -684,7 +698,8 @@ function BagWindow.Refresh()
     local s = GetSettings()
     local appearance = Bags.Chassis.ClampAppearance((s and s.appearance) or nil)
 
-    local slots = CollectSlots()
+    repaint.placed = nil -- its cells are refilled below, so until this refresh is through there is nothing to redress
+    local slots = CollectSlots(shownCells)
     local live = (viewedCharacter == nil)
     local core = Helpers.GetCore()
     local snappedSize, snappedGap = appearance.iconSize, appearance.spacing
@@ -999,7 +1014,7 @@ RunScheduledRepaint = function()
     if bagSet or dressAll then
         local s = GetSettings()
         local appearance = Bags.Chassis.ClampAppearance((s and s.appearance) or nil)
-        local slots = CollectSlots()
+        local slots = CollectSlots(probeCells)
         if live and Bags.NewItems then
             for _, cell in ipairs(slots) do
                 if cell.entry then
@@ -1021,11 +1036,27 @@ RunScheduledRepaint = function()
     if currency then UpdateCurrencyBar() end
 end
 
+local function IsWindowEffectivelyVisible()
+    if not win then return false end
+    if win.IsVisible then return win:IsVisible() and true or false end
+    return win:IsShown() and true or false
+end
+
+SyncLiveBagConsumer = function()
+    if Storage and Storage.SetLiveBagConsumer then
+        Storage.SetLiveBagConsumer(IsWindowEffectivelyVisible() and viewedCharacter == nil)
+    end
+end
+
 function BagWindow.Show()
     EnsureWindow()
     local wasShown = win:IsShown()
     if not wasShown then viewedCharacter = nil end
+    if viewedCharacter == nil and Storage and Storage.FlushPending then
+        Storage.FlushPending("bags")
+    end
     win:Show()
+    SyncLiveBagConsumer()
     if not wasShown and PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_OPEN then
         PlaySound(SOUNDKIT.IG_BACKPACK_OPEN)
     end
@@ -1041,22 +1072,27 @@ function BagWindow.Hide()
             PlaySound(SOUNDKIT.IG_BACKPACK_CLOSE)
         end
     end
+    SyncLiveBagConsumer()
 end
 
 function BagWindow.FocusItem(itemID, ownerKey)
     EnsureWindow()
     local wasShown = win:IsShown()
+    if ownerKey == nil or ownerKey == Storage.Store.GetCurrentCharacterKey() then
+        viewedCharacter = nil
+        if Storage and Storage.FlushPending then
+            Storage.FlushPending("bags")
+        end
+    else
+        viewedCharacter = ownerKey
+    end
     if not wasShown then
         win:Show()
         if PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_OPEN then
             PlaySound(SOUNDKIT.IG_BACKPACK_OPEN)
         end
     end
-    if ownerKey == nil or ownerKey == Storage.Store.GetCurrentCharacterKey() then
-        viewedCharacter = nil
-    else
-        viewedCharacter = ownerKey
-    end
+    SyncLiveBagConsumer()
     focusItemID = itemID
     if C_Timer and C_Timer.After then
         C_Timer.After(3, function()
@@ -1078,12 +1114,20 @@ function BagWindow.IsShown()
     return win ~= nil and win:IsShown()
 end
 
+function BagWindow.IsLiveShown()
+    return IsWindowEffectivelyVisible() and viewedCharacter == nil
+end
+
 function BagWindow.SetViewedCharacter(key)
     if key == nil or key == Storage.Store.GetCurrentCharacterKey() then
         viewedCharacter = nil
+        if Storage and Storage.FlushPending then
+            Storage.FlushPending("bags")
+        end
     else
         viewedCharacter = key
     end
+    SyncLiveBagConsumer()
     BagWindow.Refresh()
 end
 

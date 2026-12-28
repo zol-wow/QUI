@@ -138,6 +138,13 @@ function NPDriver.StampRenderMode(plate)
     return mode
 end
 
+local function ResolveReaction(unit)
+    local ok, v = pcall(UnitReaction, unit, "player")
+    local reaction = ok and NP.Plain(v, "number") or nil
+    if not reaction or reaction < 4 then return "hostile" end
+    return reaction == 4 and "neutral" or "friendly"
+end
+
 local function ComputeUnitState(plate)
     local unit = plate.unit
     if not unit then return end
@@ -146,19 +153,7 @@ local function ComputeUnitState(plate)
     ok, v = pcall(UnitIsPlayer, unit)
     plate.npIsPlayer = (ok and NP.Plain(v, "boolean")) or false
 
-    ok, v = pcall(UnitReaction, unit, "player")
-    local reaction = ok and NP.Plain(v, "number") or nil
-    if reaction then
-        if reaction >= 5 then
-            plate.npReaction = "friendly"
-        elseif reaction == 4 then
-            plate.npReaction = "neutral"
-        else
-            plate.npReaction = "hostile"
-        end
-    else
-        plate.npReaction = "hostile"
-    end
+    plate.npReaction = ResolveReaction(unit)
 
     local okClass, _, classToken = pcall(UnitClass, unit)
     plate.npClassToken = okClass and NP.Plain(classToken, "string") or nil
@@ -187,7 +182,9 @@ end
 function NPDriver.RefreshPlateType(plate)
     if not plate or not plate.unit then return false end
     local resolved = NP.PlateType.Resolve(plate.unit)
-    if resolved == plate.npType then return false end
+    -- Color and render mode follow the reaction, which can flip within one type (a pet, a pulled mob).
+    if resolved == plate.npType and ResolveReaction(plate.unit) == plate.npReaction then return false end
+    ComputeUnitState(plate)
     plate.npType = resolved
     NPDriver.ApplySimplified(plate)
     return true
@@ -208,20 +205,70 @@ end
 local PLATE_UNIT_EVENTS = {
     "UNIT_HEALTH",
     "UNIT_MAXHEALTH",
-    "UNIT_ABSORB_AMOUNT_CHANGED",
-    "UNIT_HEAL_PREDICTION",
     "UNIT_CLASSIFICATION_CHANGED",
-    "UNIT_POWER_UPDATE",
-    "UNIT_MAXPOWER",
     "UNIT_NAME_UPDATE",
     "UNIT_THREAT_LIST_UPDATE",
     "UNIT_FLAGS",
 }
 
-local ClearUnit, ReleasePlate, ApplyPlateAppearance
+local EMPTY_TABLE = {}
+
+local ClearUnit, ReleasePlate, ApplyPlateAppearance, RestyleSinglePlate
+
+local function SyncUnitEvent(plate, event, unit, want, cacheKey)
+    if want then
+        if plate[cacheKey] ~= unit then
+            plate:RegisterUnitEvent(event, unit)
+            plate[cacheKey] = unit
+        end
+    elseif plate[cacheKey] ~= nil then
+        if plate.UnregisterEvent then
+            plate:UnregisterEvent(event)
+        end
+        plate[cacheKey] = nil
+    end
+end
+
+local function SyncPlateUnitEvents(plate)
+    local unit = plate and plate.unit
+    if not unit then return end
+    if plate.npRegUnit ~= unit then
+        for i = 1, #PLATE_UNIT_EVENTS do
+            plate:RegisterUnitEvent(PLATE_UNIT_EVENTS[i], unit)
+        end
+        plate.npRegUnit = unit
+    end
+    local active = plate.npRenderMode ~= "off"
+    local wantAbsorbs = active and plate.npAbsorbsEnabled == true
+    local wantHeal = active and plate.npHealPredictEnabled == true
+    local wantPower = active and plate.npPowerBarEnabled == true and plate.npIsPlayer ~= true
+
+    SyncUnitEvent(plate, "UNIT_ABSORB_AMOUNT_CHANGED", unit, wantAbsorbs, "npRegAbsorbs")
+    SyncUnitEvent(plate, "UNIT_HEAL_PREDICTION", unit, wantHeal, "npRegHealPredict")
+    if wantPower then
+        if plate.npRegPower ~= unit then
+            plate:RegisterUnitEvent("UNIT_POWER_UPDATE", unit)
+            plate:RegisterUnitEvent("UNIT_MAXPOWER", unit)
+            plate.npRegPower = unit
+        end
+    elseif plate.npRegPower ~= nil then
+        if plate.UnregisterEvent then
+            plate:UnregisterEvent("UNIT_POWER_UPDATE")
+            plate:UnregisterEvent("UNIT_MAXPOWER")
+        end
+        plate.npRegPower = nil
+    end
+end
+NPDriver.SyncPlateUnitEvents = SyncPlateUnitEvents
+
+-- One type can render differently per unit: a dungeon-friendly minion is forced to nameonly.
+local function IsAppearanceStale(plate)
+    return NPDriver.StampRenderMode(plate) ~= plate.npAppearanceMode
+        or plate.npAppearanceType ~= plate.npType
+end
 
 local function SyncPlateAppearanceType(plate)
-    if plate.npAppearanceType == plate.npType then return false end
+    if not IsAppearanceStale(plate) then return false end
     ApplyPlateAppearance(plate, NP.GetSettings())
     return true
 end
@@ -234,18 +281,20 @@ local function RebindPlate(plate, newUnit)
     end
     plate.unit = newUnit
     plates[newUnit] = plate
-    for i = 1, #PLATE_UNIT_EVENTS do
-        plate:RegisterUnitEvent(PLATE_UNIT_EVENTS[i], newUnit)
-    end
+    plate.npLastPowerMax = nil
+    plate.npLastPowerToken = nil
+    plate.npLastHealMax = nil
     NP.Castbar.StopCast(plate)
     ComputeUnitState(plate)
     SyncPlateAppearanceType(plate)
     NPDriver.ApplySimplified(plate)
+    SyncPlateUnitEvents(plate)
     ComputeDeferredState(plate)
     NPExtras.UpdateThreat(plate)
     NPHealth.UpdateHealth(plate)
     NPHealth.UpdateAbsorbs(plate)
     NPHealth.UpdateHealPrediction(plate)
+    NPHealth.UpdatePower(plate)
     NPHealth.UpdateName(plate)
     NPHealth.UpdateLevel(plate)
     NPHealth.UpdateNpcTitle(plate)
@@ -269,8 +318,12 @@ local function PlateOnEvent(plate, event, unit)
     end
     if event == "UNIT_MAXHEALTH" then
         NPHealth.UpdateHealth(plate)
-        NPHealth.UpdateAbsorbs(plate)
-        NPHealth.UpdateHealPrediction(plate)
+        if plate.npAbsorbsEnabled then
+            NPHealth.UpdateAbsorbs(plate)
+        end
+        if plate.npHealPredictEnabled then
+            NPHealth.UpdateHealPrediction(plate)
+        end
         return
     end
     if event == "UNIT_ABSORB_AMOUNT_CHANGED" then
@@ -289,14 +342,24 @@ local function PlateOnEvent(plate, event, unit)
         NPExtras.UpdatePvpIcon(plate)
         NPHealth.UpdateLevel(plate)
         if NPDriver.RefreshPlateType(plate) then
-            NP.RestyleActivePlates()
+            RestyleSinglePlate(plate)
         end
         return
     end
     if event == "UNIT_NAME_UPDATE" then
+        local wasPowerEligible = plate.npRenderMode ~= "off"
+            and plate.npPowerBarEnabled == true
+            and plate.npIsPlayer ~= true
         ComputeUnitState(plate)
         SyncPlateAppearanceType(plate)
         NPDriver.ApplySimplified(plate)
+        SyncPlateUnitEvents(plate)
+        local isPowerEligible = plate.npRenderMode ~= "off"
+            and plate.npPowerBarEnabled == true
+            and plate.npIsPlayer ~= true
+        if wasPowerEligible ~= isPowerEligible then
+            NPHealth.UpdatePower(plate)
+        end
         NPHealth.UpdateName(plate)
         NPHealth.UpdateLevel(plate)
         NPHealth.UpdateNpcTitle(plate)
@@ -312,7 +375,7 @@ local function PlateOnEvent(plate, event, unit)
     end
     if event == "UNIT_FLAGS" then
         if NPDriver.RefreshPlateType(plate) then
-            NP.RestyleActivePlates()
+            RestyleSinglePlate(plate)
         end
         return
     end
@@ -321,18 +384,49 @@ end
 local pool = {}
 local poolSize = 0
 
-local function PinPlateScale(plate)
+local cachedScaleSettings
+local cachedScaleGen = -1
+local cachedLayoutScaleRaw, cachedPlateScale = nil, 1.0
+local cachedSimpScaleRaw, cachedSimplifiedScale = nil, 1.0
+local cachedTargetScaleRaw, cachedTargetScale = nil, 1.0
+
+local function ResolveScaleMultipliers(settings, layout)
+    local simplified = settings and settings.simplified
+    local rawPlate = layout and layout.scale
+    local rawSimp = simplified and simplified.scale
+    local rawTarget = layout and layout.targetScale
+    if settings ~= cachedScaleSettings
+        or NP.appearanceGen ~= cachedScaleGen
+        or rawPlate ~= cachedLayoutScaleRaw
+        or rawSimp ~= cachedSimpScaleRaw
+        or rawTarget ~= cachedTargetScaleRaw
+    then
+        cachedScaleSettings = settings
+        cachedScaleGen = NP.appearanceGen
+        cachedLayoutScaleRaw = rawPlate
+        cachedSimpScaleRaw = rawSimp
+        cachedTargetScaleRaw = rawTarget
+        cachedPlateScale = NP.PlateScale(settings)
+        cachedSimplifiedScale = NP.SimplifiedScale(settings)
+        cachedTargetScale = rawTarget or 1.0
+    end
+    return cachedPlateScale, cachedSimplifiedScale, cachedTargetScale
+end
+
+local function PinPlateScale(plate, settings, layout)
     if not plate.SetIgnoreParentScale then return end
-    local ok, es = pcall(UIParent.GetEffectiveScale, UIParent)
-    es = ok and NP.Plain(es, "number") or nil
+    local getUIScale = UIParent and UIParent.GetEffectiveScale
+    if not getUIScale then return end
+    local es = NP.Plain(getUIScale(UIParent), "number")
     if es and es > 0 then
-        local settings = NP.GetSettings()
-        local layout = settings.layout or {}
-        local mult = (plate.npIsTarget == true) and (layout.targetScale or 1.0) or 1.0
+        settings = settings or NP.GetSettings()
+        layout = layout or (settings and settings.layout) or EMPTY_TABLE
+        local plateScale, simplifiedScale, targetScale = ResolveScaleMultipliers(settings, layout)
+        local mult = (plate.npIsTarget == true) and targetScale or 1.0
         if plate.npRenderMode == "simplified" then
-            mult = mult * NP.SimplifiedScale(settings)
+            mult = mult * simplifiedScale
         end
-        mult = mult * NP.PlateScale(settings)
+        mult = mult * plateScale
         plate:SetScale(es * mult)
     end
 end
@@ -399,9 +493,16 @@ function ClearUnit(plate)
 
     plate.unit = nil
     plate.npBase = nil
+    plate.npRegUnit = nil
+    plate.npRegAbsorbs = nil
+    plate.npRegHealPredict = nil
+    plate.npRegPower = nil
     plate.npDeferredPending = nil
     plate.npLastMaxHP = nil
     plate.npLastAbsorbMax = nil
+    plate.npLastHealMax = nil
+    plate.npLastPowerMax = nil
+    plate.npLastPowerToken = nil
     plate.npAbsorbHidden = nil
     if plate.absorbBar then plate.absorbBar:Hide() end
     if plate.npAbsorbText then plate.npAbsorbText:Hide() end
@@ -499,7 +600,8 @@ local function ApplyRenderMode(plate, mode)
         plate.healthBar:Hide()
 
         local QUICore = ns.Addon
-        local nameS = (NP.GetTypeSettings(plate) or {}).name or {}
+        local typeS = NP.GetTypeSettings(plate)
+        local nameS = (typeS and typeS.name) or EMPTY_TABLE
         plate.nameText:ClearAllPoints()
         plate.nameText:SetPoint("CENTER", plate, "CENTER",
             QUICore:Pixels(nameS.offsetX or 0),
@@ -515,6 +617,7 @@ local function ApplyRenderMode(plate, mode)
     else
         plate:Show()
     end
+    SyncPlateUnitEvents(plate)
     return mode
 end
 NPDriver.ApplyRenderMode = ApplyRenderMode
@@ -538,15 +641,16 @@ end
 NPDriver.ApplyResolvedRenderMode = ApplyResolvedRenderMode
 
 function ApplyPlateAppearance(plate, settings)
-    local typeSettings = NP.GetTypeSettings(plate) or {}
+    local typeSettings = NP.GetTypeSettings(plate) or EMPTY_TABLE
     plate.npAppearanceType = plate.npType
     local mode = NPDriver.StampRenderMode(plate)
+    plate.npAppearanceMode = mode
 
     local QUICore = ns.Addon
     local pinned = QUICore and QUICore.PushPixelReference and QUICore.PopPixelReference
     if pinned then QUICore:PushPixelReference(nil) end
 
-    NPDriver.PinPlateScale(plate)
+    NPDriver.PinPlateScale(plate, settings)
     NPHealth.ApplyAppearance(plate, typeSettings)
     NP.Castbar.ApplyAppearance(plate, typeSettings)
     NP.Auras.ApplyAppearance(plate)
@@ -554,12 +658,12 @@ function ApplyPlateAppearance(plate, settings)
         NPExtras.ApplyAppearance(plate, typeSettings)
     end
 
-    local health = typeSettings.health or {}
-    local cast = typeSettings.castbar or {}
-    local nameS = typeSettings.name or {}
+    local health = typeSettings.health or EMPTY_TABLE
+    local cast = typeSettings.castbar or EMPTY_TABLE
+    local nameS = typeSettings.name or EMPTY_TABLE
     local spacing = (settings.cvars and settings.cvars.stackingSpacing) or 1.0
     local w = (health.width or 210)
-    local pb = typeSettings.powerBar or {}
+    local pb = typeSettings.powerBar or EMPTY_TABLE
     local powerH = (pb.enabled == true) and (pb.height or 6) or 0
     local h = ((health.height or 24) + (cast.height or 17) + powerH + ((nameS.size or 11) + math.abs(nameS.offsetY or 4)))
     if NP.IsLightweightMode(mode) then
@@ -590,13 +694,9 @@ local function SetUnit(plate, unit, base)
 
     ComputeUnitState(plate)
 
-    if plate.npAppearanceGen ~= NP.appearanceGen or plate.npAppearanceType ~= plate.npType then
+    if plate.npAppearanceGen ~= NP.appearanceGen or IsAppearanceStale(plate) then
         plate.npAppearanceGen = NP.appearanceGen
         ApplyPlateAppearance(plate, settings)
-    end
-
-    for i = 1, #PLATE_UNIT_EVENTS do
-        plate:RegisterUnitEvent(PLATE_UNIT_EVENTS[i], unit)
     end
 
     if base.SetStackingBoundsFrame then
@@ -695,26 +795,36 @@ local function Prewarm()
     end, 20)
 end
 
+RestyleSinglePlate = function(plate, settings, context, layout)
+    if not plate then return end
+    settings = settings or NP.GetSettings()
+    context = context or NPExtras.GetContext()
+    layout = layout or (settings and settings.layout) or EMPTY_TABLE
+    if plate.npAppearanceGen ~= NP.appearanceGen or IsAppearanceStale(plate) then
+        plate.npAppearanceGen = NP.appearanceGen
+        ApplyPlateAppearance(plate, settings)
+    end
+    local base = plate.npBase
+    if base then
+        plate:ClearAllPoints()
+        plate:SetPoint("CENTER", base, "CENTER", 0, layout.verticalOffset or 0)
+    end
+    PinPlateScale(plate, settings, layout)
+    NPDriver.ApplySimplified(plate)
+    NPExtras.ApplyPlateAlpha(plate)
+    plate.npLastR = nil
+    NPHealth.UpdateColor(plate, NP.GetTypeSettings(plate), context)
+    NPHealth.UpdateHealth(plate)
+end
+NPDriver.RestyleSinglePlate = RestyleSinglePlate
+NP.RestyleSinglePlate = RestyleSinglePlate
+
 local function RestyleActivePlates()
     local settings = NP.GetSettings()
     local context = NPExtras.GetContext()
-    local layout = settings.layout or {}
-    for unit, plate in pairs(plates) do
-        if plate.npAppearanceGen ~= NP.appearanceGen or plate.npAppearanceType ~= plate.npType then
-            plate.npAppearanceGen = NP.appearanceGen
-            ApplyPlateAppearance(plate, settings)
-        end
-        local base = plate.npBase
-        if base then
-            plate:ClearAllPoints()
-            plate:SetPoint("CENTER", base, "CENTER", 0, layout.verticalOffset or 0)
-        end
-        PinPlateScale(plate)
-        NPDriver.ApplySimplified(plate)
-        NPExtras.ApplyPlateAlpha(plate)
-        plate.npLastR = nil
-        NPHealth.UpdateColor(plate, NP.GetTypeSettings(plate), context)
-        NPHealth.UpdateHealth(plate)
+    local layout = (settings and settings.layout) or EMPTY_TABLE
+    for _, plate in pairs(plates) do
+        RestyleSinglePlate(plate, settings, context, layout)
     end
 end
 NP.RestyleActivePlates = RestyleActivePlates
@@ -742,6 +852,15 @@ function NPDriver.Refresh()
 end
 
 ns.QUI_RefreshNameplates = NPDriver.Refresh
+
+if ns.Registry then
+    ns.Registry:Register("nameplates", {
+        refresh = NPDriver.Refresh,
+        priority = 40,
+        group = "frames",
+        importCategories = { "nameplates" },
+    })
+end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")

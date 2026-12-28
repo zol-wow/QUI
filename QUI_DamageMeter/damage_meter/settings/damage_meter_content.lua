@@ -147,6 +147,153 @@ local function RebuildPage()
     end
 end
 
+local function RefreshLoadedDamageMeter()
+    local mod = GetMod()
+    if mod and mod.WindowManager and mod.WindowManager.RefreshAll then
+        mod.WindowManager:RefreshAll()
+    end
+end
+
+local function GetActiveProfile()
+    local q = _G.QUI
+    if q and q.db and q.db.profile then
+        return q.db.profile
+    end
+    return Shared and Shared.GetDB and Shared.GetDB() or nil
+end
+
+local pendingOpsProfile = nil
+local pendingOpsNativeDB = nil
+local pendingOpsWindows = nil
+local pendingWindowOps = {}
+local profileCallbacksRegistered = false
+local profileCallbackHost = {}
+
+local function ResetPendingWindowOps(profile, nativeDB, windows)
+    pendingOpsProfile = profile
+    pendingOpsNativeDB = nativeDB
+    pendingOpsWindows = windows
+    for i = #pendingWindowOps, 1, -1 do
+        pendingWindowOps[i] = nil
+    end
+end
+
+local function ClearPendingWindowOps()
+    ResetPendingWindowOps(nil, nil, nil)
+end
+
+local function EnsureProfileCallbacksRegistered()
+    if profileCallbacksRegistered then return end
+    local q = _G.QUI
+    local dbObj = q and q.db
+    if dbObj and type(dbObj.RegisterCallback) == "function" then
+        profileCallbacksRegistered = true
+        dbObj.RegisterCallback(profileCallbackHost, "OnProfileChanged", ClearPendingWindowOps)
+        dbObj.RegisterCallback(profileCallbackHost, "OnProfileCopied", ClearPendingWindowOps)
+        dbObj.RegisterCallback(profileCallbackHost, "OnProfileReset", ClearPendingWindowOps)
+    end
+end
+
+local function QueuePendingWindowOp(profile, kind, windowID)
+    if not profile then return end
+    EnsureProfileCallbacksRegistered()
+    local nativeDB = profile.damageMeter and profile.damageMeter.native or nil
+    local windows = nativeDB and nativeDB.windows or nil
+    if pendingOpsProfile ~= profile
+        or pendingOpsNativeDB ~= nativeDB
+        or pendingOpsWindows ~= windows
+    then
+        ResetPendingWindowOps(profile, nativeDB, windows)
+    end
+    if kind == "delete" then
+        for i = 1, #pendingWindowOps do
+            local op = pendingWindowOps[i]
+            if op.kind == "delete" and op.id == windowID then
+                return
+            end
+        end
+        local winRef = windows and windows[windowID] or nil
+        pendingWindowOps[#pendingWindowOps + 1] = { kind = "delete", id = windowID, winRef = winRef }
+    elseif kind == "add" then
+        pendingWindowOps[#pendingWindowOps + 1] = { kind = "add" }
+    end
+end
+
+local function FlushDeferredDamageMeterWindowOps()
+    local targetProfile = pendingOpsProfile
+    local targetNativeDB = pendingOpsNativeDB
+    local targetWindows = pendingOpsWindows
+    if not targetProfile or #pendingWindowOps == 0 then
+        ClearPendingWindowOps()
+        return
+    end
+    local curProfile = GetActiveProfile()
+    local nativeDB = curProfile and curProfile.damageMeter and curProfile.damageMeter.native or nil
+    local curWindows = nativeDB and nativeDB.windows or nil
+    if curProfile ~= targetProfile
+        or nativeDB ~= targetNativeDB
+        or curWindows ~= targetWindows
+    then
+        ClearPendingWindowOps()
+        return
+    end
+    if nativeDB and nativeDB.enabled == false then
+        ClearPendingWindowOps()
+        return
+    end
+    local mod = GetMod()
+    if not (mod and mod.WindowManager) then
+        ClearPendingWindowOps()
+        return
+    end
+    local ops = {}
+    for i = 1, #pendingWindowOps do
+        ops[i] = pendingWindowOps[i]
+    end
+    ClearPendingWindowOps()
+    local changed = false
+    local capHit = false
+    for i = 1, #ops do
+        local op = ops[i]
+        if op.kind == "delete" then
+            local wins = nativeDB and nativeDB.windows
+            if wins and wins[op.id] ~= nil
+                and (op.winRef == nil or wins[op.id] == op.winRef)
+                and mod.WindowManager.DeleteWindow
+            then
+                mod.WindowManager:DeleteWindow(op.id)
+                changed = true
+                capHit = false
+            end
+        elseif op.kind == "add" then
+            if not capHit then
+                local newID = mod.WindowManager:SpawnNew()
+                if newID then
+                    changed = true
+                else
+                    print(ns.L["|cff30D1FF[QUI]|r At the 5-window cap; delete one first."])
+                    capHit = true
+                end
+            end
+        end
+    end
+    if changed then
+        RebuildPage()
+    end
+end
+
+local function SpawnNewDamageMeterWindow()
+    local mod = GetMod()
+    if mod and mod.WindowManager then
+        local newID = mod.WindowManager:SpawnNew()
+        if newID then
+            RebuildPage()
+        else
+            print(ns.L["|cff30D1FF[QUI]|r At the 5-window cap; delete one first."])
+        end
+    end
+end
+
 local function ToggleOverride(globalTable, key, on)
     if editingWindowID == 0 then return end
     local d = DB()
@@ -344,11 +491,27 @@ BuildNativeDamageMeterTab = function(tabContent)
         db.damageMeter.native.appearance.global = { barHeight = 18 }
     end
 
-    local function ApplyNative()
-        local mod = GetMod()
-        if mod and mod.WindowManager and mod.WindowManager.RefreshAll then
-            mod.WindowManager:RefreshAll()
+    local function EnsureDamageMeterLoaded(onLoaded, onDropped)
+        if GetMod() or _G.QUI_SEARCH_HARVEST then return true end
+        local nativeDB = db and db.damageMeter and db.damageMeter.native
+        if nativeDB and nativeDB.enabled == false then return false, "disabled" end
+        local loader = ns.AddonLoader
+        if loader and type(loader.EnsureLoaded) == "function"
+            and type(loader.IsModuleAddonEnabled) == "function"
+            and loader.IsModuleAddonEnabled("QUI_DamageMeter") then
+            local ok, reason = loader:EnsureLoaded("QUI_DamageMeter")
+            if ok then return true end
+            if reason == "combat" and type(loader.QueueDeferredLoad) == "function" then
+                loader:QueueDeferredLoad("QUI_DamageMeter", onLoaded, true, onDropped)
+            end
+            return false, reason
         end
+        return false, "disabled"
+    end
+
+    local function ApplyNative()
+        EnsureDamageMeterLoaded(RefreshLoadedDamageMeter)
+        RefreshLoadedDamageMeter()
     end
 
     local L = MakeLayout(tabContent)
@@ -693,7 +856,21 @@ BuildNativeDamageMeterTab = function(tabContent)
     local windowsHeight = (CountWindows() + 1) * FORM_ROW + 8
     L.placeCustom(windowsFrame, windowsHeight)
 
-    local windows = native.windows or {}
+    local renderedWindows = native.windows
+    local function IsRenderedProfileCurrent(windowID, winRef)
+        local curProfile = GetActiveProfile()
+        if curProfile ~= db then return false end
+        local curNative = curProfile and curProfile.damageMeter and curProfile.damageMeter.native or nil
+        if curNative ~= native then return false end
+        local curWindows = curNative and curNative.windows or nil
+        if curWindows ~= renderedWindows then return false end
+        if windowID ~= nil and (not curWindows or curWindows[windowID] ~= winRef) then
+            return false
+        end
+        return true
+    end
+
+    local windows = renderedWindows or {}
     local ids = {}
     for id in pairs(windows) do table.insert(ids, id) end
     table.sort(ids)
@@ -730,11 +907,20 @@ BuildNativeDamageMeterTab = function(tabContent)
         hideText:SetPoint("LEFT", hideToggle, "RIGHT", 6, 0)
 
         local delBtn = GUI:CreateButton(windowsFrame, ns.L["Delete"], 70, 22, function()
-            local mod = GetMod()
-            if mod and mod.WindowManager then
-                mod.WindowManager:DeleteWindow(windowID)
+            if not IsRenderedProfileCurrent(windowID, ws) then
+                RebuildPage()
+                return
             end
-            RebuildPage()
+            local ok, reason = EnsureDamageMeterLoaded(FlushDeferredDamageMeterWindowOps, ClearPendingWindowOps)
+            if ok then
+                local mod = GetMod()
+                if mod and mod.WindowManager and mod.WindowManager.DeleteWindow then
+                    mod.WindowManager:DeleteWindow(windowID)
+                end
+                RebuildPage()
+            elseif reason == "combat" then
+                QueuePendingWindowOp(GetActiveProfile(), "delete", windowID)
+            end
         end, "ghost")
         delBtn:SetPoint("TOPRIGHT", windowsFrame, "TOPRIGHT", -4, wy - 4)
         GUI:AttachTooltip(delBtn, ns.L["Permanently remove this window. Its layout and per-window overrides are lost."], ns.L["Delete Window"])
@@ -745,14 +931,15 @@ BuildNativeDamageMeterTab = function(tabContent)
     local count = #ids
     local addLabel = (count >= 5) and ns.L["+ Add Window  (cap is 5)"] or ns.L["+ Add Window"]
     local addBtn = GUI:CreateButton(windowsFrame, addLabel, 380, 22, function()
-        local mod = GetMod()
-        if mod and mod.WindowManager then
-            local newID = mod.WindowManager:SpawnNew()
-            if newID then
-                RebuildPage()
-            else
-                print(ns.L["|cff30D1FF[QUI]|r At the 5-window cap; delete one first."])
-            end
+        if not IsRenderedProfileCurrent() then
+            RebuildPage()
+            return
+        end
+        local ok, reason = EnsureDamageMeterLoaded(FlushDeferredDamageMeterWindowOps, ClearPendingWindowOps)
+        if ok then
+            SpawnNewDamageMeterWindow()
+        elseif reason == "combat" then
+            QueuePendingWindowOp(GetActiveProfile(), "add")
         end
     end, "ghost")
     addBtn:SetPoint("TOPLEFT", windowsFrame, "TOPLEFT", 0, wy)

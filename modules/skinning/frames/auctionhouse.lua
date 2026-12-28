@@ -1104,13 +1104,21 @@ end
 
 _G.QUI_RefreshAuctionHouseColors = RefreshAuctionHouseColors
 
-if ns.Registry then
-    ns.Registry:Register("skinAuctionHouse", {
-        refresh = _G.QUI_RefreshAuctionHouseColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local auctionHouseRefreshDef = {
+    refresh = _G.QUI_RefreshAuctionHouseColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinAuctionHouse", auctionHouseRefreshDef, {
+        addons = "Blizzard_AuctionHouseUI",
+        isLoaded = function()
+            return _G.AuctionHouseFrame ~= nil and SkinBase.IsSkinned(_G.AuctionHouseFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinAuctionHouse", auctionHouseRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_AuctionHouseUI", SkinAuctionHouse, 0)

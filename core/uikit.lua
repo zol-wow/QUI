@@ -9,7 +9,7 @@ function ns.IsSkinningEnabled()
     return p.skinning.enabled ~= false
 end
 
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 local Helpers = ns.Helpers
 local DEFAULT_FONT = "Fonts\\FRIZQT__.TTF"
 
@@ -25,6 +25,7 @@ local max = math.max
 local next = next
 local pairs = pairs
 local pcall = pcall
+local select = select
 local type = type
 local unpack = unpack or table.unpack
 local InCombatLockdown = InCombatLockdown
@@ -78,15 +79,39 @@ local function SetRegionSizePx(region, widthPixels, heightPixels, contextFrame)
     end
 end
 
+local function IsSecretProbe(v)
+    local fn = Helpers and Helpers.IsSecretValue
+    if fn then return fn(v) end
+    return issecretvalue ~= nil and issecretvalue(v) or false
+end
+
+local function SafeColorChannel(val, fallback)
+    if IsSecretProbe(val) then return val end -- @secret-policy: pass-through-secret-value
+    if val == nil then return fallback end
+    return val
+end
+
+local function IsReadableTable(tbl)
+    if IsSecretProbe(tbl) then return false end -- @secret-policy: reject-secret-value
+    if type(tbl) ~= "table" then return false end
+    if canaccesstable and not canaccesstable(tbl) then return false end
+    return true
+end
+
 local function ApplyColorTexture(texture, r, g, b, a)
     if not texture then return end
-    texture:SetColorTexture(r or 0, g or 0, b or 0, a or 1)
+    texture:SetColorTexture(
+        SafeColorChannel(r, 0),
+        SafeColorChannel(g, 0),
+        SafeColorChannel(b, 0),
+        SafeColorChannel(a, 1)
+    )
     UIKit.DisablePixelSnap(texture)
 end
 
 local function ApplyBorderLineColor(edges, color)
     if not edges or not color then return end
-    local r, g, b, a = color[1], color[2], color[3], color[4] or 1
+    local r, g, b, a = color[1], color[2], color[3], SafeColorChannel(color[4], 1)
     for _, line in pairs(edges) do
         ApplyColorTexture(line, r, g, b, a)
     end
@@ -121,30 +146,31 @@ local function RefreshBorderLines(frame)
     local bottom = state.edges.bottom
     local left = state.edges.left
     local right = state.edges.right
+    local ca = SafeColorChannel(color[4], 1)
 
     top:ClearAllPoints()
     top:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
     top:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
     top:SetHeight(size)
-    ApplyColorTexture(top, color[1], color[2], color[3], color[4] or 1)
+    ApplyColorTexture(top, color[1], color[2], color[3], ca)
 
     bottom:ClearAllPoints()
     bottom:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
     bottom:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
     bottom:SetHeight(size)
-    ApplyColorTexture(bottom, color[1], color[2], color[3], color[4] or 1)
+    ApplyColorTexture(bottom, color[1], color[2], color[3], ca)
 
     left:ClearAllPoints()
     left:SetPoint("TOPLEFT", top, "BOTTOMLEFT", 0, 0)
     left:SetPoint("BOTTOMLEFT", bottom, "TOPLEFT", 0, 0)
     left:SetWidth(size)
-    ApplyColorTexture(left, color[1], color[2], color[3], color[4] or 1)
+    ApplyColorTexture(left, color[1], color[2], color[3], ca)
 
     right:ClearAllPoints()
     right:SetPoint("TOPRIGHT", top, "BOTTOMRIGHT", 0, 0)
     right:SetPoint("BOTTOMRIGHT", bottom, "TOPRIGHT", 0, 0)
     right:SetWidth(size)
-    ApplyColorTexture(right, color[1], color[2], color[3], color[4] or 1)
+    ApplyColorTexture(right, color[1], color[2], color[3], ca)
 
     for _, line in pairs(state.edges) do
         line:Show()
@@ -389,6 +415,7 @@ local function OnScaleRefreshUpdate(self)
     queuedScaleRefreshTicks = queuedScaleRefreshTicks - 1
     if queuedScaleRefreshTicks <= 0 then
         self:SetScript("OnUpdate", nil)
+        if self.Hide then self:Hide() end
     end
 end
 
@@ -403,55 +430,115 @@ function UIKit.QueueScaleRefresh(ticks)
     queuedScaleRefreshTicks = max(queuedScaleRefreshTicks, ticks)
     if not scaleRefreshFrame then
         scaleRefreshFrame = CreateFrame("Frame")
+        if scaleRefreshFrame.Hide then scaleRefreshFrame:Hide() end
     end
 
     scaleRefreshFrame:SetScript("OnUpdate", OnScaleRefreshUpdate)
+    if scaleRefreshFrame.Show then scaleRefreshFrame:Show() end
 end
 
 local animationDriver
-local animationDriverOnUpdate
+local activeValueAnimationOwners = {}
+local animEntryPool = {}
+
+local function RecycleAnimEntry(entry)
+    entry.onUpdate = nil
+    entry.onFinish = nil
+    if #animEntryPool < 32 then
+        animEntryPool[#animEntryPool + 1] = entry
+    end
+end
+
+local animTickState = { owners = {}, keys = {}, states = {}, gens = {}, inTick = false }
+
+local function ParkAnimationDriverIfIdle()
+    if not animTickState.inTick and animationDriver and not next(activeValueAnimationOwners) then
+        animationDriver:SetScript("OnUpdate", nil)
+        if animationDriver.Hide then animationDriver:Hide() end
+    end
+end
+
+local function AnimationDriverOnUpdate(self, elapsed)
+    local owners = animTickState.owners
+    local keys = animTickState.keys
+    local snapStates = animTickState.states
+    local snapGens = animTickState.gens
+    local totalCount = 0
+    -- Snapshot EVERY pending (owner, key, state, gen) across all active owners
+    -- BEFORE invoking any callbacks so same-owner or cross-owner replacements
+    -- started during a callback never advance prematurely within this tick.
+    for owner, states in pairs(activeValueAnimationOwners) do
+        for key, st in pairs(states) do
+            totalCount = totalCount + 1
+            owners[totalCount] = owner
+            keys[totalCount] = key
+            snapStates[totalCount] = st
+            snapGens[totalCount] = st.gen
+        end
+    end
+
+    animTickState.inTick = true
+    for i = 1, totalCount do
+        local owner = owners[i]
+        local key = keys[i]
+        local snapState = snapStates[i]
+        local snapGen = snapGens[i]
+        owners[i] = nil
+        keys[i] = nil
+        snapStates[i] = nil
+        snapGens[i] = nil
+
+        local states = activeValueAnimationOwners[owner]
+        local state = states and states[key]
+        if state and state == snapState and state.gen == snapGen then
+            state.elapsed = math.min((state.elapsed or 0) + elapsed, state.duration)
+            local progress = (state.duration > 0) and (state.elapsed / state.duration) or 1
+            local value = state.fromValue + ((state.toValue - state.fromValue) * progress)
+            if state.onUpdate then
+                ns.SafeCall("bulkhead", state.onUpdate, owner, value, progress)
+            end
+            if states[key] == state and state.gen == snapGen and progress >= 1 then
+                states[key] = nil
+                if not next(states) then
+                    activeValueAnimationOwners[owner] = nil
+                end
+                if state.onFinish then
+                    ns.SafeCall("bulkhead", state.onFinish, owner, state.toValue)
+                end
+                RecycleAnimEntry(state)
+            elseif not next(states) then
+                activeValueAnimationOwners[owner] = nil
+            end
+        end
+    end
+    animTickState.inTick = false
+
+    if not next(activeValueAnimationOwners) then
+        self:SetScript("OnUpdate", nil)
+        if self.Hide then self.Hide(self) end
+    end
+end
 
 local function EnsureAnimationDriver()
     if animationDriver then return animationDriver end
     animationDriver = CreateFrame("Frame")
-    animationDriverOnUpdate = function(self, elapsed)
-        local anyActive = false
-        for owner, states in pairs(valueAnimationState) do
-            for key, state in pairs(states) do
-                state.elapsed = math.min((state.elapsed or 0) + elapsed, state.duration)
-                local progress = (state.duration > 0) and (state.elapsed / state.duration) or 1
-                local value = state.fromValue + ((state.toValue - state.fromValue) * progress)
-                if state.onUpdate then
-                    ns.SafeCall("bulkhead", state.onUpdate, owner, value, progress)
-                end
-                if progress >= 1 then
-                    states[key] = nil
-                    if state.onFinish then
-                        ns.SafeCall("bulkhead", state.onFinish, owner, state.toValue)
-                    end
-                else
-                    anyActive = true
-                end
-            end
-            if not next(states) then
-                valueAnimationState[owner] = nil
-            end
-        end
-        if not anyActive then
-            self:SetScript("OnUpdate", nil)
-        end
-    end
-    animationDriver:SetScript("OnUpdate", animationDriverOnUpdate)
+    if animationDriver.Hide then animationDriver:Hide() end
     return animationDriver
 end
 
 function UIKit.CancelValueAnimation(owner, key)
     local states = owner and valueAnimationState[owner]
     if not states then return end
-    states[key or "default"] = nil
-    if not next(states) then
-        valueAnimationState[owner] = nil
+    local animKey = key or "default"
+    local state = states[animKey]
+    if state then
+        states[animKey] = nil
+        RecycleAnimEntry(state)
     end
+    if not next(states) then
+        activeValueAnimationOwners[owner] = nil
+    end
+    ParkAnimationDriverIfIdle()
 end
 
 function UIKit.AnimateValue(owner, key, options)
@@ -465,18 +552,33 @@ function UIKit.AnimateValue(owner, key, options)
         valueAnimationState[owner] = states
     end
 
-    states[animKey] = {
-        fromValue = options.fromValue or 0,
-        toValue = options.toValue or 0,
-        duration = math.max(0, options.duration or 0.16),
-        elapsed = 0,
-        onUpdate = options.onUpdate,
-        onFinish = options.onFinish,
-    }
+    local state = states[animKey]
+    if not state then
+        local poolSize = #animEntryPool
+        if poolSize > 0 then
+            state = animEntryPool[poolSize]
+            animEntryPool[poolSize] = nil
+        else
+            state = {}
+        end
+        states[animKey] = state
+    end
+
+    state.fromValue = options.fromValue or 0
+    state.toValue = options.toValue or 0
+    state.duration = math.max(0, options.duration or 0.16)
+    state.elapsed = 0
+    state.onUpdate = options.onUpdate
+    state.onFinish = options.onFinish
+    state.gen = (state.gen or 0) + 1
+    activeValueAnimationOwners[owner] = states
 
     ns.SafeCall("bulkhead", options.onUpdate, owner, options.fromValue or 0, 0)
-    local driver = EnsureAnimationDriver()
-    driver:SetScript("OnUpdate", animationDriverOnUpdate)
+    if next(activeValueAnimationOwners) then
+        local driver = EnsureAnimationDriver()
+        driver:SetScript("OnUpdate", AnimationDriverOnUpdate)
+        if driver.Show then driver:Show() end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -496,8 +598,145 @@ local SMOOTH_SCROLL_SNAP = 0.3   -- scroll units: land exactly inside this band
 local DEFAULT_SCROLL_THUMB = { 1, 1, 1, 0.27 }
 local DEFAULT_SCROLL_TRACK = { 1, 1, 1, 0.02 }
 local smoothScrollState = (Helpers and Helpers.CreateStateTable and Helpers.CreateStateTable()) or setmetatable({}, { __mode = "k" })
+local smoothScrollDriverOwner = (Helpers and Helpers.CreateStateTable and Helpers.CreateStateTable()) or setmetatable({}, { __mode = "k" })
 local scrollBarRegistry = (Helpers and Helpers.CreateStateTable and Helpers.CreateStateTable()) or setmetatable({}, { __mode = "k" })
 local scrollBarAccentHooked = false
+
+local pendingRoundedRefreshes = {
+    roots = setmetatable({}, { __mode = "k" }),
+    listeners = setmetatable({}, { __mode = "k" }),
+    snap = {},
+    armed = false,
+}
+
+function UIKit.RegisterRoundedRefreshListener(frame, callback)
+    if not IsReadableTable(frame) then return end
+    pendingRoundedRefreshes.listeners[frame] = (type(callback) == "function") and callback or nil
+end
+
+local function RefreshRoundedSurfaceChildren(ok, ...)
+    if ok ~= true then return end
+    for i = 1, select("#", ...) do
+        local child = select(i, ...)
+        if IsReadableTable(child) then
+            UIKit.RefreshRoundedSurfaces(child)
+        end
+    end
+end
+
+function UIKit.RefreshRoundedSurfaces(root)
+    if not IsReadableTable(root) then return end
+    local okForb, forb = ns.SafeCallMethodIfPresent("secret-probe", root, "IsForbidden")
+    if okForb == false then return end
+    if okForb == true and (IsSecretProbe(forb) or forb) then return end -- @secret-policy: reject-secret-value
+    local listener = pendingRoundedRefreshes.listeners[root]
+    if listener then
+        ns.SafeCall("bulkhead", listener)
+    end
+    local okShown, shown = ns.SafeCallMethodIfPresent("secret-probe", root, "IsShown")
+    if okShown == false then return end
+    if okShown == true and (IsSecretProbe(shown) or not shown) then return end -- @secret-policy: reject-secret-value
+    local surface = rawget(root, "_quiRoundedSurface")
+    if IsReadableTable(surface) and surface.shown and surface.Refresh then
+        ns.SafeCallMethod("bulkhead", surface, "Refresh")
+    end
+    RefreshRoundedSurfaceChildren(ns.SafeCallMethodIfPresent("secret-probe", root, "GetChildren"))
+end
+
+local function FlushPendingRoundedRefreshes()
+    pendingRoundedRefreshes.armed = false
+    local roots = pendingRoundedRefreshes.roots
+    local snap = pendingRoundedRefreshes.snap
+    local count = 0
+    for root in pairs(roots) do
+        count = count + 1
+        snap[count] = root
+        roots[root] = nil
+    end
+    for i = 1, count do
+        local root = snap[i]
+        snap[i] = nil
+        UIKit.RefreshRoundedSurfaces(root)
+    end
+end
+
+function UIKit.ScheduleRefreshRoundedSurfaces(root)
+    if not IsReadableTable(root) then return end
+    local timer = _G.C_Timer
+    if timer and timer.After then
+        pendingRoundedRefreshes.roots[root] = true
+        if not pendingRoundedRefreshes.armed then
+            pendingRoundedRefreshes.armed = true
+            timer.After(0, FlushPendingRoundedRefreshes)
+        end
+    else
+        UIKit.RefreshRoundedSurfaces(root)
+    end
+end
+
+if type(_G.hooksecurefunc) == "function" then
+    local panelSlots = { "left", "center", "right", "doublewide" }
+    local function ScheduleOpenUIPanelsRefresh(currentFrame)
+        if IsReadableTable(currentFrame) then
+            UIKit.ScheduleRefreshRoundedSurfaces(currentFrame)
+        end
+        local getPanel = _G.GetUIPanel
+        if type(getPanel) == "function" then
+            for i = 1, #panelSlots do
+                local panel = getPanel(panelSlots[i])
+                if IsReadableTable(panel) then
+                    UIKit.ScheduleRefreshRoundedSurfaces(panel)
+                end
+            end
+        end
+    end
+    if type(_G.UpdateUIPanelPositions) == "function" then
+        _G.hooksecurefunc("UpdateUIPanelPositions", ScheduleOpenUIPanelsRefresh)
+    end
+    if type(_G.UpdateScaleForFitForOpenPanels) == "function" then
+        _G.hooksecurefunc("UpdateScaleForFitForOpenPanels", ScheduleOpenUIPanelsRefresh)
+    end
+    if type(_G.ShowUIPanel) == "function" then
+        _G.hooksecurefunc("ShowUIPanel", function() ScheduleOpenUIPanelsRefresh() end)
+    end
+    if type(_G.HideUIPanel) == "function" then
+        _G.hooksecurefunc("HideUIPanel", function() ScheduleOpenUIPanelsRefresh() end)
+    end
+end
+
+local function RefreshScrollChildRoundedSurfaces(scrollFrame)
+    if not IsReadableTable(scrollFrame) then return end
+    local okForb, forb = ns.SafeCallMethodIfPresent("secret-probe", scrollFrame, "IsForbidden")
+    if okForb == false then return end
+    if okForb == true and (IsSecretProbe(forb) or forb) then return end -- @secret-policy: reject-secret-value
+    local okShown, shown = ns.SafeCallMethodIfPresent("secret-probe", scrollFrame, "IsShown")
+    if okShown == false then return end
+    if okShown == true and (IsSecretProbe(shown) or not shown) then return end -- @secret-policy: reject-secret-value
+    local okChild, child = ns.SafeCallMethodIfPresent("secret-probe", scrollFrame, "GetScrollChild")
+    if okChild == true and IsReadableTable(child) then
+        UIKit.RefreshRoundedSurfaces(child)
+    end
+end
+
+local function OnSmoothScrollTick(driver, elapsed)
+    local ctl = smoothScrollDriverOwner[driver]
+    if ctl then ctl:Tick(elapsed) end
+end
+
+local function OnSmoothScrollWheel(scrollFrame, delta)
+    local ctl = smoothScrollState[scrollFrame]
+    if ctl then ctl:OnWheel(delta) end
+end
+
+local function OnSmoothScrollHide(scrollFrame)
+    local ctl = smoothScrollState[scrollFrame]
+    if ctl then ctl:Cancel() end
+end
+
+local function OnSmoothScrollRangeChanged(scrollFrame)
+    local ctl = smoothScrollState[scrollFrame]
+    if ctl then ctl:Refresh() end
+end
 
 local function SafeNumber(value, fallback)
     if Helpers and Helpers.SafeToNumber then
@@ -546,7 +785,9 @@ end
 
 function SmoothScroll:Write(value, settled)
     self.lastWrite = value
+    self.writing = true
     self.frame:SetVerticalScroll(value)
+    self.writing = nil
     local listeners = self.listeners
     for i = 1, #listeners do
         ns.SafeCall("bulkhead", listeners[i], self.frame, value, settled)
@@ -557,6 +798,7 @@ function SmoothScroll:Cancel()
     self.target = nil
     self.active = false
     self.lastWrite = nil
+    self.driver:SetScript("OnUpdate", nil)
     self.driver:Hide()
 end
 
@@ -574,7 +816,7 @@ function SmoothScroll:GetOffset()
     return ReadScrollOffset(self.frame)
 end
 
-function SmoothScroll:ScrollTo(value, instant)
+function SmoothScroll:ScrollTo(value, instant, skipSurfaceRefresh)
     local range, px = self:PixelRange()
     value = floor(SafeNumber(value, 0) / px + 0.5) * px
     if value > range then value = range end
@@ -582,12 +824,16 @@ function SmoothScroll:ScrollTo(value, instant)
     if instant then
         self:Cancel()
         self:Write(value, true)
+        if not skipSurfaceRefresh then
+            RefreshScrollChildRoundedSurfaces(self.frame)
+        end
         return value
     end
     self.target = value
     if not self.active then
         self.active = true
         self.lastWrite = nil   -- fresh start: the first tick reads the live offset
+        self.driver:SetScript("OnUpdate", OnSmoothScrollTick)
         self.driver:Show()
     end
     return value
@@ -654,7 +900,10 @@ end
 -- a settle from a foreign write), then stop unless a listener re-targeted.
 function SmoothScroll:Land(target)
     self:Write(target, true)
-    if self.target == target then self:Cancel() end
+    if self.target == target then
+        self:Cancel()
+        RefreshScrollChildRoundedSurfaces(self.frame)
+    end
 end
 
 -- Content changed: keep an in-flight target inside the new range, or pull a
@@ -730,13 +979,14 @@ function UIKit.AttachSmoothScroll(scrollFrame, opts)
     -- resume an old animation.
     local driver = CreateFrame("Frame", nil, scrollFrame)
     driver:Hide()
-    driver:SetScript("OnUpdate", function(_, elapsed) ctl:Tick(elapsed) end)
+    smoothScrollDriverOwner[driver] = ctl
+    driver:SetScript("OnUpdate", OnSmoothScrollTick)
     ctl.driver = driver
 
     scrollFrame:EnableMouseWheel(true)
-    scrollFrame:SetScript("OnMouseWheel", function(_, delta) ctl:OnWheel(delta) end)
-    scrollFrame:HookScript("OnHide", function() ctl:Cancel() end)
-    scrollFrame:HookScript("OnScrollRangeChanged", function() ctl:Refresh() end)
+    scrollFrame:SetScript("OnMouseWheel", OnSmoothScrollWheel)
+    scrollFrame:HookScript("OnHide", OnSmoothScrollHide)
+    scrollFrame:HookScript("OnScrollRangeChanged", OnSmoothScrollRangeChanged)
 
     smoothScrollState[scrollFrame] = ctl
     return ctl
@@ -871,7 +1121,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
     local function WriteDirect(value)
         local ctl = smoothScrollState[scrollFrame]
         if ctl then
-            ctl:ScrollTo(value, true)
+            ctl:ScrollTo(value, true, true)
         else
             local range = Range()
             if value > range then value = range end
@@ -885,6 +1135,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
         if not dragging then return end
         dragging = false
         hit:SetScript("OnUpdate", nil)
+        RefreshScrollChildRoundedSurfaces(scrollFrame)
     end
 
     local function DragTick()
@@ -1068,9 +1319,21 @@ end
 
 function UIKit.UpdateBorderLines(frame, sizePixels, r, g, b, a, hide)
     if frame._quiRoundedSurface then
-        for _, texture in pairs(frame._quiRoundedSurface.border) do
-            texture:SetVertexColor(r or 0, g or 0, b or 0, a or 1)
-            texture:SetShown(not hide and (sizePixels or 1) > 0)
+        local rounded = frame._quiRoundedSurface
+        local showBorder = not hide and (sizePixels or 1) > 0
+        local cr, cg, cb, ca = SafeColorChannel(r, 0), SafeColorChannel(g, 0), SafeColorChannel(b, 0), SafeColorChannel(a, 1)
+        if rounded.SetBorderColor then
+            rounded:SetBorderColor(cr, cg, cb, ca)
+        else
+            for _, texture in pairs(rounded.border) do
+                texture:SetVertexColor(cr, cg, cb, ca)
+            end
+        end
+        if rounded.borderShown ~= showBorder then
+            rounded.borderShown = showBorder
+            for _, texture in pairs(rounded.border) do
+                texture:SetShown(showBorder)
+            end
         end
         return
     end
@@ -1082,12 +1345,14 @@ function UIKit.UpdateBorderLines(frame, sizePixels, r, g, b, a, hide)
     if not state then return end
 
     local newSize = sizePixels or state.sizePixels or 1
-    local newR, newG, newB, newA = r or 0, g or 0, b or 0, a or 1
+    local newR, newG, newB, newA = SafeColorChannel(r, 0), SafeColorChannel(g, 0), SafeColorChannel(b, 0), SafeColorChannel(a, 1)
     local newHidden = hide or (newSize or 0) <= 0
     local color = state.color
+    local hasSecretColor = IsSecretProbe(newR) or IsSecretProbe(newG)
+        or IsSecretProbe(newB) or IsSecretProbe(newA)
     local sameSize = state.sizePixels == newSize
     local sameHidden = state.hidden == newHidden
-    if sameSize and sameHidden and color
+    if not hasSecretColor and not state.hasSecretColor and sameSize and sameHidden and color
         and color[1] == newR
         and color[2] == newG
         and color[3] == newB
@@ -1096,6 +1361,7 @@ function UIKit.UpdateBorderLines(frame, sizePixels, r, g, b, a, hide)
     end
 
     state.sizePixels = newSize
+    state.hasSecretColor = hasSecretColor
     if not color then
         color = {}
         state.color = color
@@ -1129,8 +1395,20 @@ end
 function UIKit.CreateRoundedSurface(frame, opts)
     opts = opts or {}
     local surface = frame._quiRoundedSurface
+    local isNewSurface = not surface
     if not surface then
-        surface = {frame = frame, fill = {}, border = {}, shown = true}
+        local function isSecret(v)
+            local fn = Helpers and Helpers.IsSecretValue
+            if fn then return fn(v) end
+            return issecretvalue ~= nil and issecretvalue(v) or false
+        end
+        local function isColorTable(tbl)
+            if isSecret(tbl) then return false end -- @secret-policy: reject-secret-value
+            if type(tbl) ~= "table" then return false end
+            if canaccesstable and not canaccesstable(tbl) then return false end
+            return true
+        end
+        surface = {frame = frame, fill = {}, border = {}, shown = true, borderShown = true, _isColorTable = isColorTable}
         frame._quiRoundedSurface = surface
         local path = Helpers.AssetPath .. "appearance\\RoundedSurfaceStrokes.tga"
         for _, name in ipairs({"center", "left", "right", "tl", "tr", "bl", "br"}) do
@@ -1148,7 +1426,12 @@ function UIKit.CreateRoundedSurface(frame, opts)
         local background = {alpha = 1}
         surface.background = background
         function background:SetAlpha(alpha)
-            self.alpha = alpha
+            if isSecret(alpha) then
+                self.alpha = nil -- @secret-policy: passthrough-invalidate-cache
+            else
+                if self.alpha ~= nil and not isSecret(self.alpha) and self.alpha == alpha then return end
+                self.alpha = alpha
+            end
             for _, texture in pairs(surface.fill) do texture:SetAlpha(alpha) end
         end
         function background:GetAlpha() return self.alpha end
@@ -1160,51 +1443,88 @@ function UIKit.CreateRoundedSurface(frame, opts)
         end
         function background:IsShown() return surface.fill.center:IsShown() end
         function background:SetVertexColor(r, g, b, a)
-            self.color = {r, g, b, a or 1}
-            for _, texture in pairs(surface.fill) do texture:SetVertexColor(r, g, b, a or 1) end
+            if isSecret(r) or isSecret(g) or isSecret(b) or isSecret(a) then
+                self.color = nil -- @secret-policy: passthrough-invalidate-cache
+                for _, texture in pairs(surface.fill) do texture:SetVertexColor(r, g, b, a) end
+                return
+            end
+            local alpha = a or 1
+            local c = self.color
+            if c and c[1] == r and c[2] == g and c[3] == b and c[4] == alpha then return end
+            if c then
+                c[1], c[2], c[3], c[4] = r, g, b, alpha
+            else
+                self.color = {r, g, b, alpha}
+            end
+            for _, texture in pairs(surface.fill) do texture:SetVertexColor(r, g, b, alpha) end
         end
         background.SetColorTexture = background.SetVertexColor
-        function background:GetVertexColor() return unpack(self.color) end
+        function background:GetVertexColor()
+            if not self.color then return nil end
+            return unpack(self.color)
+        end
+        function surface:SetBorderColor(r, g, b, a)
+            if isSecret(r) or isSecret(g) or isSecret(b) or isSecret(a) then
+                self.borderColor = nil -- @secret-policy: passthrough-invalidate-cache
+                for _, texture in pairs(self.border) do texture:SetVertexColor(r, g, b, a) end
+                return
+            end
+            local alpha = a or 1
+            local c = self.borderColor
+            if c and c[1] == r and c[2] == g and c[3] == b and c[4] == alpha then return end
+            if c then
+                c[1], c[2], c[3], c[4] = r, g, b, alpha
+            else
+                self.borderColor = {r, g, b, alpha}
+            end
+            for _, texture in pairs(self.border) do texture:SetVertexColor(r, g, b, alpha) end
+        end
         function surface:SetColors(border, bg)
-            self.background:SetVertexColor(unpack(bg))
-            for _, texture in pairs(self.border) do texture:SetVertexColor(unpack(border)) end
+            if isColorTable(bg) then
+                self.background:SetVertexColor(bg[1], bg[2], bg[3], bg[4])
+            end
+            if isColorTable(border) then
+                self:SetBorderColor(border[1], border[2], border[3], border[4])
+            end
         end
         function surface:Hide()
             self.shown = false
-            for _, regions in ipairs({self.fill, self.border}) do
-                for _, texture in pairs(regions) do texture:Hide() end
-            end
+            self.borderShown = false
+            for _, texture in pairs(self.fill) do texture:Hide() end
+            for _, texture in pairs(self.border) do texture:Hide() end
         end
         function surface:Show()
             self.shown = true
-            for _, regions in ipairs({self.fill, self.border}) do
-                for _, texture in pairs(regions) do texture:Show() end
-            end
+            self.borderShown = true
+            for _, texture in pairs(self.fill) do texture:Show() end
+            for _, texture in pairs(self.border) do texture:Show() end
             self:Refresh()
         end
+        local abs = math.abs
         local offsets = { left = 0, right = 0, top = 0, bottom = 0 }
-        local corners = {{"tl", "TOPLEFT", false, false}, {"tr", "TOPRIGHT", true, false},
-            {"bl", "BOTTOMLEFT", false, true}, {"br", "BOTTOMRIGHT", true, true}}
-        local function Aligned(point, x, y)
-            return x + (point:find("LEFT") and offsets.left or offsets.right),
-                y + (point:find("TOP") and offsets.top or offsets.bottom)
-        end
-        local function Corner(texture, point, tile, flipX, flipY, geometryChanged)
+        local function UpdateCorner(texture, point, tile, flipX, flipY, ox, oy, geometryChanged, texChanged, cornerSizeChanged, pointChanged)
             if geometryChanged then
                 texture:ClearAllPoints()
+            end
+            if cornerSizeChanged then
                 texture:SetSize(surface.cornerSize, surface.cornerSize)
+            end
+            if texChanged then
                 local radius = surface.resolvedRadius
-                local l, right = (tile % 64) / 64, (tile % 64) / 64 + radius / 2048
+                local l = (tile % 64) / 64
+                local right = l + radius / 2048
                 local topUV = floor(tile / 64) / 4
                 local bottomUV = topUV + radius / 128
                 texture:SetTexCoord(flipX and right or l, flipX and l or right, flipY and bottomUV or topUV, flipY and topUV or bottomUV)
             end
-            texture:SetPoint(point, frame, point, Aligned(point, 0, 0))
+            if pointChanged then
+                texture:SetPoint(point, frame, point, ox, oy)
+            end
         end
-        local function Rect(texture, first, second, x1, y1, x2, y2, geometryChanged)
+        local function UpdateRect(texture, first, x1, y1, firstChanged, second, x2, y2, secondChanged, geometryChanged)
             if geometryChanged then texture:ClearAllPoints() end
-            texture:SetPoint(first, frame, first, Aligned(first, x1, y1))
-            texture:SetPoint(second, frame, second, Aligned(second, x2, y2))
+            if firstChanged then texture:SetPoint(first, frame, first, x1, y1) end
+            if secondChanged then texture:SetPoint(second, frame, second, x2, y2) end
         end
         local function GetPosition()
             if frame.IsAnchoringRestricted then
@@ -1243,47 +1563,96 @@ function UIKit.CreateRoundedSurface(frame, opts)
                 db = Round(bottom / px) * px - bottom
                 dt = Round((bottom + height) / px) * px - bottom - height
             end
+            local fillTexChanged = self.resolvedRadius ~= radius
+            local borderTexChanged = fillTexChanged or self.stroke ~= stroke
+            local cornerSizeChanged = self.cornerSize ~= r
+            local edgeSizeChanged = self.edgeSize ~= edge
             local geometryChanged = self.pixelSize ~= px or self.width ~= width or self.height ~= height
-                or self.resolvedRadius ~= radius or self.stroke ~= stroke
-            if not geometryChanged and offsets.left == dl and offsets.right == dr and offsets.top == dt and offsets.bottom == db then return end
+                or borderTexChanged
+            local leftChanged = geometryChanged or abs(offsets.left - dl) >= 1e-7
+            local rightChanged = geometryChanged or abs(offsets.right - dr) >= 1e-7
+            local topChanged = geometryChanged or abs(offsets.top - dt) >= 1e-7
+            local bottomChanged = geometryChanged or abs(offsets.bottom - db) >= 1e-7
+            if not (leftChanged or rightChanged or topChanged or bottomChanged) then return end
             offsets.left, offsets.right, offsets.top, offsets.bottom = dl, dr, dt, db
             self.pixelSize, self.width, self.height = px, width, height
-            self.resolvedRadius, self.stroke, self.cornerSize = radius, stroke, r
-            for _, entry in ipairs(corners) do
-                Corner(self.fill[entry[1]], entry[2], radius - 1, entry[3], entry[4], geometryChanged)
-                Corner(self.border[entry[1]], entry[2], radius - 1 + stroke * 16, entry[3], entry[4], geometryChanged)
-            end
-            Rect(self.fill.center, "TOPLEFT", "BOTTOMRIGHT", r, 0, -r, 0, geometryChanged)
-            Rect(self.fill.left, "TOPLEFT", "BOTTOMLEFT", 0, -r, 0, r, geometryChanged)
-            Rect(self.fill.right, "TOPRIGHT", "BOTTOMRIGHT", 0, -r, 0, r, geometryChanged)
-            Rect(self.border.top, "TOPLEFT", "TOPRIGHT", r, 0, -r, 0, geometryChanged)
-            Rect(self.border.bottom, "BOTTOMLEFT", "BOTTOMRIGHT", r, 0, -r, 0, geometryChanged)
-            Rect(self.border.left, "TOPLEFT", "BOTTOMLEFT", 0, -r, 0, r, geometryChanged)
-            Rect(self.border.right, "TOPRIGHT", "BOTTOMRIGHT", 0, -r, 0, r, geometryChanged)
-            if geometryChanged then
+            self.resolvedRadius, self.stroke, self.cornerSize, self.edgeSize = radius, stroke, r, edge
+
+            local tlChanged = leftChanged or topChanged
+            local trChanged = rightChanged or topChanged
+            local blChanged = leftChanged or bottomChanged
+            local brChanged = rightChanged or bottomChanged
+            local fillTile = radius - 1
+            local borderTile = fillTile + stroke * 16
+
+            UpdateCorner(self.fill.tl, "TOPLEFT", fillTile, false, false, dl, dt, geometryChanged, fillTexChanged, cornerSizeChanged, tlChanged)
+            UpdateCorner(self.border.tl, "TOPLEFT", borderTile, false, false, dl, dt, geometryChanged, borderTexChanged, cornerSizeChanged, tlChanged)
+            UpdateCorner(self.fill.tr, "TOPRIGHT", fillTile, true, false, dr, dt, geometryChanged, fillTexChanged, cornerSizeChanged, trChanged)
+            UpdateCorner(self.border.tr, "TOPRIGHT", borderTile, true, false, dr, dt, geometryChanged, borderTexChanged, cornerSizeChanged, trChanged)
+            UpdateCorner(self.fill.bl, "BOTTOMLEFT", fillTile, false, true, dl, db, geometryChanged, fillTexChanged, cornerSizeChanged, blChanged)
+            UpdateCorner(self.border.bl, "BOTTOMLEFT", borderTile, false, true, dl, db, geometryChanged, borderTexChanged, cornerSizeChanged, blChanged)
+            UpdateCorner(self.fill.br, "BOTTOMRIGHT", fillTile, true, true, dr, db, geometryChanged, fillTexChanged, cornerSizeChanged, brChanged)
+            UpdateCorner(self.border.br, "BOTTOMRIGHT", borderTile, true, true, dr, db, geometryChanged, borderTexChanged, cornerSizeChanged, brChanged)
+
+            UpdateRect(self.fill.center, "TOPLEFT", r + dl, dt, tlChanged, "BOTTOMRIGHT", -r + dr, db, brChanged, geometryChanged)
+            UpdateRect(self.fill.left, "TOPLEFT", dl, -r + dt, tlChanged, "BOTTOMLEFT", dl, r + db, blChanged, geometryChanged)
+            UpdateRect(self.fill.right, "TOPRIGHT", dr, -r + dt, trChanged, "BOTTOMRIGHT", dr, r + db, brChanged, geometryChanged)
+            UpdateRect(self.border.top, "TOPLEFT", r + dl, dt, tlChanged, "TOPRIGHT", -r + dr, dt, trChanged, geometryChanged)
+            UpdateRect(self.border.bottom, "BOTTOMLEFT", r + dl, db, blChanged, "BOTTOMRIGHT", -r + dr, db, brChanged, geometryChanged)
+            UpdateRect(self.border.left, "TOPLEFT", dl, -r + dt, tlChanged, "BOTTOMLEFT", dl, r + db, blChanged, geometryChanged)
+            UpdateRect(self.border.right, "TOPRIGHT", dr, -r + dt, trChanged, "BOTTOMRIGHT", dr, r + db, brChanged, geometryChanged)
+
+            if cornerSizeChanged then
                 self.fill.left:SetWidth(r)
                 self.fill.right:SetWidth(r)
+            end
+            if edgeSizeChanged then
                 self.border.top:SetHeight(edge)
                 self.border.bottom:SetHeight(edge)
                 self.border.left:SetWidth(edge)
                 self.border.right:SetWidth(edge)
             end
         end
-        if frame.HookScript then
-            frame:HookScript("OnSizeChanged", function() surface:Refresh() end)
-            frame:HookScript("OnShow", function() surface:Refresh() end)
+        function surface:EnablePositionTracking()
+            self._trackingPosition = true
+            if self._positionHookInstalled or not frame.HookScript then return end
+            self._positionHookInstalled = true
             frame:HookScript("OnUpdate", function()
-                if not surface.shown or (Helpers.CanAccessFrame and not Helpers.CanAccessFrame(frame)) then return end
+                if not surface._trackingPosition or not surface.shown or (Helpers.CanAccessFrame and not Helpers.CanAccessFrame(frame)) then return end
                 local left, bottom = GetPosition()
                 if surface.refreshPending or left ~= surface.left or bottom ~= surface.bottom then surface:Refresh() end
             end)
         end
+        if frame.HookScript then
+            frame:HookScript("OnSizeChanged", function() surface:Refresh() end)
+            frame:HookScript("OnShow", function() surface:Refresh() end)
+        end
         UIKit.RegisterScaleRefresh(frame, "roundedSurface", function() surface:Refresh() end)
+    end
+    if opts.trackPosition == true and surface.EnablePositionTracking then
+        surface:EnablePositionTracking()
+    elseif opts.trackPosition == false then
+        surface._trackingPosition = false
     end
     surface.radius = opts.radius or surface.radius or 8
     surface.borderPixels = opts.borderPixels or surface.borderPixels or 1
-    surface:SetColors(opts.borderColor or {0.3, 0.36, 0.39, 0.5}, opts.bgColor or {0.12, 0.15, 0.18, 1})
+    local isColorTable = surface._isColorTable
+    local borderColor = opts.borderColor
+    if isColorTable(borderColor) then
+        surface:SetBorderColor(borderColor[1], borderColor[2], borderColor[3], borderColor[4])
+    else
+        surface:SetBorderColor(0.3, 0.36, 0.39, 0.5)
+    end
+    local bgColor = opts.bgColor
+    if isColorTable(bgColor) then
+        surface.background:SetVertexColor(bgColor[1], bgColor[2], bgColor[3], bgColor[4])
+    else
+        surface.background:SetVertexColor(0.12, 0.15, 0.18, 1)
+    end
     surface:Refresh()
+    if isNewSurface and surface.left == nil and surface.bottom == nil and _G.C_Timer and _G.C_Timer.After and UIKit.ScheduleRefreshRoundedSurfaces then
+        UIKit.ScheduleRefreshRoundedSurfaces(frame)
+    end
     return surface
 end
 
@@ -1709,6 +2078,9 @@ function UIKit.CreateButton(parent, opts)
     if button.SetMotionScriptsWhileDisabled then button:SetMotionScriptsWhileDisabled(true) end
 
     local rounded = opts.radius and UIKit.CreateRoundedSurface(button, { radius = opts.radius })
+    if rounded then
+        UIKit.ScheduleRefreshRoundedSurfaces(button)
+    end
     local hoverBg
     if rounded then
         hoverBg = rounded.background
@@ -2058,10 +2430,14 @@ function UIKit.CreateTabButton(parent, opts)
 
     local surface = UIKit.CreateRoundedSurface(btn, {radius = opts.radius or 5})
     function btn:SetBackdropColor(r, g, b, a)
-        surface.background:SetColorTexture(r, g, b, a or 1)
+        surface.background:SetColorTexture(r, g, b, a)
     end
     function btn:SetBackdropBorderColor(r, g, b, a)
-        surface:SetColors({r, g, b, a or 1}, {surface.background:GetVertexColor()})
+        if surface.SetBorderColor then
+            surface:SetBorderColor(r, g, b, a)
+        else
+            surface:SetColors({r, g, b, a}, {surface.background:GetVertexColor()})
+        end
     end
 
     local function chrome(field, fallback)
@@ -2295,6 +2671,8 @@ function SkinBase.GetPixelSize(frame, default)
     return default or 1
 end
 
+UIKit.GetPixelSize = SkinBase.GetPixelSize
+
 local function RefreshExpandedPixelPoints(region)
     local data = expandedPointData[region]
     if not data or not data.relativeTo then return end
@@ -2495,6 +2873,7 @@ function SkinBase.ApplyChromeBackdrop(frame, opts)
     if not frame then return nil end
     opts = opts or {}
     if opts.radius then SkinBase.SetFrameData(frame, "chromeRadius", opts.radius) end
+    if opts.trackPosition ~= nil then SkinBase.SetFrameData(frame, "chromeTrackPosition", opts.trackPosition and true or false) end
     local palette = opts.palette or SkinBase.GetChromePalette(opts)
     local borderColor = ResolveChromeColor(opts.borderColor, palette.border, 1)
     local bgColor = ResolveChromeColor(opts.bgColor, palette.bg, 0.95)
@@ -2634,12 +3013,12 @@ end
 
 local function SetTextureColor(texture, file, r, g, b, a)
     if texture then
-        local colorA = a == nil and 1 or a
+        local cr, cg, cb, ca = SafeColorChannel(r, 1), SafeColorChannel(g, 1), SafeColorChannel(b, 1), SafeColorChannel(a, 1)
         if file == DEFAULT_BACKDROP_TEXTURE and texture.SetColorTexture then
-            texture:SetColorTexture(r or 1, g or 1, b or 1, colorA)
+            texture:SetColorTexture(cr, cg, cb, ca)
             UIKit.DisablePixelSnap(texture)
         else
-            texture:SetVertexColor(r or 1, g or 1, b or 1, colorA)
+            texture:SetVertexColor(cr, cg, cb, ca)
         end
     end
 end
@@ -2647,7 +3026,9 @@ end
 local function ManualSetBackdropColor(self, r, g, b, a)
     self._quiBgR, self._quiBgG, self._quiBgB, self._quiBgA = r, g, b, a
     local rounded = self._quiRoundedSurface
-    if rounded and SkinBase.GetFrameData(self, "chromeRadius") then rounded.background:SetVertexColor(r, g, b, a or 1) end
+    if rounded and SkinBase.GetFrameData(self, "chromeRadius") then
+        rounded.background:SetVertexColor(r, g, b, SafeColorChannel(a, 1))
+    end
     local data = manualBackdropData[self]
     if data then
         SetTextureColor(data.bg, data.bgFile, r, g, b, a)
@@ -2658,7 +3039,12 @@ local function ManualSetBackdropBorderColor(self, r, g, b, a)
     self._quiBorderR, self._quiBorderG, self._quiBorderB, self._quiBorderA = r, g, b, a
     local rounded = self._quiRoundedSurface
     if rounded and SkinBase.GetFrameData(self, "chromeRadius") then
-        for _, texture in pairs(rounded.border) do texture:SetVertexColor(r, g, b, a or 1) end
+        local ca = SafeColorChannel(a, 1)
+        if rounded.SetBorderColor then
+            rounded:SetBorderColor(r, g, b, ca)
+        else
+            for _, texture in pairs(rounded.border) do texture:SetVertexColor(r, g, b, ca) end
+        end
     end
     local data = manualBackdropData[self]
     if data then
@@ -2794,6 +3180,7 @@ local function RefreshPixelBackdrop(frame)
             borderPixels = data.borderPixels,
             bgColor = data.withBackground and (bgColor or { 0, 0, 0, 0 }) or { 0, 0, 0, 0 },
             borderColor = borderColor or { 0, 0, 0, 0 },
+            trackPosition = SkinBase.GetFrameData(frame, "chromeTrackPosition") == true,
         })
         if not surface.shown then surface:Show() end
     elseif frame._quiRoundedSurface then
@@ -3653,52 +4040,290 @@ function SkinBase.IsAddOnFullyLoaded(addonName)
     return loadedOrLoading == true
 end
 
-function SkinBase.DeferUntilShown(frame, callback)
+local deferredShownFrames = setmetatable({}, { __mode = "k" })
+
+function SkinBase.DeferUntilShown(frame, callback, opts)
+    local deferInCombat = opts and opts.deferInCombat == true
     local state = SkinBase.GetFrameData(frame, "deferredUntilShown")
+    local function flushPending()
+        if not frame:IsShown() then return end
+        -- Live disable: retain pending callbacks so re-enabling skinning
+        -- later still skins the frame on its next show (or live FlushDeferredShown).
+        if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
+        local inCombat = InCombatLockdown and InCombatLockdown()
+        local list = {}
+        local order = state.order
+        local stillWaiting = false
+        for i = 1, #order do
+            local pending = order[i]
+            local cfg = state.pending[pending]
+            if cfg ~= nil then
+                if not (inCombat and cfg == "combat") then
+                    list[#list + 1] = { fn = pending, cfg = cfg }
+                else
+                    stillWaiting = true
+                    if SkinBase.DeferOutOfCombat then
+                        SkinBase.DeferOutOfCombat(state, flushPending)
+                    end
+                end
+            end
+        end
+        for i = 1, #list do
+            local item = list[i]
+            state.pending[item.fn] = nil
+            local res = item.fn()
+            if res == false then
+                state.pending[item.fn] = item.cfg
+                stillWaiting = true
+            end
+        end
+        if not stillWaiting and next(state.pending) == nil then
+            deferredShownFrames[frame] = nil
+        end
+    end
+
+    local entryFlag = deferInCombat and "combat" or true
     if frame:IsShown() then
+        if deferInCombat and InCombatLockdown and InCombatLockdown() then
+            if not state then
+                state = { pending = {}, order = {}, inOrder = {}, flush = flushPending }
+                SkinBase.SetFrameData(frame, "deferredUntilShown", state)
+                frame:HookScript("OnShow", flushPending)
+            end
+            if not state.inOrder[callback] then
+                state.inOrder[callback] = true
+                state.order[#state.order + 1] = callback
+            end
+            state.pending[callback] = entryFlag
+            deferredShownFrames[frame] = state.flush
+            if SkinBase.DeferOutOfCombat then
+                SkinBase.DeferOutOfCombat(state, state.flush)
+            end
+            return true
+        end
         if state then state.pending[callback] = nil end
         return false
     end
     if not state then
-        state = { pending = {} }
+        state = { pending = {}, order = {}, inOrder = {}, flush = flushPending }
         SkinBase.SetFrameData(frame, "deferredUntilShown", state)
-        frame:HookScript("OnShow", function()
-            if not frame:IsShown() then return end
-            for pending in pairs(state.pending) do
-                state.pending[pending] = nil
-                pending()
-            end
-        end)
+        frame:HookScript("OnShow", flushPending)
     end
-    state.pending[callback] = true
+    if not state.inOrder[callback] then
+        state.inOrder[callback] = true
+        state.order[#state.order + 1] = callback
+    end
+    state.pending[callback] = entryFlag
+    deferredShownFrames[frame] = state.flush
     return true
 end
 
-function SkinBase.OnAddOnLoaded(addonName, callback, delay)
-    delay = delay or 0
-    local function fire()
-        if ns.RunAfterFirstFrame then
-            ns.RunAfterFirstFrame(callback, delay)
-        elseif delay > 0 then
-            C_Timer.After(delay, callback)
-        else
+function SkinBase.FlushDeferredShown()
+    local snapshot = {}
+    for frame, flush in pairs(deferredShownFrames) do
+        if frame and frame.IsShown and frame:IsShown() and type(flush) == "function" then
+            snapshot[#snapshot + 1] = flush
+        end
+    end
+    for i = 1, #snapshot do
+        snapshot[i]()
+    end
+end
+
+do
+    local addonLoadedWatcher = nil
+    local addonLoadedListeners = {}
+    local addonLoadedListening = false
+
+    local function GetActiveProfile()
+        local getCore = Helpers and Helpers.GetCore
+        if getCore then
+            local core = getCore()
+            if core and core.db and core.db.profile then
+                return core.db.profile
+            end
+        end
+        local qui = _G.QUI
+        return qui and qui.db and qui.db.profile
+    end
+
+    local function IsGeneralFlagEnabled(profile, key, defaultOn)
+        local general = profile and profile.general
+        if not general then
+            return defaultOn == true
+        end
+        local val = general[key]
+        if val == nil then
+            return defaultOn == true
+        end
+        return val and true or false
+    end
+
+    function SkinBase.EvaluateSettingGate(gate, profile)
+        if gate == nil then
+            return true
+        end
+        local gateType = type(gate)
+        if gateType == "function" then
+            return gate(profile) and true or false
+        elseif gateType == "string" then
+            return IsGeneralFlagEnabled(profile, gate, false)
+        elseif gateType == "table" then
+            if type(gate.key) == "string" then
+                return IsGeneralFlagEnabled(profile, gate.key, gate.defaultOn == true)
+            end
+            for i = 1, #gate do
+                if SkinBase.EvaluateSettingGate(gate[i], profile) then
+                    return true
+                end
+            end
+            return false
+        end
+        return true
+    end
+
+    local function IsStandaloneCallbackEnabled(opts)
+        if (not opts or opts.gateSkinning ~= false) and ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then
+            return false
+        end
+        if opts and opts.settingKey ~= nil then
+            local profile = GetActiveProfile()
+            if profile and not SkinBase.EvaluateSettingGate(opts.settingKey, profile) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function DispatchAddonCallback(callback, delay, opts)
+        if type(callback) ~= "function" then return end
+        if not IsStandaloneCallbackEnabled(opts) then return end
+
+        local schedule
+        local function run()
+            if not IsStandaloneCallbackEnabled(opts) then return end
+            if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+                SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+                return
+            end
             callback()
         end
-    end
-
-    if SkinBase.IsAddOnFullyLoaded(addonName) then
-        fire()
-        return
-    end
-
-    local watcher = CreateFrame("Frame")
-    watcher:RegisterEvent("ADDON_LOADED")
-    watcher:SetScript("OnEvent", function(self, _, name)
-        if name == addonName then
-            self:UnregisterEvent("ADDON_LOADED")
-            fire()
+        schedule = function()
+            if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+                SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+                return
+            end
+            delay = delay or 0
+            if ns.RunAfterFirstFrame then
+                ns.RunAfterFirstFrame(run, delay)
+            elseif delay > 0 then
+                C_Timer.After(delay, run)
+            else
+                run()
+            end
         end
-    end)
+        if opts and opts.deferInCombat and InCombatLockdown and InCombatLockdown() then
+            SkinBase.DeferOutOfCombat(opts.combatKey or callback, schedule)
+            return
+        end
+        schedule()
+    end
+
+    local function EnsureAddonLoadedWatcher()
+        if addonLoadedWatcher then return addonLoadedWatcher end
+        addonLoadedWatcher = CreateFrame("Frame")
+        addonLoadedWatcher:SetScript("OnEvent", function(self, _, name)
+            local list = addonLoadedListeners[name]
+            if not list then return end
+            addonLoadedListeners[name] = nil
+            if next(addonLoadedListeners) == nil and addonLoadedListening then
+                self:UnregisterEvent("ADDON_LOADED")
+                addonLoadedListening = false
+            end
+            for i = 1, #list do
+                local entry = list[i]
+                DispatchAddonCallback(entry.callback, entry.delay, entry.opts)
+            end
+        end)
+        return addonLoadedWatcher
+    end
+
+    function SkinBase.DeferOutOfCombat(key, callback)
+        ns.CombatQueue.RunOrQueue(key, callback, "deferred")
+    end
+
+    function SkinBase.OnAddOnLoaded(addonName, callback, delay, opts)
+        if type(addonName) ~= "string" or type(callback) ~= "function" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterAddonCallback) == "function" then
+            return dispatcher:RegisterAddonCallback(addonName, callback, delay, opts)
+        end
+
+        if SkinBase.IsAddOnFullyLoaded(addonName) then
+            DispatchAddonCallback(callback, delay, opts)
+            return
+        end
+
+        local list = addonLoadedListeners[addonName]
+        if not list then
+            list = {}
+            addonLoadedListeners[addonName] = list
+        end
+        list[#list + 1] = {
+            callback = callback,
+            delay = delay or 0,
+            opts = opts,
+        }
+
+        local watcher = EnsureAddonLoadedWatcher()
+        if not addonLoadedListening then
+            watcher:RegisterEvent("ADDON_LOADED")
+            addonLoadedListening = true
+        end
+    end
+
+    function SkinBase.RegisterSkinRefresh(name, def, opts)
+        if not name or type(def) ~= "table" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterLazyRefresh) == "function" then
+            return dispatcher:RegisterLazyRefresh(name, def, opts)
+        end
+        if ns.Registry and type(ns.Registry.Register) == "function" then
+            ns.Registry:Register(name, def)
+        end
+    end
+
+    function SkinBase.RegisterAddonSkinner(key, spec)
+        if type(key) ~= "string" or type(spec) ~= "table" then return end
+        local dispatcher = ns.SkinDispatcher
+        if dispatcher and type(dispatcher.RegisterAddonSkinner) == "function" then
+            return dispatcher:RegisterAddonSkinner(key, spec)
+        end
+        local addons = spec.addons
+        if type(addons) == "string" then
+            addons = { addons }
+        end
+        if type(addons) == "table" and type(spec.init) == "function" then
+            for i = 1, #addons do
+                SkinBase.OnAddOnLoaded(addons[i], function()
+                    spec.init(addons[i])
+                end, spec.delay or 0, {
+                    settingKey = spec.settingKey,
+                    deferInCombat = spec.deferInCombat,
+                    gateSkinning = spec.gateSkinning,
+                    combatKey = key .. ":" .. addons[i],
+                })
+            end
+        end
+        if type(spec.refresh) == "function" and ns.Registry then
+            ns.Registry:Register(spec.registryName or key, {
+                refresh = spec.refresh,
+                priority = spec.priority or 80,
+                group = spec.group or "skinning",
+                importCategories = spec.importCategories or { "skinning", "theme" },
+            })
+        end
+    end
 end
 
 local function HoverEnter(self)

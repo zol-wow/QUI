@@ -214,6 +214,14 @@ local function ValidateProfilePayloadDetailed(core, profileData)
         }
     end
 
+    local overrides = ns.Settings and ns.Settings.Overrides
+    if overrides and type(profileData) == "table" then
+        local valid, reason = overrides:Validate(profileData.conditionalOverrides)
+        if not valid then
+            return false, { summary = reason, errors = { { kind = "invalid_overrides", path = "profile.conditionalOverrides" } } }
+        end
+    end
+
     local defaults = core and core.db and core.db.defaults and core.db.defaults.profile
     if type(defaults) ~= "table" then
         return true, nil
@@ -466,6 +474,7 @@ local PROFILE_QOL_GENERAL_KEYS = {
     "petWarningOffsetY",
     "noTargetWarning",
     "friendsClassColor",
+    "groupFinder",
     "extendedIgnore",
     "eventSounds",
     "soundMute",
@@ -670,6 +679,7 @@ local PROFILE_LAYOUT_PATHS = {
     "quiUnitFrames.focus.castbar.offsetY",
     "quiGroupFrames.position",
     "quiGroupFrames.raidPosition",
+    "quiGroupFrames.friendlyBosses.position",
     "quiGroupFrames.raid.spotlight.position",
     "combatText.xOffset",
     "combatText.yOffset",
@@ -1068,6 +1078,13 @@ local PROFILE_IMPORT_CATEGORIES = {
         generalKeys = PROFILE_THEME_GENERAL_KEYS,
     },
     {
+        id = "overrides",
+        label = ns.L["Conditional Overrides"],
+        description = ns.L["Specialization groups, activity conditions and their setting and position changes."],
+        recommended = false,
+        topLevelKeys = { "conditionalOverrides" },
+    },
+    {
         id = "layout",
         label = "Layout / Positions",
                 description = "Mover positions, frame placement, and tracked element offsets.",
@@ -1122,6 +1139,7 @@ local PROFILE_IMPORT_CATEGORIES = {
                 paths = {
                     "quiGroupFrames.enabled",
                     "quiGroupFrames.unifiedPosition",
+                    "quiGroupFrames.friendlyBosses",
                     "quiGroupFrames.partySelfFirst",
                     "quiGroupFrames.raidSelfFirst",
                 },
@@ -1342,6 +1360,7 @@ local PROFILE_IMPORT_CATEGORIES = {
             "mplusTimer",
             "mplusProgress",
             "combatText",
+            "partyInterrupts",
             "brzCounter",
             "atonementCounter",
             "combatTimer",
@@ -2020,20 +2039,50 @@ local function MergeImportedCustomTrackerGlobals(core, bundle, mappings)
     end
 end
 
+local function ReconcileGameplayVisibility(profile, bumpRemindersImportGen)
+    local p = profile
+    if type(p) ~= "table" then
+        local helpers = ns.Helpers
+        local core = helpers and helpers.GetCore and helpers.GetCore()
+        p = core and core.db and core.db.profile
+    end
+    if bumpRemindersImportGen and type(p) == "table" then
+        local genByProf = ns._quiProfileImportGen
+        if type(genByProf) ~= "table" then
+            genByProf = setmetatable({}, { __mode = "k" })
+            ns._quiProfileImportGen = genByProf
+        end
+        genByProf[p] = (genByProf[p] or 0) + 1
+    end
+    local lm = ns.QUI_LayoutMode
+    if lm and type(lm.EnforceGameplayVisibility) == "function" then
+        if ns.SafeCall then
+            ns.SafeCall("bulkhead", lm.EnforceGameplayVisibility, lm, true)
+        else
+            lm:EnforceGameplayVisibility(true)
+        end
+    end
+end
+
 local function ApplyFullProfilePayload(core, importedProfile)
     local profile = core and core.db and core.db.profile
     if type(profile) ~= "table" or type(importedProfile) ~= "table" then
         return false, "No profile loaded."
     end
+    local history = QUI and QUI.GUI and QUI.GUI.SettingsHistory
+    if history then history.Reset() end
 
     local bundledGlobals = importedProfile[PROFILE_EXPORT_GLOBALS_KEY]
 
-    SettingsPins:SyncProfileFeatureSources(core.db)
+    if not (ns._deferredStartupPinsNeeded or ns._activeProfilePinsPending) then
+        SettingsPins:SyncProfileFeatureSources(core.db)
+    end
     for key in pairs(profile) do
         profile[key] = nil
     end
     for key, value in pairs(importedProfile) do
         if key ~= "_migrationBackup" and key ~= "_needsStarterReseed"
+            and key ~= "_shippedDefaultsHash"
             and key ~= "_quiClient" and key ~= PROFILE_EXPORT_GLOBALS_KEY then
             profile[key] = CloneValue(value)
         end
@@ -2059,15 +2108,22 @@ local function ApplyFullProfilePayload(core, importedProfile)
 
     SyncCustomTrackerBarsToCDM(core, profile)
 
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:Refresh(true) end
+    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
+        ns.CDMContainers.ResnapshotForCurrentSpec()
+    end
+
+    if ns.AddonLoader and type(ns.AddonLoader.EnsureEligibleLODLoaded) == "function" then
+        ns.AddonLoader:EnsureEligibleLODLoaded()
+    end
+
     if ns.Registry then
         ns.Registry:RefreshAll()
     elseif core.RefreshAll then
         core:RefreshAll()
     end
 
-    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
-        ns.CDMContainers.ResnapshotForCurrentSpec()
-    end
+    ReconcileGameplayVisibility(profile, true)
 
     return true, "Profile imported successfully."
 end
@@ -2143,6 +2199,12 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
     local selectedSpecs = selectionData.specs
     local selectedCustomTrackerBarIndexes = selectionData.customTrackerBarIndexes
 
+    -- Profile-to-profile copies skip the string decoder and its validation.
+    if selectedLookup.overrides and ns.Settings and ns.Settings.Overrides then
+        local valid, reason = ns.Settings.Overrides:Validate(payloadOrErr.conditionalOverrides)
+        if not valid then return false, reason end
+    end
+
     local targetOK, activeProfileName, usingExplicitTarget = PrepareImportTargetProfile(core, targetProfileName)
     if not targetOK then
         return false, activeProfileName
@@ -2152,6 +2214,8 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
     if type(profile) ~= "table" then
         return false, "No profile loaded."
     end
+    local history = QUI and QUI.GUI and QUI.GUI.SettingsHistory
+    if history then history.Reset() end
 
     if not skipPinnedSync then
         SettingsPins:SyncProfileFeatureSources(core.db)
@@ -2255,15 +2319,44 @@ local function RunImportProfileSelection(core, payloadOrErr, selectedCategoryIDs
         pins:HandleSelectiveImport(core.db, selectedSpecs)
     end
 
+    if ns.Settings and ns.Settings.Overrides then ns.Settings.Overrides:Refresh(true) end
+    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
+        if selectedLookup.cdm then
+            ns.CDMContainers.ResnapshotForCurrentSpec()
+        else
+            local keys = {}
+            if selectedLookup.cdmEssential then keys[#keys + 1] = "essential" end
+            if selectedLookup.cdmUtility then keys[#keys + 1] = "utility" end
+            if selectedLookup.cdmBuff then keys[#keys + 1] = "buff" end
+            if #keys > 0 then ns.CDMContainers.ResnapshotForCurrentSpec(keys) end
+        end
+    end
+
+    if ns.AddonLoader and type(ns.AddonLoader.EnsureEligibleLODLoaded) == "function" then
+        ns.AddonLoader:EnsureEligibleLODLoaded()
+    end
+
     if ns.Registry then
         ns.Registry:RefreshByCategories(selectedCategoryIDs)
     elseif core.RefreshAll then
         core:RefreshAll()
     end
 
-    if ns.CDMContainers and ns.CDMContainers.ResnapshotForCurrentSpec then
-        ns.CDMContainers.ResnapshotForCurrentSpec()
+    local affectsRemindersOrLayout = (selectedLookup.reminders == true) or (selectedLookup.layout == true)
+    if not affectsRemindersOrLayout then
+        for _, category in ipairs(selectedSpecs) do
+            if type(category) == "table" and type(category.topLevelKeys) == "table" then
+                for _, key in ipairs(category.topLevelKeys) do
+                    if key == "reminders" or key == "layoutMode" then
+                        affectsRemindersOrLayout = true
+                        break
+                    end
+                end
+            end
+            if affectsRemindersOrLayout then break end
+        end
     end
+    ReconcileGameplayVisibility(profile, affectsRemindersOrLayout)
 
     if usingExplicitTarget then
         return true, ("Imported %s into profile '%s'."):format(table.concat(selectedLabels, ", "), activeProfileName)
@@ -2340,7 +2433,8 @@ function QUICore:ExportProfileToString()
 
     local payload = {}
     for k, v in pairs(self.db.profile) do
-        if k ~= "_migrationBackup" and k ~= "_needsStarterReseed" then
+        if k ~= "_migrationBackup" and k ~= "_needsStarterReseed"
+            and k ~= "_shippedDefaultsHash" then
             payload[k] = v
         end
     end

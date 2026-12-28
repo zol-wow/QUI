@@ -320,25 +320,19 @@ function Datatexts:AttachToSlot(slotFrame, datatextID, settings)
     return true
 end
 
-local combatDeferredTeardown
-local combatTeardownWatcher
-local function QueueCombatTeardown(frame)
-    combatDeferredTeardown = combatDeferredTeardown or {}
-    combatDeferredTeardown[#combatDeferredTeardown + 1] = frame
-    if not combatTeardownWatcher then
-        combatTeardownWatcher = CreateFrame("Frame")
-        combatTeardownWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-        combatTeardownWatcher:SetScript("OnEvent", function()
-            local list = combatDeferredTeardown
-            combatDeferredTeardown = nil
-            if not list then return end
-            for _, frame in ipairs(list) do
-                if not frame._quiDatatextActive then
-                    frame:Hide()
-                end
-            end
-        end)
+local combatDeferredTeardown = {}
+local function HideDetachedFrames()
+    for i, frame in ipairs(combatDeferredTeardown) do
+        combatDeferredTeardown[i] = nil
+        if not frame._quiDatatextActive then
+            frame:Hide()
+        end
     end
+end
+
+local function QueueCombatTeardown(frame)
+    combatDeferredTeardown[#combatDeferredTeardown + 1] = frame
+    ns.CombatQueue.Enqueue("Datatexts.Teardown", HideDetachedFrames, "immediate")
 end
 
 function Datatexts:DetachFromSlot(slotFrame)
@@ -2680,27 +2674,94 @@ Datatexts:Register("coords", {
         frame:SetAllPoints()
 
         local text = Datatexts.EnsureText(slotFrame)
+        local lastX, lastY
+        local cachedR, cachedG, cachedB, cachedLabel
+        local cachedCoordFmt, cachedNilFmt
+        local tickerRegistered = false
 
-        local function Update()
-            local mapID = C_Map.GetBestMapForUnit("player")
+        local function RefreshStyle()
             local r, g, b = GetValueColor()
             local label = GetLabel(ns.L["Coords: "], "", slotFrame.shortLabel, slotFrame.noLabel)
+            if r ~= cachedR or g ~= cachedG or b ~= cachedB or label ~= cachedLabel then
+                cachedR, cachedG, cachedB, cachedLabel = r, g, b, label
+                cachedCoordFmt = label .. "|cff%02x%02x%02x%d, %d|r"
+                cachedNilFmt = label .. "|cff%02x%02x%02x--|r"
+                lastX, lastY = nil, nil
+            end
+        end
 
+        local function ReadPlayerCoords()
+            local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
             if mapID then
                 local pos = C_Map.GetPlayerMapPosition(mapID, "player")
                 if pos and pos.GetXY then
                     local x, y = pos:GetXY()
                     if x and y then
-                        text:SetFormattedText(label .. "|cff%02x%02x%02x%d, %d|r", r, g, b, x * 100, y * 100)
-                        return
+                        return floor(x * 100), floor(y * 100)
                     end
                 end
             end
-            text:SetFormattedText(label .. "|cff%02x%02x%02x--|r", r, g, b)
+            return false, false
+        end
+
+        local INSTANCE_COORDS_MAX_RETRIES = 3
+        local instanceNilRetries = 0
+
+        local function UpdateCoordsDisplay()
+            if not cachedCoordFmt then RefreshStyle() end
+            local cx, cy = ReadPlayerCoords()
+            local hasPos = cx ~= false
+
+            if cx ~= lastX or cy ~= lastY then
+                lastX, lastY = cx, cy
+                if hasPos then
+                    text:SetFormattedText(cachedCoordFmt, cachedR, cachedG, cachedB, cx, cy)
+                else
+                    text:SetFormattedText(cachedNilFmt, cachedR, cachedG, cachedB)
+                end
+            end
+
+            return hasPos
+        end
+
+        local function TickUpdate()
+            local hasPos = UpdateCoordsDisplay()
+            if hasPos then
+                instanceNilRetries = 0
+                return true
+            end
+            if tickerRegistered and IsInInstance and IsInInstance() then
+                instanceNilRetries = instanceNilRetries + 1
+                if instanceNilRetries >= INSTANCE_COORDS_MAX_RETRIES then
+                    tickerRegistered = false
+                    Datatexts:UnregisterSharedTicker(frame)
+                end
+            else
+                instanceNilRetries = 0
+            end
+            return false
+        end
+
+        local function SyncCoordsTicker()
+            instanceNilRetries = 0
+            UpdateCoordsDisplay()
+            if not tickerRegistered then
+                tickerRegistered = true
+                Datatexts:RegisterSharedTicker(frame, TickUpdate)
+            end
+        end
+
+        local function Update()
+            RefreshStyle()
+            SyncCoordsTicker()
         end
 
         frame.Update = Update
-        frame.ticker = C_Timer.NewTicker(0.5, Update)
+        frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+        frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+        frame:SetScript("OnEvent", function()
+            SyncCoordsTicker()
+        end)
 
         slotFrame:EnableMouse(true)
         slotFrame:SetScript("OnEnter", function(self)
@@ -2731,6 +2792,9 @@ Datatexts:Register("coords", {
     end,
 
     OnDisable = function(frame)
+        Datatexts:UnregisterSharedTicker(frame)
+        frame:UnregisterAllEvents()
+        frame:SetScript("OnEvent", nil)
         if frame.ticker then
             frame.ticker:Cancel()
             frame.ticker = nil

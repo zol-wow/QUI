@@ -52,26 +52,40 @@ local function AddonExists(folder)
     return true
 end
 
-local function ReadLegacyFlag(flagPath)
+local function ReadLegacyFlag(flagPath, defaultEnabled)
+    local defaultOn = (defaultEnabled ~= false)
     local profile = _G.QUI and _G.QUI.db and _G.QUI.db.profile
-    if not profile then return true end
+    if not profile then return defaultOn end
     local node = profile
     for i = 1, #flagPath do
-        if type(node) ~= "table" then return true end
+        if type(node) ~= "table" then return defaultOn end
         node = node[flagPath[i]]
     end
+    if node == nil then return defaultOn end
     return node ~= false
 end
 
 local function WriteLegacyFlag(flagPath, value)
-    local profile = _G.QUI and _G.QUI.db and _G.QUI.db.profile
+    local db = _G.QUI and _G.QUI.db
+    local profile = db and db.profile
     if not profile then return end
+    local defaultsNode = (db.defaults and db.defaults.profile)
+        or (ns.defaults and ns.defaults.profile)
     local node = profile
     for i = 1, #flagPath - 1 do
         if type(node) ~= "table" then return end
-        local next = node[flagPath[i]]
-        if type(next) ~= "table" then return end
-        node = next
+        local seg = flagPath[i]
+        defaultsNode = type(defaultsNode) == "table" and defaultsNode[seg] or nil
+        local nextNode = node[seg]
+        if type(nextNode) ~= "table" then
+            if nextNode ~= nil then return end
+            nextNode = {}
+            node[seg] = nextNode
+        end
+        if type(defaultsNode) == "table" then
+            ns.Helpers.SeedMissingDefaults(nextNode, defaultsNode)
+        end
+        node = nextNode
     end
     if type(node) == "table" then
         node[flagPath[#flagPath]] = value
@@ -138,7 +152,7 @@ for _, entry in ipairs(ns.AddonManifest) do
                 caption      = DESCS[mod] or "",
                 combatLocked = false,
                 isEnabled    = function()
-                    return ReadLegacyFlag(hostFlagPath)
+                    return ReadLegacyFlag(hostFlagPath, entry.defaultEnabled)
                 end,
                 setEnabled   = function(val, options)
                     WriteLegacyFlag(hostFlagPath, val and true or false)
@@ -166,7 +180,7 @@ for _, entry in ipairs(ns.AddonManifest) do
             isEnabled    = function()
                 local addonOn = ns.AddonLoader.IsModuleAddonEnabled(folder)
                 if flagPath then
-                    return addonOn and ReadLegacyFlag(flagPath)
+                    return addonOn and ReadLegacyFlag(flagPath, entry.defaultEnabled)
                 end
                 return addonOn
             end,
@@ -174,7 +188,7 @@ for _, entry in ipairs(ns.AddonManifest) do
                 local flipped = false
                 if flagPath then
                     if val then
-                        flipped = (ReadLegacyFlag(flagPath) == false)
+                        flipped = (ReadLegacyFlag(flagPath, entry.defaultEnabled) == false)
                     end
                     WriteLegacyFlag(flagPath, val and true or false)
                 end

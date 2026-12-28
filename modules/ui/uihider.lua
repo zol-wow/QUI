@@ -31,8 +31,6 @@ local DEFAULTS = {
     hidePlayerFrameInParty = false,
 }
 
-local pendingObjectiveTrackerHide = false
-local pendingApplyHideSettings = false
 
 local _crfHidden = false
 local _crfOrigParent = nil
@@ -224,10 +222,9 @@ local function ApplyHideSettings()
     end
 
     if InCombatLockdown() then
-        pendingApplyHideSettings = true
+        ns.CombatQueue.Enqueue("UIHider", ApplyHideSettings, "immediate")
         return
     end
-    pendingApplyHideSettings = false
 
     if ObjectiveTrackerFrame then
         local shouldHide = ShouldHideObjectiveTracker(settings)
@@ -235,15 +232,10 @@ local function ApplyHideSettings()
         if not otState then otState = {}; hookedSecureFrames[ObjectiveTrackerFrame] = otState end
 
         if shouldHide then
-            if InCombatLockdown() then
-                pendingObjectiveTrackerHide = true
-            else
-                if not otState.objectiveTrackerHidden then
-                    ObjectiveTrackerFrame:Hide()
-                    ObjectiveTrackerFrame:EnableMouse(false)
-                    otState.objectiveTrackerHidden = true
-                end
-                pendingObjectiveTrackerHide = false
+            if not otState.objectiveTrackerHidden then
+                ObjectiveTrackerFrame:Hide()
+                ObjectiveTrackerFrame:EnableMouse(false)
+                otState.objectiveTrackerHidden = true
             end
 
             if not otState.showHooked then
@@ -263,21 +255,19 @@ local function ApplyHideSettings()
                         if s2 then
                             if ShouldHideObjectiveTracker(s2) then
                                 if InCombatLockdown() then
-                                    pendingObjectiveTrackerHide = true
+                                    ns.CombatQueue.Enqueue("UIHider", ApplyHideSettings, "immediate")
                                     return
                                 end
 
                                 self:Hide()
                                 self:EnableMouse(false)
                                 otState.objectiveTrackerHidden = true
-                                pendingObjectiveTrackerHide = false
                             end
                         end
                     end)
                 end)
             end
         else
-            pendingObjectiveTrackerHide = false
             if not InCombatLockdown() and otState.objectiveTrackerHidden then
                 ObjectiveTrackerFrame:SetAlpha(1)
                 ObjectiveTrackerFrame:Show()
@@ -612,7 +602,6 @@ end
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 eventFrame:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 eventFrame:RegisterEvent("ADDON_LOADED")
@@ -633,15 +622,6 @@ eventFrame:SetScript("OnEvent", function(self, event, addon)
     if event == "ADDON_LOADED" and addon == "Blizzard_TalkingHeadUI" then
         if settings then
             _G.QUI_RefreshUIHider()
-        end
-        return
-    end
-
-    if event == "PLAYER_REGEN_ENABLED" then
-        local needsApply = pendingApplyHideSettings or pendingObjectiveTrackerHide
-        pendingObjectiveTrackerHide = false
-        if settings and needsApply then
-            ApplyHideSettings()
         end
         return
     end

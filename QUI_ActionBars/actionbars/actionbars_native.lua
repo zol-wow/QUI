@@ -31,15 +31,22 @@ function SetNativeButtonLayoutVisible(button, visible)
     end
 end
 
-function IsNativeBarEnabled(barKey)
+-- Whether the settings want the bar, no matter what keeps it hidden right now.
+local function IsNativeBarWanted(barKey)
     local settings = GetBarSettings(barKey)
-    local layoutKey = nativeAnchorKeys[barKey] or barKey
     local core = GetCore()
     local profile = core and core.db and core.db.profile
     local handles = profile and profile.layoutMode and profile.layoutMode.hiddenHandles
-    return not (settings and settings.enabled == false) and not hiddenBars[barKey]
-        and not (handles and handles[layoutKey])
-        and not (_G.QUI_IsFrameHiddenByAnchor and _G.QUI_IsFrameHiddenByAnchor(layoutKey))
+    return not (settings and settings.enabled == false)
+        and not (handles and handles[nativeAnchorKeys[barKey] or barKey])
+end
+
+local function IsHiddenByAnchor(barKey)
+    return _G.QUI_IsFrameHiddenByAnchor and _G.QUI_IsFrameHiddenByAnchor(nativeAnchorKeys[barKey] or barKey)
+end
+
+function IsNativeBarEnabled(barKey)
+    return IsNativeBarWanted(barKey) and not hiddenBars[barKey] and not IsHiddenByAnchor(barKey)
 end
 
 function RefreshNativeUtilityVisibility(barKey)
@@ -55,19 +62,37 @@ function RefreshNativeUtilityVisibility(barKey)
         and "[overridebar][vehicleui][possessbar][petbattle] hide; show" or "hide")
 end
 
+-- Tells the anchoring whether container is to be shown when the link that hides it ends. That may be before
+-- the next refresh, which is put off in combat and leaves out a bar without buttons.
+local function NoteNativeBarWanted(barKey, container)
+    local anchoring = ns.QUI_Anchoring
+    if not anchoring then return end
+    local isWanted = IsNativeBarWanted(barKey) and not hiddenBars[barKey]
+    -- The micro menu and the bags do not go by the frame of the client.
+    if isWanted and SKINNABLE_BAR_KEYS[barKey] then
+        local barFrame = GetBarFrame(barKey)
+        isWanted = barFrame and barFrame:IsShown()
+        if issecretvalue and issecretvalue(isWanted) then return end -- @secret-policy: reject-secret-value
+    end
+    anchoring:NoteWanted(container, isWanted)
+end
+
+local function RefreshNativeBar(barKey, container)
+    NoteNativeBarWanted(barKey, container)
+    if not refreshing then
+        ActionBarsOwned:RefreshNativeBars()
+    elseif SKINNABLE_BAR_KEYS[barKey] then
+        LayoutNativeButtons(barKey)
+    else
+        RefreshNativeUtilityVisibility(barKey)
+    end
+end
+
 function SetNativeBarShown(container, shown)
     for barKey, frame in pairs(ActionBarsOwned.containers) do
         if frame == container then
             hiddenBars[barKey] = not shown
-            if refreshing then
-                if SKINNABLE_BAR_KEYS[barKey] then
-                    LayoutNativeButtons(barKey)
-                else
-                    RefreshNativeUtilityVisibility(barKey)
-                end
-            else
-                ActionBarsOwned:RefreshNativeBars()
-            end
+            RefreshNativeBar(barKey, container)
             return
         end
     end
@@ -98,6 +123,36 @@ local function HideNativeDividers(frame)
     end
 end
 
+-- Whether container is hidden along with the parent of its anchor right now. Nobody has switched that bar off.
+local function IsAnchorHiding(container)
+    local anchoring = ns.QUI_Anchoring
+    return anchoring and anchoring:IsHiding(container)
+end
+
+local function HookNativeContainer(container, barKey)
+    container:HookScript("OnHide", function()
+        if syncingVisibility then return end
+        if IsAnchorHiding(container) then
+            RefreshNativeBar(barKey, container)
+        else
+            SetNativeBarShown(container, false)
+        end
+    end)
+    container:HookScript("OnShow", function()
+        if not syncingVisibility then SetNativeBarShown(container, true) end
+    end)
+    -- A bar that its anchor has hidden already runs no OnHide when something else hides it too.
+    local function OnHideCall()
+        if syncingVisibility or IsAnchorHiding(container) then return end
+        if IsHiddenByAnchor(barKey) then SetNativeBarShown(container, false) end
+    end
+    hooksecurefunc(container, "Hide", OnHideCall)
+    hooksecurefunc(container, "SetShown", function(_, shown)
+        if issecretvalue and issecretvalue(shown) then return end -- @secret-policy: reject-secret-value
+        if not shown then OnHideCall() end
+    end)
+end
+
 local function EnsureNativeBarContainer(barKey)
     local existing = ActionBarsOwned.containers[barKey]
     if existing then return existing end
@@ -107,12 +162,7 @@ local function EnsureNativeBarContainer(barKey)
     if not container then
         container = CreateFrame("Frame", "QUI_ActionBar_" .. barKey, UIParent)
         nativeContainers[barKey] = container
-        container:HookScript("OnHide", function()
-            if not syncingVisibility then SetNativeBarShown(container, false) end
-        end)
-        container:HookScript("OnShow", function()
-            if not syncingVisibility then SetNativeBarShown(container, true) end
-        end)
+        HookNativeContainer(container, barKey)
     end
     container:SetSize(frame:GetWidth(), frame:GetHeight())
     if not Helpers.PinFrameToTargetAbsolute(container, "CENTER", frame, "CENTER", 0, 0) then return end
@@ -167,9 +217,15 @@ function BuildNativeBar(barKey)
     frame:ClearAllPoints()
     frame:SetPoint("CENTER", container, "CENTER", 0, 0)
     frame:SetAlpha(container:GetAlpha())
-    syncingVisibility = true
-    container:SetShown(frame:IsShown() and IsNativeBarEnabled(barKey))
-    syncingVisibility = false
+    local isShown, isEnabled = frame:IsShown(), IsNativeBarEnabled(barKey)
+    -- A secret does not tell whether the client shows its bar, so one that may be shown stays as it is until the
+    -- next refresh.
+    if not isEnabled or not (issecretvalue and issecretvalue(isShown)) then
+        syncingVisibility = true
+        container:SetShown(isEnabled and isShown)
+        syncingVisibility = false
+    end
+    NoteNativeBarWanted(barKey, container)
 
     if barKey == "bar1" then
         local pageNumber = frame.ActionBarPageNumber
@@ -198,6 +254,16 @@ function BuildNativeBar(barKey)
     end
 end
 
+local function BuildAllNativeBars(self)
+    InvalidateEffectiveSettingsCache()
+    for _, barKey in ipairs(LINKED_OWNED_BAR_KEYS) do EnsureNativeBarContainer(barKey) end
+    for _, barKey in ipairs(LINKED_OWNED_BAR_KEYS) do BuildNativeBar(barKey) end
+    for _, barKey in ipairs({ "microbar", "bags" }) do BuildBar(barKey) end
+    ApplyAllFlyoutDirections()
+    self.pendingFlyoutDirection = nil
+    self.pendingBagsReclaim = nil
+end
+
 function ActionBarsOwned:RefreshNativeBars()
     if not self.initialized or refreshing then return end
     if InCombatLockdown() then
@@ -206,14 +272,13 @@ function ActionBarsOwned:RefreshNativeBars()
     end
     refreshing = true
     self.pendingRefresh = nil
-    InvalidateEffectiveSettingsCache()
-    for _, barKey in ipairs(LINKED_OWNED_BAR_KEYS) do EnsureNativeBarContainer(barKey) end
-    for _, barKey in ipairs(LINKED_OWNED_BAR_KEYS) do BuildNativeBar(barKey) end
-    for _, barKey in ipairs({ "microbar", "bags" }) do BuildBar(barKey) end
-    ApplyAllFlyoutDirections()
-    self.pendingFlyoutDirection = nil
-    self.pendingBagsReclaim = nil
-    refreshing = false
+    -- An error ends this refresh only. With one of the flags still set there would never be another.
+    if ns.SafeCall then
+        ns.SafeCall("bulkhead", BuildAllNativeBars, self)
+    else
+        BuildAllNativeBars(self)
+    end
+    refreshing, syncingVisibility = false, false
     _G.QUI_RefreshActionBarFade()
 end
 

@@ -149,13 +149,21 @@ local function RefreshWeeklyRewards()
 end
 
 _G.QUI_RefreshWeeklyRewardsColors = RefreshWeeklyRewards
-if ns.Registry then
-    ns.Registry:Register("skinWeeklyRewards", {
-        refresh = RefreshWeeklyRewards,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local weeklyRewardsRefreshDef = {
+    refresh = RefreshWeeklyRewards,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinWeeklyRewards", weeklyRewardsRefreshDef, {
+        addons = "Blizzard_WeeklyRewards",
+        isLoaded = function()
+            return _G.WeeklyRewardsFrame ~= nil and SkinBase.IsSkinned(_G.WeeklyRewardsFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinWeeklyRewards", weeklyRewardsRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_WeeklyRewards", SkinWeeklyRewards, 0)

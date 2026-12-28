@@ -131,14 +131,10 @@ local function PaintFakeAuras(plate, settings)
     local Preview = ns.AuraPreview or (_G.QUI and _G.QUI.AuraPreview)
     if not Preview then return end
     local np = NP()
-    if np and np.IsLightweightMode and np.IsLightweightMode(plate.npRenderMode) then
-        Preview.Show(plate, {}, {
-            anchorTo = plate.healthBar,
-            resolve = MakeAuraPin(plate),
-        })
-        return
-    end
-    Preview.Show(plate, ResolvePreviewElements(settings), {
+    local lightweight = np and np.IsLightweightMode and np.IsLightweightMode(plate.npRenderMode)
+    local elements = lightweight and {} or ResolvePreviewElements(settings)
+    if np and np.DebuffTints then np.DebuffTints.Preview(plate, elements) end
+    Preview.Show(plate, elements, {
         anchorTo = plate.healthBar,
         resolve = MakeAuraPin(plate),
     })

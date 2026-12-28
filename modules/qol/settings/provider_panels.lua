@@ -1223,6 +1223,16 @@ ProviderPanels:RegisterAfterLoad(function(ctx)
         return FinishProviderPage(L, content, key, "tooltipAnchor")
     end })
 
+    local function RefreshSkyriding()
+        if _G.QUI_RefreshSkyriding then _G.QUI_RefreshSkyriding() end
+    end
+    local function ApplySkyridingSize(sr)
+        sr.speedFontSize = sr.vigorFontSize
+        RefreshSkyriding()
+    end
+    if GUI.SettingsHistory then
+        GUI.SettingsHistory.RegisterCompound("skyriding.vigorFontSize", { "speedFontSize" }, RefreshSkyriding, ApplySkyridingSize)
+    end
     RegisterSharedOnly("skyriding", { build = function(content, key, _width)
         local db = U.GetProfileDB()
         if not db then return 80 end
@@ -1248,7 +1258,7 @@ ProviderPanels:RegisterAfterLoad(function(ctx)
         if sr.useThrillOfTheSkiesColor == nil then sr.useThrillOfTheSkiesColor = true end
 
         local L = MakeLayout(content)
-        local function Refresh() if _G.QUI_RefreshSkyriding then _G.QUI_RefreshSkyriding() end end
+        local Refresh = RefreshSkyriding
 
         L.headerAt(ns.L["Visibility"])
         local s1 = L.sectionAt()
@@ -1358,7 +1368,7 @@ ProviderPanels:RegisterAfterLoad(function(ctx)
         local showAbilityW = GUI:CreateFormCheckbox(s5.frame, nil, "showAbilityIcon", sr, Refresh,
             { description = ns.L["Show a Whirling Surge cooldown icon on the skyriding bar."] })
         local textSizeW = GUI:CreateFormSlider(s5.frame, nil, 8, 24, 1, "vigorFontSize", sr, function()
-            sr.speedFontSize = sr.vigorFontSize; Refresh()
+            ApplySkyridingSize(sr)
         end, { description = ns.L["Font size of the vigor and speed text overlays on the bar."] })
         s5.AddRow(row(s5.frame, ns.L["Show Whirling Surge Icon"], showAbilityW), row(s5.frame, ns.L["Text Font Size"], textSizeW))
         L.closeSection(s5)

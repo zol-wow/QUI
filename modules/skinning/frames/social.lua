@@ -383,7 +383,7 @@ local function SkinLegacyFriendsContents(frame)
 end
 
 local function SkinFriends()
-    if not IsSettingEnabled("skinFriends") then return end
+    if not IsSettingEnabled("skinFriends") then return false end
     local frame = _G.FriendsFrame
     if not frame then return end
     if SkinBase.DeferUntilShown(frame, SkinFriends) then return end
@@ -435,9 +435,13 @@ local function SkinForeverSocialTabs(frame)
 end
 
 local function SkinForeverAddFriend()
-    if not (ns.Client and ns.Client.isForever) or not IsSettingEnabled("skinFriends") then return end
+    if not (ns.Client and ns.Client.isForever) then return end
+    if not IsSettingEnabled("skinFriends") then return false end
     local frame = _G.AddFriendFrame
     if not frame then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinForeverAddFriend) then
+        return
+    end
     SkinSideWindow(frame)
     if frame.Border then SkinBase.StripTextures(frame.Border) end
     local info = frame.InfoFrame
@@ -450,7 +454,7 @@ local function SkinForeverAddFriend()
 end
 
 local function SkinSocialUI()
-    if not IsSettingEnabled("skinFriends") then return end
+    if not IsSettingEnabled("skinFriends") then return false end
     local frame = _G.SocialUIFrame
     if not frame then return end
     if SkinBase.DeferUntilShown(frame, SkinSocialUI) then return end
@@ -505,11 +509,29 @@ local function SkinSocialUI()
     end
 end
 
-local function SkinSocial()
-    if IsSettingEnabled("skinFriends") then
-        SkinRecruitDialog(_G.RecruitAFriendRewardsFrame)
-        SkinRecruitDialog(_G.RecruitAFriendRecruitmentFrame)
+local function SkinRecruitRewardsDialog()
+    if not IsSettingEnabled("skinFriends") then return false end
+    local frame = _G.RecruitAFriendRewardsFrame
+    if not frame then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinRecruitRewardsDialog) then
+        return
     end
+    SkinRecruitDialog(frame)
+end
+
+local function SkinRecruitRecruitmentDialog()
+    if not IsSettingEnabled("skinFriends") then return false end
+    local frame = _G.RecruitAFriendRecruitmentFrame
+    if not frame then return end
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinRecruitRecruitmentDialog) then
+        return
+    end
+    SkinRecruitDialog(frame)
+end
+
+local function SkinSocial()
+    SkinRecruitRewardsDialog()
+    SkinRecruitRecruitmentDialog()
     SkinFriends()
     SkinSocialUI()
     SkinForeverAddFriend()
@@ -518,15 +540,29 @@ end
 local function RefreshFriends()
     RefreshBackdropColors(_G.FriendsFrame)
     RefreshBackdropColors(_G.SocialUIFrame)
+    RefreshBackdropColors(_G.RecruitAFriendRewardsFrame)
+    RefreshBackdropColors(_G.RecruitAFriendRecruitmentFrame)
+    RefreshBackdropColors(_G.AddFriendFrame)
 end
 _G.QUI_RefreshFriendsColors = RefreshFriends
-if ns.Registry then
-    ns.Registry:Register("skinFriends", {
-        refresh = RefreshFriends,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local friendsRefreshDef = {
+    refresh = RefreshFriends,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinFriends", friendsRefreshDef, {
+        isLoaded = function()
+            return (_G.FriendsFrame ~= nil and SkinBase.IsSkinned(_G.FriendsFrame))
+                or (_G.SocialUIFrame ~= nil and SkinBase.IsSkinned(_G.SocialUIFrame))
+                or (_G.RecruitAFriendRewardsFrame ~= nil and SkinBase.IsSkinned(_G.RecruitAFriendRewardsFrame))
+                or (_G.RecruitAFriendRecruitmentFrame ~= nil and SkinBase.IsSkinned(_G.RecruitAFriendRecruitmentFrame))
+                or (_G.AddFriendFrame ~= nil and SkinBase.IsSkinned(_G.AddFriendFrame))
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinFriends", friendsRefreshDef)
 end
 
 local function SkinCommunitySurface(frame)
@@ -921,7 +957,7 @@ local function SkinCommunitiesContents(frame)
 end
 
 local function SkinCommunities()
-    if not IsSettingEnabled("skinCommunities") then return end
+    if not IsSettingEnabled("skinCommunities") then return false end
     local frame = _G.CommunitiesFrame
     if not frame or SkinBase.IsSkinned(frame) then return end
     if SkinBase.DeferUntilShown(frame, SkinCommunities) then return end
@@ -969,13 +1005,21 @@ local function RefreshCommunities()
     SkinCommunitiesContents(frame)
 end
 _G.QUI_RefreshCommunitiesColors = RefreshCommunities
-if ns.Registry then
-    ns.Registry:Register("skinCommunities", {
-        refresh = RefreshCommunities,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local communitiesRefreshDef = {
+    refresh = RefreshCommunities,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinCommunities", communitiesRefreshDef, {
+        addons = "Blizzard_Communities",
+        isLoaded = function()
+            return _G.CommunitiesFrame and SkinBase.IsSkinned(_G.CommunitiesFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinCommunities", communitiesRefreshDef)
 end
 
 for _, addon in ipairs({

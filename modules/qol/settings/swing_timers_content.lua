@@ -15,7 +15,7 @@ end
 local function BuildEnable(L)
     L.headerAt(ns.L["General"])
     local section = L.sectionAt()
-    local state = { enabled = SwingTimers.IsEnabled() }
+    local state = { enabled = SwingTimers.IsEnabled(), _quiTransientOptionsProxy = true }
     local enabled = GUI:CreateFormCheckbox(section.frame, nil, "enabled", state, function(value)
         SwingTimers.SetEnabled(value)
     end, { description = ns.L["Enable Forever's native swing timers for your equipped weapons."] })

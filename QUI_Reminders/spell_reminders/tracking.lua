@@ -1,6 +1,6 @@
 local _, ns = ...
 local R, M, P = ns.SpellReminders, ns.SpellReminderModel, ns.SpellReminderPresentation
-local T = { cells = {}, alerts = {}, cursor = 1 }
+local T = { cells = {}, alerts = {}, cursor = 1, needsDiscoveryRetry = false }
 ns.SpellReminderTracking = T
 local SLOT = "quiSpellReminder"
 
@@ -74,9 +74,12 @@ function T.ClearRequest()
     if host and host.request then host.request:Hide() end
 end
 
-function T.Reset()
+function T.Reset(deferSync)
     T.ClearRequest()
     T.cursor = 1
+    if not deferSync and R.OnRotationReset then
+        R.OnRotationReset()
+    end
 end
 
 function T.Cast()
@@ -87,6 +90,9 @@ function T.Cast()
         if whisper.cycle and T.cursor > #whisper.rotation then T.cursor = 1 end
     end
     T.ClearRequest()
+    if R.SyncAuxTimers then
+        R.SyncAuxTimers()
+    end
 end
 
 local function RequestAllowed(pi)
@@ -98,7 +104,12 @@ end
 function T.Whisper(bnet)
     local config = R.Get(10060)
     local pi = config and config.pi
-    if not pi or not RequestAllowed(pi) or (bnet and pi.whisper.ignoreBnet) then return end
+    if not pi or not pi.whisper or not pi.whisper.enabled then return end
+    local state = R.states[10060]
+    if state and state.cooldown and state.cooldown.ready == false then
+        R.Update()
+    end
+    if not RequestAllowed(pi) or (bnet and pi.whisper.ignoreBnet) then return end
     if T.request then return end
     local rotation = pi.whisper.mode == "rotation"
     local member, index = M.SelectRecipient(rotation and pi.whisper.rotation or pi.whisper.names,
@@ -109,25 +120,63 @@ function T.Whisper(bnet)
     T.Update()
 end
 
+function T.HasActiveCells()
+    for _, record in pairs(T.cells) do
+        if record.available then return true end
+    end
+    return false
+end
+
 function T.Discover()
     if R.Restricted() then return end
     local config, host = R.Get(10060), R.hosts[10060]
-    if not config or not host or not R.PIAllowed(true) then return end
+    if not config or not host or not R.PIAllowed(true) then
+        T.needsDiscoveryRetry = false
+        T.needsContainerRetry = false
+        return
+    end
     if not C_AddOns.IsAddOnLoaded("Blizzard_AuraContainer") then
         C_AddOns.LoadAddOn("Blizzard_AuraContainer")
     end
-    if not C_AddOns.IsAddOnLoaded("Blizzard_AuraContainer") then return end
+    if not C_AddOns.IsAddOnLoaded("Blizzard_AuraContainer") then
+        T.needsContainerRetry = true
+        return
+    end
+    T.needsContainerRetry = false
     local byUnit = {}
-    for _, member in ipairs(R.roster) do byUnit[member.unit] = member end
+    for _, member in ipairs(R.roster) do
+        byUnit[member.unit] = member
+    end
     local seen = {}
+    local coveredUnits = {}
     for _, entry in ipairs(ns.SpellReminderFrames.Collect()) do
         local record = T.cells[entry.frame] or CreateRecord(entry.frame)
         T.cells[entry.frame] = record
         record.unit = entry.unit
         record.available = true
         seen[entry.frame] = true
+        if entry.unit then coveredUnits[entry.unit] = true end
         ConfigureRecord(record, config, byUnit[entry.unit])
     end
+    local missingEligibleUnit = false
+    if IsInGroup() == true and (not R.PICellTrackingWanted or R.PICellTrackingWanted(config)) then
+        local pi = config.pi
+        local content, focus = Content(), R.Focus()
+        local focusGUID = focus and not focus.outsideGroup and focus.guid
+        for _, member in ipairs(R.roster) do
+            if not coveredUnits[member.unit] then
+                local scope = not member.self and pi and M.WatchScope(pi, member, content, focusGUID)
+                local watch = scope and pi[scope]
+                local wantsCell = (R.WhisperMemberEligible and R.WhisperMemberEligible(pi, member))
+                    or (watch and (watch.glow or (watch.duration and pi.durationHost ~= "alert")))
+                if wantsCell then
+                    missingEligibleUnit = true
+                    break
+                end
+            end
+        end
+    end
+    T.needsDiscoveryRetry = missingEligibleUnit
     for frame, record in pairs(T.cells) do
         if not seen[frame] then
             record.unit, record.available = nil, false
@@ -227,6 +276,11 @@ local function Apply(record, member, scope, config, live, request)
     end
 end
 
+function T.HasUnseenPublishedFrame()
+    return ns.SpellReminderFrames and ns.SpellReminderFrames.HasUnseenFrame
+        and ns.SpellReminderFrames.HasUnseenFrame(T.cells) or false
+end
+
 function T.Update()
     local config, host = R.Get(10060), R.hosts[10060]
     local pi = config and config.pi
@@ -238,10 +292,14 @@ function T.Update()
     local byUnit = {}
     for _, member in ipairs(R.roster) do byUnit[member.unit] = member end
     if T.request and (not pi or not RequestAllowed(pi)) then T.ClearRequest() end
+    local restricted = R.Restricted()
     for frame, record in pairs(T.cells) do
-        -- A secure header can recycle a cell without a roster event.
+        -- A secure header can recycle or resize a cell without a roster event.
         local unit = ns.SpellReminderFrames.Unit(frame)
         local member = record.available and byUnit[unit] or nil
+        if not restricted and record.available and unit and config then
+            ConfigureRecord(record, config, member)
+        end
         local scope = pi and member and M.WatchScope(pi, member, content, focusGUID)
         Apply(record, member, scope, config, live, T.request)
     end

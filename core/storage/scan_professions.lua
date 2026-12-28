@@ -11,6 +11,10 @@ function ScanProfessions.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanProfessions.IsDirty()
+    return hasDirty and type(GetProfessions) == "function"
+end
+
 local function Append(list, index, isPrimary)
     if not index then return end
     local name, icon, rank, maxRank, _, _, skillLineID = GetProfessionInfo(index)

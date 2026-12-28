@@ -66,20 +66,17 @@ libs\LibRangeCheck-3.0\LibRangeCheck-3.0.lua
 init.lua
 
 # == localization (must precede any string consumer) ==
+# Runtime-only key array + non-enUS overlays (~1.7k keys). Options-only keys
+# (~5.6k) live in core/locale/options/ and load on demand via QUI_Options.toc,
+# merging in-place into ns.L via ns.LocaleData.ApplyOverlay.
+#
+# Every file self-gates on QUIDB.global.selectedLocale or GetLocale() and packs
+# its table inside a long-bracket string:
+#   * enUS/enGB clients return immediately from enUS.lua and all ten overlays
+#     with zero table allocation.
+#   * Non-enUS clients unpack only the active locale, flatten directly into
+#     ns.L, and release the temporary keys/active arrays immediately.
 core\locale\enUS.lua
-# Non-enUS translations. Each chunk self-gates on GetLocale() (with the
-# QUIDB.global.selectedLocale override) and returns immediately unless it is
-# the active one, so only one table is ever built — the other nine cost compile
-# time only, and their bytecode is collectable as soon as they return.
-#
-# They must be HERE, not in a LoadOnDemand addon: locale.lua (next) captures
-# ns.LocaleData.active as an UPVALUE, so an overlay arriving later never
-# reaches ns.L at all. File-scope consumers (BINDING_NAME_* in
-# QUI_Bags/bags/bags.lua) and everything built during the login sequence
-# read ns.L before any options addon could load.
-#
-# They used to be ten LoadOnDemand QUI_OptionsSearch_<loc> sub-addons, which
-# cost 10 shipped folders to save ~51 ms of login compile.
 core\locale\deDE.lua
 core\locale\esES.lua
 core\locale\esMX.lua
@@ -158,6 +155,7 @@ core\settings\schema.lua
 core\settings\provider_features.lua
 core\settings\pins.lua
 core\settings\pins_lifecycle.lua
+core\settings\conditional_overrides.lua
 core\rangeutils.lua
 core\aura_theme.lua
 core\aura_skin.lua
@@ -173,6 +171,8 @@ core\aura_preview.lua
 # settings styling. Lives in core because BOTH QUI_GroupFrames (runtime) and
 # QUI_Options (settings preview) consume it.
 core\group_frame_chrome.lua
+core\group_frame_nicknames.lua
+core\group_frame_order.lua
 
 
 
@@ -186,10 +186,10 @@ modules\ui\uihider.lua
 
 
 # == modules/layout/layout.xml ==
-modules\layout\layoutmode.lua
-modules\layout\layoutmode_ui.lua
-modules\layout\layoutmode_settings.lua
-modules\layout\layoutmode_utils.lua
+# Lightweight Layout Mode registration stub (~20 KB) loads eagerly at login;
+# full layoutmode*.lua (~318 KB) loads on demand via QUI_Options.toc and
+# hydrates ns.QUI_LayoutMode in-place on first open.
+modules\layout\layoutmode_stub.lua
 modules\layout\anchoring.lua
 
 
@@ -202,23 +202,21 @@ modules\integrations\abilitytimeline.lua
 # == merged QUI_UI bundle (skinning, datatexts, minimap, infobar, qol, alts,
 #    combat, dungeon, trackers, utility). Order is load-bearing — preserved
 #    verbatim from the former QUI_UI.toc; [Bootstrap] tags dropped (meaningless
-#    in the non-LOD main addon). The alts roster files at the tail compile at
-#    login and build their window on first open. The former QUI_UI bootstrap
+#    in the non-LOD main addon). Only alts.lua and alts_trigger.lua load eagerly;
+#    the Alts roster data and views (~123 KB) load on demand via QUI_Options.toc.
+#    The former QUI_UI bootstrap
 #    namespace-proxy is intentionally OMITTED: these files now share the main
 #    addon's ns directly (it IS QUI._ns), so a proxy would self-reference. ==
-# character_chrome is the single chrome owner both character modules consult;
-# it must precede character_pane\character.lua and frames\character.lua.
-modules\skinning\frames\character_chrome.lua
-modules\skinning\character_pane\character.lua
-modules\skinning\character_pane\inspect.lua
+# base.lua and dispatcher.lua load first so every skinning module routes
+# ADDON_LOADED listeners and lazy panel refreshes through one dispatcher.
+# Only HUD / always-visible skinners load eagerly here (~270 KB); the 20
+# Blizzard UI panel skinners (~900 KB) load on demand via QUI_SkinningPanels.
 modules\skinning\base.lua
-modules\skinning\gameplay\keystone.lua
+modules\skinning\dispatcher.lua
 modules\skinning\notifications\alerts.lua
 modules\skinning\notifications\loot.lua
 modules\skinning\gameplay\mplus_timer.lua
-modules\skinning\frames\character.lua
 modules\skinning\frames\statustracking.lua
-modules\skinning\frames\inspect.lua
 modules\skinning\gameplay\powerbaralt.lua
 modules\skinning\gameplay\swing_timers.lua
 modules\skinning\notifications\readycheck.lua
@@ -226,20 +224,6 @@ modules\skinning\system\gamemenu.lua
 modules\skinning\system\popups.lua
 modules\skinning\frames\overrideactionbar.lua
 modules\skinning\gameplay\objectivetracker.lua
-modules\skinning\frames\instanceframes.lua
-modules\skinning\frames\delves.lua
-modules\skinning\frames\pvpmatch.lua
-modules\skinning\frames\auctionhouse.lua
-modules\skinning\frames\craftingorders.lua
-modules\skinning\frames\professions.lua
-modules\skinning\frames\interaction.lua
-modules\skinning\frames\misc_frames.lua
-modules\skinning\frames\mail.lua
-modules\skinning\frames\social.lua
-modules\skinning\frames\journals.lua
-modules\skinning\frames\achievement.lua
-modules\skinning\frames\worldmap.lua
-modules\skinning\frames\weeklyrewards.lua
 modules\skinning\system\tooltips.lua
 modules\datatexts\alts_data.lua
 modules\datatexts\datatexts.lua
@@ -300,6 +284,9 @@ modules\qol\focus_marker.lua
 modules\qol\healer_mana.lua
 modules\qol\death_alert.lua
 modules\qol\friends_decor.lua
+modules\qol\group_finder_filter.lua
+modules\qol\group_finder_data.lua
+modules\qol\group_finder.lua
 modules\qol\audio_device.lua
 modules\qol\extended_ignore.lua
 modules\qol\event_sounds.lua
@@ -307,6 +294,8 @@ modules\qol\sound_mute_catalog.lua
 modules\qol\sound_mute.lua
 modules\qol\collection_fanfare.lua
 modules\qol\bonus_roll.lua
+modules\qol\loadouts.lua
+modules\qol\loadout_switching.lua
 modules\dungeon\keystone.lua
 modules\dungeon\mplus_timer.lua
 modules\dungeon\mplus_progress.lua
@@ -314,16 +303,8 @@ modules\dungeon\teleport.lua
 modules\dungeon\map_teleports.lua
 modules\dungeon\party_keystones.lua
 modules\dungeon\brez_counter.lua
+modules\dungeon\party_interrupt_spells.lua
+modules\dungeon\party_interrupt_view.lua
+modules\dungeon\party_interrupts.lua
 modules\alts\alts.lua
 modules\alts\alts_trigger.lua
-modules\alts\roster_data.lua
-modules\alts\views\shared.lua
-modules\alts\views\window.lua
-modules\alts\views\filter_popup.lua
-modules\alts\views\roster.lua
-modules\alts\views\professions.lua
-modules\alts\views\reputations.lua
-modules\alts\views\weeklies.lua
-modules\alts\views\currencies.lua
-modules\alts\views\equipment.lua
-modules\alts\views\search.lua

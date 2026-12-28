@@ -414,7 +414,12 @@ local function EnsureFrame()
     frame:SetMovable(true)
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    frame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    frame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if UIKit and UIKit.RefreshRoundedSurfaces then
+            UIKit.RefreshRoundedSurfaces(self)
+        end
+    end)
     frame:SetClampedToScreen(true)
     frame:Hide()
 

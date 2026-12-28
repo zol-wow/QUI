@@ -75,6 +75,20 @@ local function BuildThemePresetOptions()
     return options
 end
 
+local function RefreshThemeAccent(general)
+    local color = general.addonAccentColor
+    if color and GUI.ApplyAccentColor then
+        GUI:ApplyAccentColor(color[1], color[2], color[3])
+    end
+    RefreshSkinSurfaces()
+    RefreshTooltipSkin()
+    if ColorPickerFrame and ColorPickerFrame:IsShown() then
+        WatchAccentPickerClose()
+    else
+        QueueAccentPanelRefresh()
+    end
+end
+
 local function ApplyThemePreset(general, presetName)
     if type(general) ~= "table" or type(presetName) ~= "string" then return end
     general.themePreset = presetName
@@ -85,12 +99,19 @@ local function ApplyThemePreset(general, presetName)
         r, g, b = GUI:ResolveThemePreset(presetName)
     end
     general.addonAccentColor = { r, g, b, 1 }
-    if GUI.ApplyAccentColor then
-        GUI:ApplyAccentColor(r, g, b)
-    end
-    RefreshSkinSurfaces()
-    RefreshTooltipSkin()
-    QueueAccentPanelRefresh()
+    RefreshThemeAccent(general)
+end
+
+local function ApplyCustomAccent(general)
+    general.themePreset = "Custom"
+    general.skinUseClassColor = false
+    if GUI.RefreshFormBinding then GUI:RefreshFormBinding(general, "themePreset") end
+    RefreshThemeAccent(general)
+end
+
+if GUI.SettingsHistory then
+    GUI.SettingsHistory.RegisterCompound("general.themePreset", { "addonAccentColor", "skinUseClassColor" }, RefreshThemeAccent)
+    GUI.SettingsHistory.RegisterCompound("general.addonAccentColor", { "themePreset", "skinUseClassColor" }, RefreshThemeAccent, ApplyCustomAccent)
 end
 
 local function ApplyThemeColors()
@@ -223,21 +244,11 @@ local function BuildThemeColorsTab(tabContent)
     themeDropdown = GUI:CreateFormDropdown(sTA.frame, nil, BuildThemePresetOptions(), "themePreset", general, function(presetName)
         ApplyThemePreset(general, presetName)
         if accentColorPicker and accentColorPicker.UpdateVisual then
-            accentColorPicker:UpdateVisual(general.addonAccentColor)
+            accentColorPicker.UpdateVisual(general.addonAccentColor)
         end
     end, { description = ns.L["Global accent preset used by the options panel and accent-colored UI surfaces."] })
-    accentColorPicker = GUI:CreateFormColorPicker(sTA.frame, nil, "addonAccentColor", general, function(r, g, b)
-        general.themePreset = "Custom"
-        general.skinUseClassColor = false
-        if themeDropdown and themeDropdown.UpdateVisual then
-            themeDropdown:UpdateVisual("Custom")
-        end
-        if GUI.ApplyAccentColor then
-            GUI:ApplyAccentColor(r, g, b)
-        end
-        RefreshSkinSurfaces()
-        RefreshTooltipSkin()
-        WatchAccentPickerClose()
+    accentColorPicker = GUI:CreateFormColorPicker(sTA.frame, nil, "addonAccentColor", general, function()
+        ApplyCustomAccent(general)
     end, { noAlpha = true },
         { description = ns.L["Custom accent color used when Theme Preset is set to Custom."] })
     sTA.AddRow(

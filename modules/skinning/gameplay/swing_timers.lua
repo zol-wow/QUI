@@ -15,7 +15,14 @@ SwingTimers.entries = {
 function SwingTimers.GetSettings(key)
     local core = Helpers.GetCore()
     local profile = core and core.db and core.db.profile
-    return profile and profile.swingTimers and profile.swingTimers[key]
+    local settings = profile and profile.swingTimers and profile.swingTimers[key]
+    if settings and type(key) == "string" and key ~= "" and not key:find(".", 1, true) then
+        local gui = _G.QUI and _G.QUI.GUI
+        if gui and gui._dbPathIndex and gui.RegisterSearchDBTablePath and not gui._dbPathIndex[settings] then
+            gui:RegisterSearchDBTablePath(settings, "profile.swingTimers." .. key)
+        end
+    end
+    return settings
 end
 
 function SwingTimers.IsEnabled()
@@ -217,7 +224,6 @@ function SwingTimers.Refresh()
 end
 
 local events = CreateFrame("Frame")
-events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("PLAYER_IN_COMBAT_CHANGED")
 events:SetScript("OnEvent", function(_, event, addon)
@@ -227,6 +233,11 @@ events:SetScript("OnEvent", function(_, event, addon)
         SwingTimers.Refresh()
     end
 end)
+if SkinBase and SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_SwingTimer", SwingTimers.Refresh, 0)
+else
+    events:RegisterEvent("ADDON_LOADED")
+end
 ns.WhenLoggedIn(SwingTimers.Refresh)
 ns.Registry:Register("swingTimers", {
     refresh = SwingTimers.Refresh, priority = 80, group = "skinning",

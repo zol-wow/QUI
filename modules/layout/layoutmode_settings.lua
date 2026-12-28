@@ -215,6 +215,7 @@ local function CreatePanel()
     dragHandle:SetScript("OnDragStop", function()
         panel:StopMovingOrSizing()
         panel._userDragged = true
+        if UIKit and UIKit.RefreshRoundedSurfaces then UIKit.RefreshRoundedSurfaces(panel) end
     end)
 
     local scrollFrame = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
@@ -226,6 +227,31 @@ local function CreatePanel()
     content:SetWidth(PANEL_WIDTH - (CONTENT_PADDING * 2) - 22)
     content:SetHeight(1)
     scrollFrame:SetScrollChild(content)
+
+    local scrollSettleGen = 0
+    local scrollDragging = false
+    local function RefreshScrollRoundedSurfacesNow()
+        scrollSettleGen = scrollSettleGen + 1
+        if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+            ns.UIKit.ScheduleRefreshRoundedSurfaces(content)
+        end
+    end
+    local function ScheduleScrollSettleRefresh()
+        scrollSettleGen = scrollSettleGen + 1
+        if scrollDragging then return end
+        local gen = scrollSettleGen
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.08, function()
+                if gen == scrollSettleGen and not scrollDragging then
+                    if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                        ns.UIKit.ScheduleRefreshRoundedSurfaces(content)
+                    end
+                end
+            end)
+        else
+            RefreshScrollRoundedSurfacesNow()
+        end
+    end
 
     local scrollBar = scrollFrame.ScrollBar
     if scrollBar then
@@ -243,14 +269,41 @@ local function CreatePanel()
         scrollBar:HookScript("OnShow", function()
             if panel._scrollFrame then UpdatePanelScroll(panel) end
         end)
+        scrollBar:HookScript("OnMouseDown", function()
+            scrollDragging = true
+            scrollSettleGen = scrollSettleGen + 1
+        end)
+        scrollBar:HookScript("OnMouseUp", function()
+            scrollDragging = false
+            RefreshScrollRoundedSurfacesNow()
+        end)
+        scrollBar:HookScript("OnHide", function()
+            scrollDragging = false
+            scrollSettleGen = scrollSettleGen + 1
+        end)
+        scrollBar:HookScript("OnValueChanged", function()
+            ScheduleScrollSettleRefresh()
+        end)
     end
+    panel:HookScript("OnHide", function()
+        scrollDragging = false
+        scrollSettleGen = scrollSettleGen + 1
+    end)
 
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
         local currentScroll = SafeGetVerticalScroll(self)
         local maxScroll = SafeGetVerticalScrollRange(self)
         local newScroll = math.max(0, math.min(currentScroll - (delta * SCROLL_STEP), maxScroll))
+        if newScroll > 0 and newScroll < maxScroll then
+            local px = (ns.UIKit and ns.UIKit.GetPixelSize and ns.UIKit.GetPixelSize(self)) or 1
+            if px > 0 then
+                newScroll = math.floor(newScroll / px + 0.5) * px
+                newScroll = math.max(0, math.min(newScroll, maxScroll))
+            end
+        end
         self:SetVerticalScroll(newScroll)
+        ScheduleScrollSettleRefresh()
     end)
 
     panel._scrollFrame = scrollFrame

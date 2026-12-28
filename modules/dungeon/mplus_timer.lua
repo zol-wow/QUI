@@ -109,30 +109,22 @@ MPlusTimer.state = ns.Helpers.DeepCopy(defaultState)
 
 local scenarioTrackerHiddenByTimer = false
 local pendingObjectiveTrackerSuppressed
-local objectiveTrackerSuppressionDeferral
+local SetScenarioObjectiveTrackerSuppressed
 
-local function SetScenarioObjectiveTrackerSuppressed(suppressed)
+local function ApplyPendingObjectiveTrackerSuppression()
+    SetScenarioObjectiveTrackerSuppressed(pendingObjectiveTrackerSuppressed)
+end
+
+SetScenarioObjectiveTrackerSuppressed = function(suppressed)
     if not ScenarioObjectiveTracker then
         return
     end
     if InCombatLockdown and InCombatLockdown() then
         pendingObjectiveTrackerSuppressed = suppressed
-        if not objectiveTrackerSuppressionDeferral then
-            objectiveTrackerSuppressionDeferral = CreateFrame("Frame")
-            objectiveTrackerSuppressionDeferral:SetScript("OnEvent", function(self)
-                self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-                local shouldSuppress = pendingObjectiveTrackerSuppressed
-                pendingObjectiveTrackerSuppressed = nil
-                SetScenarioObjectiveTrackerSuppressed(shouldSuppress)
-            end)
-        end
-        objectiveTrackerSuppressionDeferral:RegisterEvent("PLAYER_REGEN_ENABLED")
+        ns.CombatQueue.Enqueue("MPlusTimer.ObjectiveTracker", ApplyPendingObjectiveTrackerSuppression, "immediate")
         return
     end
-    pendingObjectiveTrackerSuppressed = nil
-    if objectiveTrackerSuppressionDeferral then
-        objectiveTrackerSuppressionDeferral:UnregisterEvent("PLAYER_REGEN_ENABLED")
-    end
+    ns.CombatQueue.Cancel("MPlusTimer.ObjectiveTracker")
     if suppressed then
         if scenarioTrackerHiddenByTimer then
             return
@@ -1540,6 +1532,24 @@ function MPlusTimer:ApplyScale()
     end
 end
 
+local function IsMPlusGameplayHidden()
+    local lm = ns.QUI_LayoutMode
+    if lm and lm.isActive then return false end
+    local core = (GetCore and GetCore()) or ns.Addon
+    local hidden = core and core.db and core.db.profile
+        and core.db.profile.layoutMode and core.db.profile.layoutMode.hiddenHandles
+    return hidden and hidden.mplusTimer == true
+end
+
+function MPlusTimer:ReconcileGameplayVisibility()
+    if not self.frames or not self.frames.root then return end
+    if IsEnabled() and not IsMPlusGameplayHidden() and (self.state.inChallenge or self.state.demoModeActive) then
+        self:Show()
+    else
+        self.frames.root:Hide()
+    end
+end
+
 function MPlusTimer:Show()
     local justCreated = not self.frames.root
     if justCreated then
@@ -1547,9 +1557,13 @@ function MPlusTimer:Show()
     end
 
     self:UpdateLayout()
+
+    -- Apply scale and render inside Show
     self:ApplyScale()
     self:RenderAll()
-    self.frames.root:Show()
+    if not IsMPlusGameplayHidden() then
+        self.frames.root:Show()
+    end
 
     if justCreated and _G.QUI_ApplyFrameAnchor then
         _G.QUI_ApplyFrameAnchor("mplusTimer")

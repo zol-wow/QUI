@@ -462,7 +462,7 @@ local function ApplyTooltipChrome(tooltip)
 
     if SkinBase.ApplyChromeBackdrop then
         SkinBase.ApplyChromeBackdrop(frame, {
-            radius = 6, background = true, borderPixels = thickness,
+            radius = 6, background = true, borderPixels = thickness, trackPosition = true,
             borderColor = { sr, sg, sb, sa }, bgColor = { bgr, bgg, bgb, bga },
         })
     else
@@ -1126,7 +1126,6 @@ if ns.DebugRegister then
 else
     SetupDebugInstrumentation()
 end
-eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and initialized then
         QueueExtraTooltipDiscovery()
@@ -1177,10 +1176,23 @@ local function InitializeTooltipSkinning()
     SetupPostProcessor()
     DiscoverExtraTooltips()
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    if ns.SkinDispatcher and ns.SkinDispatcher.RegisterGlobalAddonListener then
+        ns.SkinDispatcher:RegisterGlobalAddonListener("tooltipsExtraDiscovery", function()
+            if initialized then
+                QueueExtraTooltipDiscovery()
+            end
+        end)
+    else
+        eventFrame:RegisterEvent("ADDON_LOADED")
+    end
     initialized = true
 end
 
-if ns.WhenLoggedIn then
+if ns.SkinDispatcher and ns.SkinDispatcher.RegisterHudActivator then
+    ns.SkinDispatcher:RegisterHudActivator("tooltips", function(enabled)
+        if enabled then InitializeTooltipSkinning() end
+    end)
+elseif ns.WhenLoggedIn then
     ns.WhenLoggedIn(InitializeTooltipSkinning)
 end
 

@@ -20,6 +20,10 @@ function ScanEquipped.MarkAllDirty()
     hasDirty = true
 end
 
+function ScanEquipped.IsDirty()
+    return hasDirty
+end
+
 local function ReadSlot(slot, onPending)
     local itemID = GetInventoryItemID("player", slot)
     if not itemID then return nil end

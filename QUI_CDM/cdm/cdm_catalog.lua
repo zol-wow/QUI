@@ -511,7 +511,16 @@ local function GetAuraIDsFromInfo(info)
     return auraIDs
 end
 
-function CDMCatalog.RebuildBlizzardCatalogMaps(spellToCDID, inCooldowns, inAuras, abilityToAura, auraIDsForSpell)
+local function AddSpellCooldown(cooldownsForSpell, spellID, relation, cooldownID, auraIDs)
+    local cooldowns = cooldownsForSpell[spellID]
+    if not cooldowns then
+        cooldowns = { owned = {}, linked = {} }
+        cooldownsForSpell[spellID] = cooldowns
+    end
+    cooldowns[relation][cooldownID] = auraIDs
+end
+
+function CDMCatalog.RebuildBlizzardCatalogMaps(spellToCDID, inCooldowns, inAuras, abilityToAura, auraIDsForSpell, auraOwnersByCooldown, cooldownsForSpell)
     if type(spellToCDID) ~= "table"
         or type(inCooldowns) ~= "table"
         or type(inAuras) ~= "table"
@@ -554,6 +563,33 @@ function CDMCatalog.RebuildBlizzardCatalogMaps(spellToCDID, inCooldowns, inAuras
                             end
                             if tooltip and tooltip ~= sid and tooltip ~= ov then
                                 AppendAuraIDs(auraIDsForSpell, tooltip, auraIDs)
+                            end
+                        end
+
+                        -- auraIDsForSpell merges an ability's auras across every cooldown it
+                        -- belongs to; keep each cooldown's own membership alongside it.
+                        if auraOwnersByCooldown and #auraIDs > 0 then
+                            local auraSet, owners = {}, {}
+                            for _, aid in ipairs(auraIDs) do
+                                auraSet[aid] = true
+                            end
+                            if sid then owners[sid] = auraSet end
+                            if ov then owners[ov] = auraSet end
+                            if tooltip then owners[tooltip] = auraSet end
+                            auraOwnersByCooldown[cdID] = owners
+
+                            -- spellToCDID only keeps the last cooldown visited, so also record
+                            -- every cooldown a spell is in: `owned` as one of its owners, `linked`
+                            -- as an aura of its ability. A tooltip spell is both.
+                            if cooldownsForSpell then
+                                for ownerID in pairs(owners) do
+                                    AddSpellCooldown(cooldownsForSpell, ownerID, "owned", cdID, auraIDs)
+                                end
+                                for aid in pairs(auraSet) do
+                                    if aid ~= sid and aid ~= ov then
+                                        AddSpellCooldown(cooldownsForSpell, aid, "linked", cdID, auraIDs)
+                                    end
+                                end
                             end
                         end
 

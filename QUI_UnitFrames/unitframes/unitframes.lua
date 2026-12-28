@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 local QUICore = ns.Addon
-local LSM = ns.LSM
+local LSM = ns.MediaCache or ns.LSM
 local Helpers = ns.Helpers
 
 local function CJKFont(fs, p, s, f)
@@ -13,7 +13,8 @@ end
 
 local IsSecretValue = Helpers.IsSecretValue
 local SafeValue = Helpers.SafeValue
-local GetDB = Helpers.CreateDBGetter("quiUnitFrames")
+local GetDB = Helpers.CreateDBGetter("quiUnitFrames", true)
+local GetBaseDB = Helpers.CreateDBGetter("quiUnitFrames")
 
 local GetCore = ns.Helpers.GetCore
 
@@ -39,7 +40,24 @@ local UnitIsPlayer = UnitIsPlayer
 local UnitGetTotalAbsorbs = UnitGetTotalAbsorbs
 local GetTime = GetTime
 
+local EMPTY_TABLE = {}
+local FALLBACK_COLORS = {
+    absorb = { 1, 1, 1 },
+    healPrediction = { 0.2, 1, 0.2 },
+    powerBar = { 0, 0.5, 1, 1 },
+    targetHighlight = { 1, 1, 1, 0.6 },
+    darkModeHealth = { 0.15, 0.15, 0.15, 1 },
+}
+
 local inInitSafeWindow = false
+local pendingCombatRefresh = {}
+local RefreshQueuedFrames
+
+local function QueueCombatRefresh(unitKey)
+    if not unitKey then return end
+    pendingCombatRefresh[unitKey] = true
+    ns.CombatQueue.Enqueue("UnitFrames.Refresh", RefreshQueuedFrames, "immediate")
+end
 
 local QUI_UF = {}
 ns.QUI_UnitFrames = QUI_UF
@@ -193,7 +211,11 @@ local VALID_BOSS_GROW_DIRECTION = {
     RIGHT = true,
 }
 
-local function GetBossLayoutSettings(settings)
+local function GetBossLayoutSettings()
+    -- Legacy spacing fallback depends on raw saved keys, which are absent
+    -- from the runtime view when a boss frame setting is overridden.
+    local db = GetBaseDB()
+    local settings = db and db.boss
     if not settings then return "DOWN", 35, 35 end
 
     local direction = rawget(settings, "growDirection") or settings.growDirection or "DOWN"
@@ -455,15 +477,13 @@ local function ResolveTextFont(fontName, fallbackPath)
 end
 
 local function FormatUnitLevelText(unit)
-    local ok, text, level = pcall(function()
-        local level = (UnitEffectiveLevel or UnitLevel)(unit)
-        if IsSecretValue(level) or type(level) ~= "number" then return "" end
-        if level < 0 then return "??", level end
-        if level == 0 then return "" end
-        return tostring(level), level
-    end)
-    if ok then return text, level end
-    return ""
+    local levelFn = UnitEffectiveLevel or UnitLevel
+    if not levelFn then return "" end
+    local ok, level = pcall(levelFn, unit)
+    if not ok or IsSecretValue(level) or type(level) ~= "number" then return "" end
+    if level < 0 then return "??", level end
+    if level == 0 then return "" end
+    return tostring(level), level
 end
 
 local TruncateName = Helpers.TruncateUTF8
@@ -473,6 +493,7 @@ QUI_UF.TruncateName = TruncateName
 local function SetUnitText(text, value, percent, style, divider, hidePercentSymbol)
     local pctFmt = hidePercentSymbol and "%.0f" or "%.0f%%"
     if style == "percent" then
+        if type(percent) == "nil" then return text:SetText("") end
         return text:SetFormattedText(pctFmt, percent)
     elseif style == "missing_percent" then
         if not IsSecretValue(percent) and percent == 0 then
@@ -484,7 +505,14 @@ local function SetUnitText(text, value, percent, style, divider, hidePercentSymb
     end
 
     local abbr = AbbreviateNumbers or AbbreviateLargeNumbers
-    if abbr then value = abbr(value) end
+    if abbr then
+        local result = abbr(value)
+        if IsSecretValue(result) or result then
+            value = result
+        elseif not IsSecretValue(value) then
+            value = tostring(value)
+        end
+    end
     if style == "missing_value" then
         text:SetFormattedText("-%s", value)
     elseif style == "both" and type(percent) ~= "nil" then
@@ -503,7 +531,8 @@ local function SetPreviewHealthText(text, hp, pct, style, divider, maxHp, hidePe
 end
 
 local function GetHealthBarColor(unit, settings)
-    if not UnitExists(unit) then
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         return 0.5, 0.5, 0.5, 1
     end
 
@@ -530,14 +559,17 @@ local function GetHealthBarColor(unit, settings)
         local reaction = Helpers.SafeToNumber(UnitReaction(unit, "player"), nil)
         if reaction and reaction > 0 then
             if reaction >= 5 then
-                local c = general and general.hostilityColorFriendly or { 0.2, 0.8, 0.2, 1 }
-                return c[1], c[2], c[3], c[4] or 1
+                local c = general and general.hostilityColorFriendly
+                if c then return c[1], c[2], c[3], c[4] or 1 end
+                return 0.2, 0.8, 0.2, 1
             elseif reaction == 4 then
-                local c = general and general.hostilityColorNeutral or { 1, 1, 0.2, 1 }
-                return c[1], c[2], c[3], c[4] or 1
+                local c = general and general.hostilityColorNeutral
+                if c then return c[1], c[2], c[3], c[4] or 1 end
+                return 1, 1, 0.2, 1
             else
-                local c = general and general.hostilityColorHostile or { 0.8, 0.2, 0.2, 1 }
-                return c[1], c[2], c[3], c[4] or 1
+                local c = general and general.hostilityColorHostile
+                if c then return c[1], c[2], c[3], c[4] or 1 end
+                return 0.8, 0.2, 0.2, 1
             end
         end
     end
@@ -547,8 +579,9 @@ local function GetHealthBarColor(unit, settings)
         return c[1], c[2], c[3], c[4] or 1
     end
 
-    local c = general and general.defaultHealthColor or { 0.2, 0.2, 0.2, 1 }
-    return c[1], c[2], c[3], c[4] or 1
+    local c = general and general.defaultHealthColor
+    if c then return c[1], c[2], c[3], c[4] or 1 end
+    return 0.2, 0.2, 0.2, 1
 end
 
 local function GetUnitPowerColor(unit)
@@ -566,7 +599,8 @@ local function UpdateHealth(frame)
     if not unit then return end
     local settings = GetUnitSettings(frame.unitKey)
 
-    if not UnitExists(unit) then
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         return
     end
 
@@ -621,8 +655,12 @@ local function UpdateHealth(frame)
     local general = GetGeneralSettings()
 
     if general and general.darkMode then
-        local c = general.darkModeHealthColor or { 0.15, 0.15, 0.15, 1 }
-        frame.healthBar:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        local c = general.darkModeHealthColor
+        if c then
+            frame.healthBar:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        else
+            frame.healthBar:SetStatusBarColor(0.15, 0.15, 0.15, 1)
+        end
     else
         local r, g, b, a = GetHealthBarColor(unit, settings)
         frame.healthBar:SetStatusBarColor(r, g, b, a)
@@ -650,7 +688,8 @@ local function UpdateAbsorbs(frame)
         return
     end
 
-    if not UnitExists(unit) then
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         frame.absorbBar:Hide()
         if frame.absorbOverflowBar then frame.absorbOverflowBar:Hide() end
         if frame.healAbsorbBar then frame.healAbsorbBar:Hide() end
@@ -661,8 +700,8 @@ local function UpdateAbsorbs(frame)
     local absorbAmount = UnitGetTotalAbsorbs(unit)
     local healthTexture = frame.healthBar:GetStatusBarTexture()
 
-    local absorbSettings = settings.absorbs or {}
-    local c = absorbSettings.color or { 1, 1, 1 }
+    local absorbSettings = settings.absorbs or EMPTY_TABLE
+    local c = absorbSettings.color or FALLBACK_COLORS.absorb
     local a = absorbSettings.opacity or 0.7
 
     do
@@ -780,7 +819,8 @@ local function UpdateHealPrediction(frame)
         return
     end
 
-    if not UnitExists(unit) then
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         frame.healPredictionBar:Hide()
         return
     end
@@ -841,7 +881,7 @@ local function UpdateHealPrediction(frame)
     end
     Helpers.ApplyBarStyle(frame.healPredictionBar, GetTexturePath(settings.texture))
 
-    local c = predictionSettings.color or { 0.2, 1, 0.2 }
+    local c = predictionSettings.color or FALLBACK_COLORS.healPrediction
     local a = predictionSettings.opacity or 0.5
     frame.healPredictionBar:SetStatusBarColor(c[1] or 0.2, c[2] or 1, c[3] or 0.2, a)
 
@@ -859,7 +899,8 @@ local function UpdatePower(frame)
     local unit = QUI_UF.GetFrameUnit(frame)
     if not unit then return end
 
-    if not UnitExists(unit) then return end
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then return end
 
     local settings = GetUnitSettings(frame.unitKey)
     if not settings or not settings.showPowerBar then
@@ -878,7 +919,7 @@ local function UpdatePower(frame)
         local r, g, b = GetUnitPowerColor(unit)
         frame.powerBar:SetStatusBarColor(r, g, b, 1)
     else
-        local c = settings.powerBarColor or { 0, 0.5, 1, 1 }
+        local c = settings.powerBarColor or FALLBACK_COLORS.powerBar
         frame.powerBar:SetStatusBarColor(c[1], c[2], c[3], 1)
     end
 end
@@ -895,7 +936,8 @@ local function UpdatePowerText(frame)
         return
     end
 
-    if not UnitExists(unit) then
+    local unitExists = UnitExists(unit)
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         frame.powerText:Hide()
         return
     end
@@ -1111,7 +1153,8 @@ local function UpdateClassificationIcon(frame)
         return
     end
 
-    if not UnitExists(QUI_UF.GetFrameUnit(frame)) then
+    local unitExists = UnitExists(QUI_UF.GetFrameUnit(frame))
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         frame.classificationIcon:Hide()
         return
     end
@@ -1189,7 +1232,8 @@ local function UpdateName(frame)
 
     if (frame.unitKey == "target" or frame.unitKey == "boss") and settings.showInlineToT then
         local totUnit = (frame.unitKey == "boss") and (unit .. "target") or "targettarget"
-        if UnitExists(totUnit) then
+        local totExists = UnitExists(totUnit)
+        if (IsSecretValue and IsSecretValue(totExists)) or totExists then
             local totName = Helpers.GetUnitDisplayName(totUnit, nameSettings.showLastName)
             if not IsSecretValue(totName) and not totName then totName = "" end
             local totCharLimit = settings.totNameCharLimit
@@ -1259,7 +1303,8 @@ local function UpdateLevelText(frame)
         return
     end
 
-    if not UnitExists(QUI_UF.GetFrameUnit(frame)) then
+    local unitExists = UnitExists(QUI_UF.GetFrameUnit(frame))
+    if not (IsSecretValue and IsSecretValue(unitExists)) and not unitExists then
         frame.levelText:SetText("")
         frame.levelText:Hide()
         return
@@ -1286,7 +1331,7 @@ local function UpdateFrame(frame)
         ApplyHealthFillDirection(frame, settings)
 
         if general and general.darkMode then
-            local c = general.darkModeHealthColor or { 0.15, 0.15, 0.15, 1 }
+            local c = general.darkModeHealthColor or FALLBACK_COLORS.darkModeHealth
             frame.healthBar:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
         else
             local r, g, b, a = GetHealthBarColor(QUI_UF.GetFrameUnit(frame), settings)
@@ -1309,7 +1354,8 @@ local function UpdateFrame(frame)
     UpdateClassificationIcon(frame)
 
     if frame.portraitTexture and frame.portrait and frame.portrait:IsShown() then
-        if UnitExists(QUI_UF.GetFrameUnit(frame)) then
+        local portraitExists = UnitExists(QUI_UF.GetFrameUnit(frame))
+        if (IsSecretValue and IsSecretValue(portraitExists)) or portraitExists then
             SetPortraitTexture(frame.portraitTexture, QUI_UF.GetFrameUnit(frame), true)
             frame.portraitTexture:SetTexCoord(0.15, 0.85, 0.15, 0.85)
         end
@@ -1321,6 +1367,47 @@ QUI_UF._GetFontOutline = GetFontOutline
 QUI_UF._GetUnitSettings = GetUnitSettings
 QUI_UF._GetGeneralSettings = GetGeneralSettings
 QUI_UF._UpdateFrame = UpdateFrame
+
+local function RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
+    if not settings.showPowerBar then
+        if frame.powerBar then frame.powerBar:Hide() end
+        if frame.powerBarSeparator then frame.powerBarSeparator:Hide() end
+        return
+    end
+
+    local bar = frame.powerBar or CreateFrame("StatusBar", nil, frame)
+    Helpers.ApplyBarStyle(bar, texturePath)
+    if not frame.powerBar then
+        bar:SetMinMaxValues(0, 100)
+        bar:SetValue(100)
+        local color = settings.powerBarColor or { 0, 0.5, 1, 1 }
+        bar:SetStatusBarColor(color[1], color[2], color[3], color[4] or 1)
+        bar:EnableMouse(false)
+        frame.powerBar = bar
+    end
+    bar:ClearAllPoints()
+    bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
+    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
+    bar:SetHeight(powerHeight)
+    bar:SetAlpha(healthOpacity)
+    bar:Show()
+
+    if settings.powerBarBorder ~= false then
+        local separator = frame.powerBarSeparator
+        if not separator then
+            separator = bar:CreateTexture(nil, "OVERLAY")
+            separator:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 0)
+            separator:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 0)
+            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
+            separator:SetVertexColor(0, 0, 0, 1)
+            frame.powerBarSeparator = separator
+        end
+        separator:SetHeight(QUICore:GetPixelSize(bar))
+        separator:Show()
+    elseif frame.powerBarSeparator then
+        frame.powerBarSeparator:Hide()
+    end
+end
 
 local function BuildFrameBars(frame, unit, unitKey, settings, general, width, height, useClassBg)
     local skinBgR, skinBgG, skinBgB = 0.1, 0.1, 0.1
@@ -1351,10 +1438,11 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
 
     local powerHeight = settings.showPowerBar and QUICore:PixelRound(settings.powerBarHeight or 4, frame) or 0
     local separatorHeight = (settings.showPowerBar and settings.powerBarBorder ~= false) and QUICore:GetPixelSize(frame) or 0
+    local texturePath = GetTexturePath(settings.texture)
     local healthBar = CreateFrame("StatusBar", nil, frame)
     healthBar:SetPoint("TOPLEFT", frame, "TOPLEFT", borderSize, -borderSize)
     healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
-    Helpers.ApplyBarStyle(healthBar, GetTexturePath(settings.texture))
+    Helpers.ApplyBarStyle(healthBar, texturePath)
     healthBar:SetMinMaxValues(0, 100)
     healthBar:SetValue(100)
     healthBar:EnableMouse(false)
@@ -1365,7 +1453,7 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
     if unitKey == "player" or unitKey == "target" then
         local predictionSettings = settings.healPrediction or {}
         local healPredictionBar = CreateFrame("StatusBar", nil, healthBar)
-        Helpers.ApplyBarStyle(healPredictionBar, GetTexturePath(settings.texture))
+        Helpers.ApplyBarStyle(healPredictionBar, texturePath)
         healPredictionBar:SetFrameLevel(healthBar:GetFrameLevel() + 1)
         healPredictionBar:SetPoint("TOP", healthBar, "TOP", 0, 0)
         healPredictionBar:SetPoint("BOTTOM", healthBar, "BOTTOM", 0, 0)
@@ -1399,7 +1487,7 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
     frame.absorbBar = absorbBar
 
     local healAbsorbBar = CreateFrame("StatusBar", nil, healthBar)
-    Helpers.ApplyBarStyle(healAbsorbBar, GetTexturePath(settings.texture))
+    Helpers.ApplyBarStyle(healAbsorbBar, texturePath)
     healAbsorbBar:SetFrameLevel(healthBar:GetFrameLevel() + 2)
     healAbsorbBar:SetAllPoints(healthBar)
     healAbsorbBar:SetMinMaxValues(0, 1)
@@ -1416,31 +1504,62 @@ local function BuildFrameBars(frame, unit, unitKey, settings, general, width, he
         healthBar:SetStatusBarColor(r, g, b, a)
     end
 
-    if settings.showPowerBar then
-        local powerBar = CreateFrame("StatusBar", nil, frame)
-        powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-        powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-        powerBar:SetHeight(powerHeight)
-        Helpers.ApplyBarStyle(powerBar, GetTexturePath(settings.texture))
-        powerBar:SetMinMaxValues(0, 100)
-        powerBar:SetValue(100)
-        local powerColor = settings.powerBarColor or { 0, 0.5, 1, 1 }
-        powerBar:SetStatusBarColor(powerColor[1], powerColor[2], powerColor[3], powerColor[4] or 1)
-        powerBar:EnableMouse(false)
-        frame.powerBar = powerBar
-
-        if settings.powerBarBorder ~= false then
-            local separator = powerBar:CreateTexture(nil, "OVERLAY")
-            separator:SetHeight(QUICore:GetPixelSize(powerBar))
-            separator:SetPoint("BOTTOMLEFT", powerBar, "TOPLEFT", 0, 0)
-            separator:SetPoint("BOTTOMRIGHT", powerBar, "TOPRIGHT", 0, 0)
-            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
-            separator:SetVertexColor(0, 0, 0, 1)
-            frame.powerBarSeparator = separator
-        end
-    end
+    RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, 1)
 
     return healthBar
+end
+
+local function SetUnitEventRegistered(frame, event, unit, enabled)
+    if enabled then
+        frame:RegisterUnitEvent(event, unit)
+    elseif frame.UnregisterEvent then
+        frame:UnregisterEvent(event)
+    end
+end
+
+local function SetGlobalEventRegistered(frame, event, enabled)
+    if enabled then
+        frame:RegisterEvent(event)
+    elseif frame.UnregisterEvent then
+        frame:UnregisterEvent(event)
+    end
+end
+
+local function SyncOptionalUnitFrameEvents(frame, unit, unitKey, settings)
+    if not frame or not unit or not settings then return end
+
+    local absorbsEnabled = frame.absorbBar ~= nil and settings.absorbs ~= nil and settings.absorbs.enabled ~= false
+    SetUnitEventRegistered(frame, "UNIT_ABSORB_AMOUNT_CHANGED", unit, absorbsEnabled)
+    SetUnitEventRegistered(frame, "UNIT_HEAL_ABSORB_AMOUNT_CHANGED", unit, absorbsEnabled)
+
+    local healPredEnabled = frame.healPredictionBar ~= nil and settings.healPrediction ~= nil and settings.healPrediction.enabled ~= false
+    SetUnitEventRegistered(frame, "UNIT_HEAL_PREDICTION", unit, healPredEnabled)
+
+    local powerEnabled = settings.showPowerBar or settings.showPowerText
+    SetUnitEventRegistered(frame, "UNIT_POWER_UPDATE", unit, powerEnabled)
+    SetUnitEventRegistered(frame, "UNIT_MAXPOWER", unit, powerEnabled)
+
+    if unitKey == "targettarget" then
+        frame:RegisterUnitEvent("UNIT_TARGET", "target")
+    elseif unitKey == "target" then
+        SetUnitEventRegistered(frame, "UNIT_TARGET", "target", settings.showInlineToT == true)
+    elseif unitKey == "boss" then
+        SetUnitEventRegistered(frame, "UNIT_TARGET", unit, settings.showInlineToT == true)
+    end
+
+    local markerEnabled = frame.targetMarker ~= nil and settings.targetMarker ~= nil and settings.targetMarker.enabled == true
+    SetGlobalEventRegistered(frame, "RAID_TARGET_UPDATE", markerEnabled)
+
+    if unitKey == "player" or unitKey == "target" or unitKey == "focus" then
+        local leaderEnabled = settings.leaderIcon ~= nil and settings.leaderIcon.enabled == true
+        SetGlobalEventRegistered(frame, "PARTY_LEADER_CHANGED", leaderEnabled)
+        SetGlobalEventRegistered(frame, "GROUP_ROSTER_UPDATE", leaderEnabled)
+    end
+
+    if unitKey == "target" or unitKey == "focus" or unitKey == "boss" then
+        local classIconEnabled = settings.classificationIcon ~= nil and settings.classificationIcon.enabled == true
+        SetUnitEventRegistered(frame, "UNIT_CLASSIFICATION_CHANGED", unit, classIconEnabled)
+    end
 end
 
 local UpdateBossRangeAlpha, SeedBossFrameRangeAlpha
@@ -1592,24 +1711,6 @@ local function CreateBossFrame(unit, frameKey, bossIndex)
         frame.targetHighlight = targetHighlight
     end
 
-    local _powerThrottleElapsed = 0
-    local _powerThrottleDirty = false
-    local POWER_THROTTLE_INTERVAL = 0.2
-    local function PowerThrottleOnUpdate(self, delta)
-        if not _powerThrottleDirty then
-            self:SetScript("OnUpdate", nil)
-            _powerThrottleElapsed = 0
-            return
-        end
-        _powerThrottleElapsed = _powerThrottleElapsed + delta
-        if _powerThrottleElapsed < POWER_THROTTLE_INTERVAL then return end
-        _powerThrottleElapsed = 0
-        _powerThrottleDirty = false
-        UpdatePower(self)
-        UpdatePowerText(self)
-        self:SetScript("OnUpdate", nil)
-    end
-
     frame:SetScript("OnEvent", function(self, event, ...)
         local frameUnit = QUI_UF.GetFrameUnit(self)
         if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
@@ -1623,20 +1724,11 @@ local function CreateBossFrame(unit, frameKey, bossIndex)
             if eventUnit == frameUnit then
                 UpdateAbsorbs(self)
             end
-        elseif event == "UNIT_POWER_FREQUENT" then
-            local eventUnit = ...
-            if eventUnit == frameUnit then
-                _powerThrottleDirty = true
-                self:SetScript("OnUpdate", PowerThrottleOnUpdate)
-            end
         elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" then
             local eventUnit = ...
             if eventUnit == frameUnit then
                 UpdatePower(self)
                 UpdatePowerText(self)
-                _powerThrottleDirty = false
-                _powerThrottleElapsed = 0
-                self:SetScript("OnUpdate", nil)
             end
         elseif event == "UNIT_NAME_UPDATE" then
             local eventUnit = ...
@@ -1667,19 +1759,9 @@ local function CreateBossFrame(unit, frameKey, bossIndex)
 
     frame:RegisterUnitEvent("UNIT_HEALTH", unit)
     frame:RegisterUnitEvent("UNIT_MAXHEALTH", unit)
-    frame:RegisterUnitEvent("UNIT_ABSORB_AMOUNT_CHANGED", unit)
-    frame:RegisterUnitEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", unit)
-    frame:RegisterUnitEvent("UNIT_POWER_UPDATE", unit)
-    frame:RegisterUnitEvent("UNIT_POWER_FREQUENT", unit)
-    frame:RegisterUnitEvent("UNIT_MAXPOWER", unit)
     frame:RegisterUnitEvent("UNIT_NAME_UPDATE", unit)
     frame:RegisterUnitEvent("UNIT_LEVEL", unit)
-    frame:RegisterUnitEvent("UNIT_TARGET", unit)
-    frame:RegisterEvent("RAID_TARGET_UPDATE")
-
-    if settings.classificationIcon and settings.classificationIcon.enabled then
-        frame:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", unit)
-    end
+    SyncOptionalUnitFrameEvents(frame, unit, "boss", settings)
 
     if _G.ClickCastFrames then
         _G.ClickCastFrames[frame] = true
@@ -1727,11 +1809,20 @@ end
 
 local function ForceUpdateToT(includeIdentity)
     local totFrame = QUI_UF.frames and QUI_UF.frames.targettarget
-    if not totFrame or not UnitExists("targettarget") then return end
+    if not totFrame then return end
+    local totExists = UnitExists("targettarget")
+    if not (IsSecretValue and IsSecretValue(totExists)) and not totExists then return end
+    local settings = GetUnitSettings and GetUnitSettings("targettarget")
     UpdateHealth(totFrame)
-    UpdateAbsorbs(totFrame)
-    UpdatePower(totFrame)
-    UpdatePowerText(totFrame)
+    if not settings or (settings.absorbs and settings.absorbs.enabled ~= false) then
+        UpdateAbsorbs(totFrame)
+    end
+    if not settings or settings.showPowerBar then
+        UpdatePower(totFrame)
+    end
+    if not settings or settings.showPowerText then
+        UpdatePowerText(totFrame)
+    end
     if includeIdentity then
         UpdateName(totFrame)
         UpdateLevelText(totFrame)
@@ -1746,7 +1837,8 @@ local function StartToTTicker()
     local TOT_IDENTITY_TICKS = 4
     local tick = 0
     totUpdateTicker = C_Timer.NewTicker(TOT_UPDATE_INTERVAL, function()
-        if UnitExists("targettarget") then
+        local totExists = UnitExists("targettarget")
+        if (IsSecretValue and IsSecretValue(totExists)) or totExists then
             tick = (tick + 1) % TOT_IDENTITY_TICKS
             ForceUpdateToT(tick == 0)
         end
@@ -1758,6 +1850,50 @@ local function StopToTTicker()
         totUpdateTicker:Cancel()
         totUpdateTicker = nil
     end
+end
+
+local function ShouldRunToTTicker(totFrame)
+    totFrame = totFrame or (QUI_UF.frames and QUI_UF.frames.targettarget)
+    if not totFrame then return false end
+    if totFrame._quiGameplayHidden then return false end
+    if QUI_UF.previewMode and QUI_UF.previewMode.targettarget then return false end
+    local settings = GetUnitSettings and GetUnitSettings("targettarget")
+    if settings and settings.enabled == false then return false end
+    if totFrame.IsVisible then
+        local vis = totFrame:IsVisible()
+        if not (IsSecretValue and IsSecretValue(vis)) and not vis then return false end
+    elseif totFrame.IsShown then
+        local shown = totFrame:IsShown()
+        if not (IsSecretValue and IsSecretValue(shown)) and not shown then return false end
+    end
+    if totFrame.GetAlpha then
+        local alpha = totFrame:GetAlpha()
+        if not (IsSecretValue and IsSecretValue(alpha)) and type(alpha) == "number" and alpha < 0.01 then
+            return false
+        end
+    end
+    local targetExists = UnitExists("target")
+    if IsSecretValue and IsSecretValue(targetExists) then
+        return true -- @secret-policy: fail-open-active
+    end
+    if not targetExists then return false end
+    return true
+end
+
+local function SyncToTTicker(totFrame, refreshOnResume)
+    if ShouldRunToTTicker(totFrame) then
+        local wasStopped = (totUpdateTicker == nil)
+        StartToTTicker()
+        if wasStopped and refreshOnResume then
+            ForceUpdateToT(true)
+        end
+    else
+        StopToTTicker()
+    end
+end
+
+function QUI_UF:SyncToTTicker(refreshOnResume)
+    SyncToTTicker(self.frames and self.frames.targettarget, refreshOnResume)
 end
 
 local _bossTargetHighlightFrame = nil
@@ -1777,14 +1913,17 @@ local function UpdateBossTargetHighlight()
     for i = 1, 5 do
         local frame = QUI_UF.frames["boss" .. i]
         local frameUnit = QUI_UF.GetFrameUnit(frame)
-        if frame and frameUnit and frame.targetHighlight and UnitExists(frameUnit) then
-            local isTarget = UnitIsUnit(frameUnit, "target")
-            if not IsSecretValue(isTarget) and isTarget then
-                local c = hlSettings.color or { 1, 1, 1, 0.6 }
-                frame.targetHighlight:SetBackdropBorderColor(c[1], c[2], c[3], c[4] or 0.6)
-                frame.targetHighlight:Show()
-                _bossTargetHighlightFrame = frame
-                return
+        if frame and frameUnit and frame.targetHighlight then
+            local bossExists = UnitExists(frameUnit)
+            if (IsSecretValue and IsSecretValue(bossExists)) or bossExists then
+                local isTarget = UnitIsUnit(frameUnit, "target")
+                if not IsSecretValue(isTarget) and isTarget then
+                    local c = hlSettings.color or FALLBACK_COLORS.targetHighlight
+                    frame.targetHighlight:SetBackdropBorderColor(c[1], c[2], c[3], c[4] or 0.6)
+                    frame.targetHighlight:Show()
+                    _bossTargetHighlightFrame = frame
+                    return
+                end
             end
         end
     end
@@ -1881,8 +2020,11 @@ local function EnsureBossRangeEventFrame()
             if not ShouldApplyBossRangeAlpha() then return end
             local frame = QUI_UF.frames and QUI_UF.frames[token]
             local frameUnit = QUI_UF.GetFrameUnit(frame)
-            if frame and frameUnit and UnitExists(frameUnit) then
-                ApplyBossRangeAlpha(frame, isInRange, range.outOfRangeAlpha or 0.4)
+            if frame and frameUnit then
+                local bossExists = UnitExists(frameUnit)
+                if (IsSecretValue and IsSecretValue(bossExists)) or bossExists then
+                    ApplyBossRangeAlpha(frame, isInRange, range.outOfRangeAlpha or 0.4)
+                end
             end
         end)
         listeners[i] = listener
@@ -1968,11 +2110,11 @@ local function CreateUnitFrame(unit, unitKey)
         RegisterStateDriver(frame, "visibility", "[@pet,exists] show; hide")
     elseif unit == "targettarget" then
         RegisterStateDriver(frame, "visibility", "[@targettarget,exists] show; hide")
-        frame:HookScript("OnShow", StartToTTicker)
+        frame:HookScript("OnShow", function(self)
+            SyncToTTicker(self, true)
+        end)
         frame:HookScript("OnHide", StopToTTicker)
-        if frame:IsShown() then
-            StartToTTicker()
-        end
+        SyncToTTicker(frame)
     elseif unit:match("^boss%d+$") then
         RegisterStateDriver(frame, "visibility", "[@" .. unit .. ",exists] show; hide")
     end
@@ -2187,87 +2329,84 @@ local function CreateUnitFrame(unit, unitKey)
     frame:RegisterEvent("PLAYER_ENTERING_WORLD")
     frame:RegisterUnitEvent("UNIT_HEALTH", unit)
     frame:RegisterUnitEvent("UNIT_MAXHEALTH", unit)
-    frame:RegisterUnitEvent("UNIT_HEAL_PREDICTION", unit)
-    frame:RegisterUnitEvent("UNIT_ABSORB_AMOUNT_CHANGED", unit)
-    frame:RegisterUnitEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", unit)
-    frame:RegisterUnitEvent("UNIT_POWER_UPDATE", unit)
-    frame:RegisterUnitEvent("UNIT_POWER_FREQUENT", unit)
-    frame:RegisterUnitEvent("UNIT_MAXPOWER", unit)
     frame:RegisterUnitEvent("UNIT_NAME_UPDATE", unit)
     frame:RegisterUnitEvent("UNIT_LEVEL", unit)
-    frame:RegisterEvent("PLAYER_TARGET_CHANGED")
-    frame:RegisterEvent("PLAYER_FOCUS_CHANGED")
-    if unitKey == "pet" then
+    if unitKey == "target" or unitKey == "targettarget" then
+        frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+    elseif unitKey == "focus" then
+        frame:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    elseif unitKey == "pet" then
         frame:RegisterUnitEvent("UNIT_PET", "player")
-    end
-    frame:RegisterEvent("UNIT_TARGET")
-    frame:RegisterEvent("RAID_TARGET_UPDATE")
-
-    if settings.leaderIcon and settings.leaderIcon.enabled and (unitKey == "player" or unitKey == "target" or unitKey == "focus") then
-        frame:RegisterEvent("PARTY_LEADER_CHANGED")
-        frame:RegisterEvent("GROUP_ROSTER_UPDATE")
-    end
-
-    if settings.classificationIcon and settings.classificationIcon.enabled and (unitKey == "target" or unitKey == "focus") then
-        frame:RegisterEvent("UNIT_CLASSIFICATION_CHANGED")
-    end
-
-    if unitKey == "player" then
+    elseif unitKey == "player" then
         frame:RegisterEvent("PLAYER_UPDATE_RESTING")
         frame:RegisterEvent("PLAYER_REGEN_DISABLED")
         frame:RegisterEvent("PLAYER_REGEN_ENABLED")
         frame:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
     end
+    SyncOptionalUnitFrameEvents(frame, unit, unitKey, settings)
 
     local _freqPower = QUI_UF.PowerCoalesce.NewState()
     local function DrainFrequentPower()
         if not QUI_UF.PowerCoalesce.OnFire(_freqPower) then return end
         local u = QUI_UF.GetFrameUnit(frame)
-        if u and UnitExists(u) then
-            UpdatePower(frame)
-            UpdatePowerText(frame)
+        if u then
+            local uExists = UnitExists(u)
+            if (IsSecretValue and IsSecretValue(uExists)) or uExists then
+                UpdatePower(frame)
+                UpdatePowerText(frame)
+            end
         end
     end
 
     frame:SetScript("OnEvent", function(self, event, arg1, arg2)
         local frameUnit = QUI_UF.GetFrameUnit(self)
         if event == "PLAYER_ENTERING_WORLD" then
+            if self.unitKey == "targettarget" then
+                SyncToTTicker(self)
+            end
             local a = self:GetAlpha()
             if not Helpers.IsSecretValue(a) and a < 0.01 then return end
             UpdateFrame(self)
         elseif event == "PLAYER_TARGET_CHANGED" then
             if self.unitKey == "target" then
-                if UnitExists(frameUnit) then
+                local targetExists = UnitExists(frameUnit)
+                if (IsSecretValue and IsSecretValue(targetExists)) or targetExists then
                     UpdateFrame(self)
                 end
             elseif self.unitKey == "targettarget" then
-                if UnitExists(frameUnit) then
+                local totExists = UnitExists(frameUnit)
+                if (IsSecretValue and IsSecretValue(totExists)) or totExists then
                     UpdateFrame(self)
                 else
                     ClearToTDisplay(self)
                 end
+                SyncToTTicker(self)
             end
         elseif event == "UNIT_TARGET" then
             if arg1 == "target" then
                 if self.unitKey == "target" then
                     UpdateName(self)
                 elseif self.unitKey == "targettarget" then
-                    if UnitExists(frameUnit) then
+                    local totExists = UnitExists(frameUnit)
+                    if (IsSecretValue and IsSecretValue(totExists)) or totExists then
                         UpdateFrame(self)
                     else
                         ClearToTDisplay(self)
                     end
+                    SyncToTTicker(self)
                 end
             end
         elseif event == "PLAYER_FOCUS_CHANGED" then
             if self.unitKey == "focus" then
-                if UnitExists(frameUnit) then
+                local focusExists = UnitExists(frameUnit)
+                if (IsSecretValue and IsSecretValue(focusExists)) or focusExists then
                     UpdateFrame(self)
                 end
             end
         elseif event == "UNIT_PET" then
             if self.unitKey == "pet" then
-                if UnitExists(frameUnit) then
+                local petExists = UnitExists(frameUnit)
+                if (IsSecretValue and IsSecretValue(petExists)) or petExists then
                     UpdateFrame(self)
                 end
             end
@@ -2298,16 +2437,16 @@ local function CreateUnitFrame(unit, unitKey)
                 UpdateHealPrediction(self)
             elseif event == "UNIT_ABSORB_AMOUNT_CHANGED" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then
                 UpdateAbsorbs(self)
-            elseif event == "UNIT_POWER_FREQUENT" then
-                if QUI_UF.EventPowerMatters(frameUnit, arg2)
-                   and QUI_UF.PowerCoalesce.OnFrequent(_freqPower) then
-                    C_Timer.After(0.2, DrainFrequentPower)
-                end
             elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" then
                 if event == "UNIT_MAXPOWER" or QUI_UF.EventPowerMatters(frameUnit, arg2) then
                     UpdatePower(self)
                     UpdatePowerText(self)
                     QUI_UF.PowerCoalesce.OnImmediate(_freqPower)
+                end
+            elseif event == "UNIT_POWER_FREQUENT" then
+                if QUI_UF.EventPowerMatters(frameUnit, arg2)
+                   and QUI_UF.PowerCoalesce.OnFrequent(_freqPower) then
+                    C_Timer.After(0.2, DrainFrequentPower)
                 end
             elseif event == "UNIT_NAME_UPDATE" then
                 UpdateName(self)
@@ -2318,7 +2457,8 @@ local function CreateUnitFrame(unit, unitKey)
         end
     end)
 
-    if UnitExists(unit) or unitKey == "player" then
+    local initExists = UnitExists(unit)
+    if (IsSecretValue and IsSecretValue(initExists)) or initExists or unitKey == "player" then
         UpdateFrame(frame)
     end
     if unitKey == "player" then
@@ -2472,6 +2612,9 @@ function QUI_UF:ShowPreview(unitKey)
     if not frame then return end
 
     self.previewMode[unitKey] = true
+    if unitKey == "targettarget" then
+        StopToTTicker()
+    end
 
     if not InCombatLockdown() then
         UnregisterStateDriver(frame, "visibility")
@@ -2598,8 +2741,12 @@ function QUI_UF:ShowPreview(unitKey)
     local general = GetGeneralSettings()
 
     if general and general.darkMode then
-        local c = general.darkModeHealthColor or { 0.15, 0.15, 0.15, 1 }
-        frame.healthBar:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        local c = general.darkModeHealthColor
+        if c then
+            frame.healthBar:SetStatusBarColor(c[1], c[2], c[3], c[4] or 1)
+        else
+            frame.healthBar:SetStatusBarColor(0.15, 0.15, 0.15, 1)
+        end
     else
         if general and general.defaultUseClassColor then
             local _, class = UnitClass("player")
@@ -2688,11 +2835,15 @@ function QUI_UF:HidePreview(unitKey)
         frame.classificationIcon:Hide()
     end
 
-    if UnitExists(QUI_UF.GetFrameUnit(frame)) or unitKey == "player" then
+    local previewExitExists = UnitExists(QUI_UF.GetFrameUnit(frame))
+    if (IsSecretValue and IsSecretValue(previewExitExists)) or previewExitExists or unitKey == "player" then
         UpdateFrame(frame)
         frame:Show()
     else
         frame:Hide()
+    end
+    if unitKey == "targettarget" then
+        SyncToTTicker(frame)
     end
 end
 
@@ -2700,12 +2851,26 @@ function QUI_UF:RefreshFrame(unitKey)
     if unitKey == "boss" then
         local settings = GetUnitSettings("boss")
         local general = GetGeneralSettings()
-        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings(settings)
+        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings()
 
         if not settings or (InCombatLockdown() and not inInitSafeWindow) then
+            if settings and InCombatLockdown() and not inInitSafeWindow then
+                QueueCombatRefresh("boss")
+            end
             for i = 1, 5 do
-                local frame = self.frames["boss" .. i]
-                if frame then UpdateFrame(frame) end
+                local bossKey = "boss" .. i
+                local frame = self.frames[bossKey]
+                if frame then
+                    if settings then
+                        SyncOptionalUnitFrameEvents(frame, QUI_UF.GetFrameUnit(frame), "boss", settings)
+                    end
+                    UpdateFrame(frame)
+                    local castbar = self.castbars[bossKey]
+                    if castbar and settings and settings.castbar and settings.castbar.enabled ~= false
+                        and QUI_Castbar and QUI_Castbar.ApplyLiveCastbarSettings then
+                        QUI_Castbar:ApplyLiveCastbarSettings(castbar, bossKey, settings.castbar)
+                    end
+                end
             end
             RefreshBossRangeCheck()
             return
@@ -2781,7 +2946,6 @@ function QUI_UF:RefreshFrame(unitKey)
                 end
 
                 frame.healthBar:SetAlpha(healthOpacity)
-                if frame.powerBar then frame.powerBar:SetAlpha(healthOpacity) end
 
                 Helpers.ApplyBarStyle(frame.healthBar, texturePath)
                 frame.healthBar:ClearAllPoints()
@@ -2789,26 +2953,7 @@ function QUI_UF:RefreshFrame(unitKey)
                 frame.healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
                 CacheHealthBarExtents(frame, settings, width, height)
 
-                if frame.powerBar then
-                    if settings.showPowerBar then
-                        Helpers.ApplyBarStyle(frame.powerBar, texturePath)
-                        frame.powerBar:ClearAllPoints()
-                        frame.powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-                        frame.powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-                        frame.powerBar:SetHeight(powerHeight)
-                        frame.powerBar:Show()
-                    else
-                        frame.powerBar:Hide()
-                    end
-                end
-
-                if frame.powerBarSeparator then
-                    if settings.showPowerBar and settings.powerBarBorder ~= false then
-                        frame.powerBarSeparator:Show()
-                    else
-                        frame.powerBarSeparator:Hide()
-                    end
-                end
+                RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
 
                 local bossNS = GetNameSettings(settings)
                 if bossNS.showName then
@@ -2942,7 +3087,6 @@ function QUI_UF:RefreshFrame(unitKey)
                         local classificationIcon = frame.indicatorFrame:CreateTexture(nil, "OVERLAY")
                         classificationIcon:Hide()
                         frame.classificationIcon = classificationIcon
-                        frame:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", QUI_UF.GetFrameUnit(frame))
                     end
                     local ci = settings.classificationIcon
                     frame.classificationIcon:SetSize(ci.size or 16, ci.size or 16)
@@ -2963,6 +3107,8 @@ function QUI_UF:RefreshFrame(unitKey)
                     frame.classificationIcon:Hide()
                 end
 
+                SyncOptionalUnitFrameEvents(frame, QUI_UF.GetFrameUnit(frame), "boss", settings)
+
                 if not self.previewMode[bossKey] then
                     UpdateFrame(frame)
                 end
@@ -2982,16 +3128,26 @@ function QUI_UF:RefreshFrame(unitKey)
     end
 
     local frame = self.frames[unitKey]
+    if InCombatLockdown() and not inInitSafeWindow then
+        QueueCombatRefresh(unitKey)
+        if frame then
+            local combatSettings = GetUnitSettings(unitKey)
+            if combatSettings then
+                SyncOptionalUnitFrameEvents(frame, QUI_UF.GetFrameUnit(frame), unitKey, combatSettings)
+            end
+            if unitKey == "targettarget" then
+                SyncToTTicker(frame)
+            end
+            UpdateFrame(frame)
+        end
+        ApplyExistingCastbarLiveSettings(unitKey)
+        return
+    end
+
     if not frame then
         if unitKey == "player" then
             ApplyStandalonePlayerCastbarMode()
         end
-        return
-    end
-
-    if InCombatLockdown() and not inInitSafeWindow then
-        UpdateFrame(frame)
-        ApplyExistingCastbarLiveSettings(unitKey)
         return
     end
 
@@ -3072,7 +3228,6 @@ function QUI_UF:RefreshFrame(unitKey)
     end
 
     frame.healthBar:SetAlpha(healthOpacity)
-    if frame.powerBar then frame.powerBar:SetAlpha(healthOpacity) end
 
     local powerHeight = settings.showPowerBar and QUICore:PixelRound(settings.powerBarHeight or 4, frame) or 0
     local separatorHeight = (settings.showPowerBar and settings.powerBarBorder ~= false) and QUICore:GetPixelSize(frame) or 0
@@ -3085,44 +3240,7 @@ function QUI_UF:RefreshFrame(unitKey)
     frame.healthBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize + powerHeight + separatorHeight)
     CacheHealthBarExtents(frame, settings, width, height)
 
-    if settings.showPowerBar then
-        if not frame.powerBar then
-            local powerBar = CreateFrame("StatusBar", nil, frame)
-            powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-            powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-            powerBar:SetHeight(powerHeight)
-            Helpers.ApplyBarStyle(powerBar, texturePath)
-            powerBar:SetMinMaxValues(0, 100)
-            powerBar:SetValue(100)
-            local powerColor = settings.powerBarColor or { 0, 0.5, 1, 1 }
-            powerBar:SetStatusBarColor(powerColor[1], powerColor[2], powerColor[3], powerColor[4] or 1)
-            powerBar:EnableMouse(false)
-            frame.powerBar = powerBar
-        end
-        Helpers.ApplyBarStyle(frame.powerBar, texturePath)
-        frame.powerBar:ClearAllPoints()
-        frame.powerBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", borderSize, borderSize)
-        frame.powerBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -borderSize, borderSize)
-        frame.powerBar:SetHeight(powerHeight)
-        frame.powerBar:Show()
-    elseif frame.powerBar then
-        frame.powerBar:Hide()
-    end
-
-    if settings.showPowerBar and settings.powerBarBorder ~= false then
-        if not frame.powerBarSeparator then
-            local separator = frame.powerBar:CreateTexture(nil, "OVERLAY")
-            separator:SetHeight(QUICore:GetPixelSize(frame.powerBar))
-            separator:SetPoint("BOTTOMLEFT", frame.powerBar, "TOPLEFT", 0, 0)
-            separator:SetPoint("BOTTOMRIGHT", frame.powerBar, "TOPRIGHT", 0, 0)
-            separator:SetTexture("Interface\\Buttons\\WHITE8x8")
-            separator:SetVertexColor(0, 0, 0, 1)
-            frame.powerBarSeparator = separator
-        end
-        frame.powerBarSeparator:Show()
-    elseif frame.powerBarSeparator then
-        frame.powerBarSeparator:Hide()
-    end
+    RefreshPowerBar(frame, settings, borderSize, powerHeight, texturePath, healthOpacity)
 
     if settings.showPortrait then
         local portraitSizePx = settings.portraitSize or 40
@@ -3171,7 +3289,8 @@ function QUI_UF:RefreshFrame(unitKey)
         frame.portraitTexture:SetPoint("TOPLEFT", portraitBorderSize, -portraitBorderSize)
         frame.portraitTexture:SetPoint("BOTTOMRIGHT", -portraitBorderSize, portraitBorderSize)
 
-        if UnitExists(QUI_UF.GetFrameUnit(frame)) then
+        local refreshPortraitExists = UnitExists(QUI_UF.GetFrameUnit(frame))
+        if (IsSecretValue and IsSecretValue(refreshPortraitExists)) or refreshPortraitExists then
             SetPortraitTexture(frame.portraitTexture, QUI_UF.GetFrameUnit(frame), true)
             frame.portraitTexture:SetTexCoord(0.15, 0.85, 0.15, 0.85)
         end
@@ -3297,8 +3416,6 @@ function QUI_UF:RefreshFrame(unitKey)
                 local leaderIcon = frame.indicatorFrame:CreateTexture(nil, "OVERLAY")
                 leaderIcon:Hide()
                 frame.leaderIcon = leaderIcon
-                frame:RegisterEvent("PARTY_LEADER_CHANGED")
-                frame:RegisterEvent("GROUP_ROSTER_UPDATE")
             end
             frame.leaderIcon:SetSize(leader.size or 16, leader.size or 16)
             frame.leaderIcon:ClearAllPoints()
@@ -3323,11 +3440,6 @@ function QUI_UF:RefreshFrame(unitKey)
                 local classificationIcon = frame.indicatorFrame:CreateTexture(nil, "OVERLAY")
                 classificationIcon:Hide()
                 frame.classificationIcon = classificationIcon
-                if unitKey == "target" or unitKey == "focus" then
-                    frame:RegisterEvent("UNIT_CLASSIFICATION_CHANGED")
-                else
-                    frame:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", QUI_UF.GetFrameUnit(frame))
-                end
             end
             frame.classificationIcon:SetSize(ci.size or 16, ci.size or 16)
             frame.classificationIcon:ClearAllPoints()
@@ -3337,6 +3449,11 @@ function QUI_UF:RefreshFrame(unitKey)
         elseif frame.classificationIcon then
             frame.classificationIcon:Hide()
         end
+    end
+
+    SyncOptionalUnitFrameEvents(frame, QUI_UF.GetFrameUnit(frame), unitKey, settings)
+    if unitKey == "targettarget" then
+        SyncToTTicker(frame)
     end
 
     if self.previewMode[unitKey] then
@@ -3366,7 +3483,7 @@ function QUI_UF:UpdateBossFrameLayout()
     local settings = GetUnitSettings("boss")
     if not settings or (InCombatLockdown() and not inInitSafeWindow) then return end
 
-    local direction, xSpacing, ySpacing = GetBossLayoutSettings(settings)
+    local direction, xSpacing, ySpacing = GetBossLayoutSettings()
     for i = 2, 5 do
         local frame = self.frames and self.frames["boss" .. i]
         local previousFrame = self.frames and self.frames["boss" .. (i - 1)]
@@ -3439,6 +3556,7 @@ function QUI_UF:Initialize()
 
     if db.targettarget and db.targettarget.enabled then
         self.frames.targettarget = CreateUnitFrame("targettarget", "targettarget")
+        SyncToTTicker(self.frames.targettarget)
         if db.targettarget.castbar and db.targettarget.castbar.enabled then
             self.castbars.targettarget = CreateCastbar(self.frames.targettarget, "targettarget", "targettarget")
         end
@@ -3462,7 +3580,7 @@ function QUI_UF:Initialize()
     end
 
     if db.boss and db.boss.enabled then
-        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings(db.boss)
+        local bossGrowDirection, bossSpacingX, bossSpacingY = GetBossLayoutSettings()
         for i = 1, 5 do
             local bossUnit = "boss" .. i
             local bossKey = "boss" .. i
@@ -3501,6 +3619,7 @@ function QUI_UF:Initialize()
         for _, castbar in pairs(self.castbars) do
             if castbar then castbar:SetAlpha(alpha) end
         end
+        SyncToTTicker(self.frames.targettarget)
     end
     if _G.QUI_RefreshUnitframesVisibility then
         _G.QUI_RefreshUnitframesVisibility()
@@ -3519,6 +3638,17 @@ function QUI_UF:RegisterWithClique()
         if frame and frame.GetName then
             _G.ClickCastFrames[frame] = true
         end
+    end
+end
+
+RefreshQueuedFrames = function()
+    local queued = {}
+    for unitKey in pairs(pendingCombatRefresh) do
+        queued[#queued + 1] = unitKey
+        pendingCombatRefresh[unitKey] = nil
+    end
+    for i = 1, #queued do
+        QUI_UF:RefreshFrame(queued[i])
     end
 end
 
@@ -3563,6 +3693,7 @@ initFrame:SetScript("OnEvent", function(self, event, arg1)
                 if castbar then castbar:SetAlpha(alpha) end
             end
         end
+        SyncToTTicker(QUI_UF.frames.targettarget)
         C_Timer.After(1.0, function()
             QUI_UF:RefreshAll()
         end)
@@ -3807,6 +3938,9 @@ do
                     if not ufdb or not ufdb[info.unit] then return end
                     local old = ufdb[info.unit].enabled ~= false
                     ufdb[info.unit].enabled = val
+                    if info.unit == "targettarget" then
+                        SyncToTTicker()
+                    end
                     RefreshUF()
                     if (val ~= false) ~= old then
                         local QUI = _G.QUI
@@ -3826,12 +3960,16 @@ do
                 setGameplayHidden = function(hide)
                     local f = QUI_UF.frames and QUI_UF.frames[info.unit]
                     if not f then return end
+                    f._quiGameplayHidden = hide and true or nil
                     if hide then
                         f:SetAlpha(0)
                         f:EnableMouse(false)
                     else
                         f:SetAlpha(1)
                         f:EnableMouse(true)
+                    end
+                    if info.unit == "targettarget" then
+                        SyncToTTicker(f, not hide)
                     end
                 end,
                 getFrame = function()

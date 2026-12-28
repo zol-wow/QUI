@@ -371,10 +371,22 @@ local function SelectDefaultTab(settings)
     end
 end
 
+-- PLAYER_SPECIALIZATION_CHANGED is not a reliable "I switched spec" signal: it
+-- fires for every group member whose spec data arrives (each raid invite) and
+-- for the player's own talent edits. Only a real change of the player's spec
+-- may pull the active tab back to the per-spec default.
+local lastDefaultTabSpecID
+
 local defaultTabFrame = CreateFrame("Frame")
 defaultTabFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 defaultTabFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 defaultTabFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
+    if event == "PLAYER_SPECIALIZATION_CHANGED" and arg1 ~= "player" then return end
+
+    local specID = Helpers.GetCurrentSpecID()
+    local specChanged = specID ~= nil and specID ~= lastDefaultTabSpecID
+    if specID ~= nil then lastDefaultTabSpecID = specID end
+
     local settings = I.GetSettings()
     if not (I.IsChatEnabled and I.IsChatEnabled(settings)) then return end
 
@@ -383,7 +395,7 @@ defaultTabFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
         if not (isInitialLogin or isReloadingUi) then return end
         C_Timer.After(0.5, function() SelectDefaultTab(settings) end)
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
-        if not settings.defaultTabPerSpec then return end
+        if not (specChanged and settings.defaultTabPerSpec) then return end
         C_Timer.After(0.3, function() SelectDefaultTab(settings) end)
     end
 end)

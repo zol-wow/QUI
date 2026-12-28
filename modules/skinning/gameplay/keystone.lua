@@ -186,17 +186,25 @@ end
 
 _G.QUI_RefreshKeystoneColors = RefreshKeystoneColors
 
-if ns.Registry then
-    ns.Registry:Register("skinKeystoneFrame", {
-        refresh = _G.QUI_RefreshKeystoneColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local keystoneRefreshDef = {
+    refresh = _G.QUI_RefreshKeystoneColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinKeystoneFrame", keystoneRefreshDef, {
+        addons = "Blizzard_ChallengesUI",
+        isLoaded = function()
+            return _G.ChallengesKeystoneFrame ~= nil and SkinBase.IsSkinned(_G.ChallengesKeystoneFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinKeystoneFrame", keystoneRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_ChallengesUI", function()
     if ChallengesKeystoneFrame then
         SkinKeystoneFrame()
     end
-end)
+end, 0, { settingKey = "skinKeystoneFrame" })

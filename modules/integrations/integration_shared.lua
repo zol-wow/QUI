@@ -48,3 +48,16 @@ function IntegrationShared.MakeQueueRetry(moduleName)
         end)
     end
 end
+
+-- Reapplies the module's positions shortly after combat next ends.
+function IntegrationShared.MakeCombatRetry(moduleName)
+    local function Apply()
+        ns[moduleName]:ApplyAllPositions()
+    end
+    local function ScheduleApply()
+        C_Timer.After(0.1, Apply)
+    end
+    return function()
+        ns.CombatQueue.Enqueue(moduleName, ScheduleApply, "immediate", true)
+    end
+end

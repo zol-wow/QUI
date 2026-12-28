@@ -30,6 +30,8 @@ local BUILTINS = {
         action = function()
             if _G.QUI_ToggleLayoutMode then
                 _G.QUI_ToggleLayoutMode()
+            elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+                ns.QUI_LayoutMode:Toggle()
             else
                 print("|cff60A5FAQUI:|r Layout Mode not loaded yet.")
             end

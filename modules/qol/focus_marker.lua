@@ -8,7 +8,6 @@ local LEGACY_MACRO_NAME = "FocusMarker_DUI"
 local MACRO_ICON = 132219
 
 local button
-local pendingApply = false
 
 local function Cfg()
     local s = GetSettings()
@@ -66,7 +65,7 @@ end
 local function Apply()
     local cfg = Cfg()
     if not cfg or not cfg.enabled then
-        pendingApply = false
+        ns.CombatQueue.Cancel("FocusMarker")
         if button and not InCombatLockdown() then
             button:SetAttribute("macrotext", "")
             button:SetAttribute("macrotext1", "")
@@ -75,10 +74,9 @@ local function Apply()
     end
 
     if InCombatLockdown() then
-        pendingApply = true
+        ns.CombatQueue.Enqueue("FocusMarker", Apply, "immediate")
         return
     end
-    pendingApply = false
 
     local body = BuildMacroBody(cfg.marker, cfg.useMouseover ~= false)
     local btn = EnsureButton()
@@ -89,12 +87,6 @@ local function Apply()
         WriteCharacterMacro(body)
     end
 end
-
-local frame = CreateFrame("Frame")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-frame:SetScript("OnEvent", function()
-    if pendingApply then Apply() end
-end)
 
 ns.RefreshFocusMarker = Apply
 

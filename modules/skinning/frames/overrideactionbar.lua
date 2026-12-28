@@ -10,7 +10,11 @@ local BUTTON_SPACING = 3
 local LEAVE_BUTTON_SIZE = 28
 local RESOURCE_BAR_WIDTH = 32
 local RESOURCE_BAR_HEIGHT = 40
-local pendingOverrideSkin = false
+local HandleBarStateChange
+
+local function QueueOverrideSkin()
+    ns.CombatQueue.Enqueue("OverrideActionBarSkin", HandleBarStateChange, "deferred")
+end
 local pendingOverridePostUpdate = false
 local overrideActionBarLifecycleHooked = false
 
@@ -163,7 +167,7 @@ local function SkinOverrideActionBar()
     local bar = _G.OverrideActionBar
     if not bar then return end
     if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingOverrideSkin = true
+        QueueOverrideSkin()
         return
     end
 
@@ -355,28 +359,27 @@ if ns.Registry then
     })
 end
 
-local function HandleBarStateChange()
+HandleBarStateChange = function()
     local bar = _G.OverrideActionBar
     if not bar then return end
 
     local settings = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.general
     if not settings or not settings.skinOverrideActionBar then return end
+
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+        QueueOverrideSkin()
+        return
+    end
+
     EnsureOverrideActionBarLifecycleHook(bar)
 
     if not bar:IsShown() then return end
-
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then
-        pendingOverrideSkin = true
-        return
-    end
 
     DeferOverrideActionBarPostUpdate()
 end
 
 local frame = CreateFrame("Frame")
-frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
 frame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
 frame:SetScript("OnEvent", function(self, event, addon)
@@ -388,12 +391,44 @@ frame:SetScript("OnEvent", function(self, event, addon)
         or event == "UPDATE_VEHICLE_ACTIONBAR"
         or event == "UPDATE_OVERRIDE_ACTIONBAR" then
         HandleBarStateChange()
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingOverrideSkin then
-            pendingOverrideSkin = false
-            HandleBarStateChange()
-        end
     end
 end)
 
-if ns.WhenLoggedIn then ns.WhenLoggedIn(HandleBarStateChange) end
+if SkinBase.OnAddOnLoaded then
+    SkinBase.OnAddOnLoaded("Blizzard_OverrideActionBar", HandleBarStateChange, 0, {
+        settingKey = "skinOverrideActionBar",
+        deferInCombat = true,
+    })
+else
+    frame:RegisterEvent("ADDON_LOADED")
+end
+
+local function SyncOverrideActionBarLifecycle(masterEnabled)
+    local settings = QUICore and QUICore.db and QUICore.db.profile and QUICore.db.profile.general
+    local enabled = (masterEnabled ~= false)
+        and (not ns.IsSkinningEnabled or ns.IsSkinningEnabled())
+        and (not settings or settings.skinOverrideActionBar == true)
+    if not enabled then
+        if frame.UnregisterAllEvents then
+            frame:UnregisterAllEvents()
+        end
+        ns.CombatQueue.Cancel("OverrideActionBarSkin")
+        return
+    end
+    frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    frame:RegisterEvent("UPDATE_VEHICLE_ACTIONBAR")
+    frame:RegisterEvent("UPDATE_OVERRIDE_ACTIONBAR")
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then
+        QueueOverrideSkin()
+        return
+    end
+    HandleBarStateChange()
+end
+
+if ns.SkinDispatcher and ns.SkinDispatcher.RegisterHudActivator then
+    ns.SkinDispatcher:RegisterHudActivator("overrideActionBar", SyncOverrideActionBarLifecycle)
+elseif ns.WhenLoggedIn then
+    ns.WhenLoggedIn(function()
+        SyncOverrideActionBarLifecycle(true)
+    end)
+end

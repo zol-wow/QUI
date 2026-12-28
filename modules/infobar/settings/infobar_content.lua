@@ -354,12 +354,25 @@ ProviderPanels:RegisterAfterLoad(function(ctx)
                 empty:SetPoint("TOPLEFT", 4, -8)
             end
             viewport:SetScript("OnMouseWheel", function(self, delta)
-                local offset = math.max(0, math.min(math.max(0, listHeight - self:GetHeight()),
+                local maxScroll = math.max(0, listHeight - self:GetHeight())
+                local offset = math.max(0, math.min(maxScroll,
                     self:GetVerticalScroll() - delta * 32))
+                if offset > 0 and offset < maxScroll then
+                    local px = (ns.UIKit and ns.UIKit.GetPixelSize and ns.UIKit.GetPixelSize(self)) or 1
+                    if px > 0 then
+                        offset = math.max(0, math.min(math.floor(offset / px + 0.5) * px, maxScroll))
+                    end
+                end
                 self:SetVerticalScroll(offset)
                 InfoBarPageState.arrangementScroll[zoneKey] = offset
+                if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                    ns.UIKit.ScheduleRefreshRoundedSurfaces(listHost)
+                end
             end)
             viewport:SetVerticalScroll(InfoBarPageState.arrangementScroll[zoneKey] or 0)
+            if ns.UIKit and ns.UIKit.ScheduleRefreshRoundedSurfaces then
+                ns.UIKit.ScheduleRefreshRoundedSurfaces(listHost)
+            end
             maxHeight = 410
         end
         local UpdateContentHeight

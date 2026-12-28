@@ -55,6 +55,7 @@ local ANCHORING_DEFAULTS = {
 }
 
 local HUD_MIN_WIDTH_DEFAULT = (Helpers and Helpers.HUD_MIN_WIDTH_DEFAULT) or 200
+local anchorBinding = { defaults = ANCHORING_DEFAULTS }
 
 function QUI_Anchoring_Options:GetAnchoringDB()
     local core = GetCore()
@@ -122,6 +123,10 @@ function QUI_Anchoring_Options:GetFrameDB(key)
             real[k] = v
         end,
     })
+    local gui = GetGUI()
+    if gui and gui.SettingsHistory then
+        gui.SettingsHistory.RegisterProxy(proxy, anchoringDB, anchorBinding, key)
+    end
     return proxy
 end
 
@@ -242,6 +247,8 @@ function QUI_Anchoring_Options:BuildAnchoringSection(tabContent, frameKey, optio
         nil, nil, frameKey, options.labelWidth
     )
     if anchorDropdown then
+        -- History already restores the offsets together with the target.
+        anchorDropdown._historyOnChange = OnChange
         PlaceRow(anchorDropdown)
         widgetRefs.anchorDropdown = anchorDropdown
     end

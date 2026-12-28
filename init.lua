@@ -298,10 +298,16 @@ function QUI:SlashCommandOpen(input)
             print("|cff60A5FAQUI:|r UI smoke runner did not initialize.")
         end
         return
+    elseif input and (input == "loadout" or input:match("^loadout%s")) then
+        ns.Loadouts.Command(input:match("^loadout%s*(.-)%s*$"))
+        return
     elseif input and input:match("^bonusroll%s+show%s*$") then
         if ns.BonusRoll then ns.BonusRoll.ShowPendingRoll() end
         return
     elseif input and input:match("^reminders%s+test%s*$") then
+        if not ns.Reminders and ns.AddonLoader and type(ns.AddonLoader.EnsureLoaded) == "function" then
+            ns.AddonLoader:EnsureLoaded("QUI_Reminders")
+        end
         if ns.Reminders and ns.Reminders.Test then
             local pick, reason = ns.Reminders.Test()
             if pick then
@@ -316,9 +322,23 @@ function QUI:SlashCommandOpen(input)
     elseif input and input == "debug" then
         self.db.char.debug.reload = true
         QUI:SafeReload()
+    elseif input == "pick" then
+        if InCombatLockdown() then
+            print("|cff60A5FAQUI:|r " .. ns.L["Click to Edit is unavailable during combat."])
+            return
+        end
+        local ok, reason = self:EnsureOptionsLoaded()
+        if not ok then
+            print("|cff60A5FAQUI:|r " .. ns.L["Options could not be loaded (%s)."]:format(tostring(reason)))
+            return
+        end
+        self.GUI:ToggleElementPicker()
+        return
     elseif input and (input == "layout" or input == "unlock" or input == "editmode") then
         if _G.QUI_ToggleLayoutMode then
             _G.QUI_ToggleLayoutMode()
+        elseif ns.QUI_LayoutMode and ns.QUI_LayoutMode.Toggle then
+            ns.QUI_LayoutMode:Toggle()
         else
             print("|cff60A5FAQUI:|r " .. ns.L["Layout Mode not loaded yet."])
         end
@@ -635,7 +655,6 @@ function QUI:OnEnable()
     self:BackwardsCompat()
 
     self:RegisterEvent("PLAYER_ENTERING_WORLD")
-    self:RegisterEvent("PLAYER_REGEN_ENABLED")
     self:RegisterEvent("ADDON_LOADED")
     self:RegisterOptionalPullAlias()
 
@@ -715,24 +734,6 @@ function QUI:ADDON_LOADED(_, addonName)
     self:UnregisterOptionalPullAlias()
 end
 
-local function RecoverQUIBackdrops()
-    local queue = ns._backdropColorRecovery
-    if not queue then return end
-    for f in pairs(queue) do
-        queue[f] = nil
-        if f._quiBgR then
-            ns.SafeCallMethod("defer-ooc", f, "SetBackdropColor", f._quiBgR, f._quiBgG, f._quiBgB, f._quiBgA or 1)
-        end
-        if f._quiBorderR then
-            ns.SafeCallMethod("defer-ooc", f, "SetBackdropBorderColor", f._quiBorderR, f._quiBorderG, f._quiBorderB, f._quiBorderA or 1)
-        end
-    end
-end
-
-function QUI:PLAYER_REGEN_ENABLED()
-    RecoverQUIBackdrops()
-end
-
 function QUI:PLAYER_ENTERING_WORLD(_, isInitialLogin, isReloadingUi)
     if not self.db.char.debug then
         self.db.char.debug = { reload = false }
@@ -755,7 +756,7 @@ function QUI:PLAYER_ENTERING_WORLD(_, isInitialLogin, isReloadingUi)
 
     ApplyToggleOptionsKeybind()
 
-    ns.RunAfterFirstFrame(RecoverQUIBackdrops, 0.5)
+    ns.RunAfterFirstFrame(ns.RecoverBackdropColors, 0.5)
 end
 
 function QUI:DebugPrint(...)

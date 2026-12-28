@@ -718,13 +718,21 @@ end
 
 _G.QUI_RefreshCraftingOrdersColors = RefreshCraftingOrdersColors
 
-if ns.Registry then
-    ns.Registry:Register("skinCraftingOrders", {
-        refresh = _G.QUI_RefreshCraftingOrdersColors,
-        priority = 80,
-        group = "skinning",
-        importCategories = { "skinning", "theme" },
+local craftingOrdersRefreshDef = {
+    refresh = _G.QUI_RefreshCraftingOrdersColors,
+    priority = 80,
+    group = "skinning",
+    importCategories = { "skinning", "theme" },
+}
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinCraftingOrders", craftingOrdersRefreshDef, {
+        addons = "Blizzard_ProfessionsCustomerOrders",
+        isLoaded = function()
+            return _G.ProfessionsCustomerOrdersFrame ~= nil and SkinBase.IsSkinned(_G.ProfessionsCustomerOrdersFrame)
+        end,
     })
+elseif ns.Registry then
+    ns.Registry:Register("skinCraftingOrders", craftingOrdersRefreshDef)
 end
 
 SkinBase.OnAddOnLoaded("Blizzard_ProfessionsCustomerOrders", SkinCraftingOrders, 0)

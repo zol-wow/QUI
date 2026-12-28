@@ -2,7 +2,6 @@ local GetSpecialization = (C_SpecializationInfo and C_SpecializationInfo.GetSpec
 local _, ns = ...
 local Helpers = ns.Helpers
 local QUICore = ns.Addon
-local LSM = ns.LSM
 local Shared = ns.CDMShared
 
 local CDMIcons = {}
@@ -2051,11 +2050,11 @@ local function ConfigureIcon(icon, rowConfig)
     local generalOutline = GetGeneralFontOutline()
     local durationFont = generalFont
     local stackFont = generalFont
-    if LSM and rowConfig.durationFont and rowConfig.durationFont ~= "" then
-        durationFont = LSM:Fetch("font", rowConfig.durationFont) or durationFont
+    if rowConfig.durationFont and rowConfig.durationFont ~= "" then
+        durationFont = Helpers.FetchMedia("font", rowConfig.durationFont) or durationFont
     end
-    if LSM and rowConfig.stackFont and rowConfig.stackFont ~= "" then
-        stackFont = LSM:Fetch("font", rowConfig.stackFont) or stackFont
+    if rowConfig.stackFont and rowConfig.stackFont ~= "" then
+        stackFont = Helpers.FetchMedia("font", rowConfig.stackFont) or stackFont
     end
 
     local durationSize = rowConfig.durationSize or 14
@@ -3031,6 +3030,11 @@ end
 
 local function BuildSpellEntryFromCustom(entry, idx, viewerType)
     if type(entry) ~= "table" or entry.id == nil then return nil end
+    local rules
+    if entry.talentConditions ~= nil then
+        rules = ns.CDMTalentConditions.ForEntry(viewerType, entry)
+        if not ns.CDMTalentConditions.Matches(rules) then return nil end
+    end
     local isSpellType = (entry.type ~= "item" and entry.type ~= "trinket"
         and entry.type ~= "slot" and entry.type ~= "consumable")
     local kind = entry.kind
@@ -3081,6 +3085,8 @@ local function BuildSpellEntryFromCustom(entry, idx, viewerType)
         auraUnit = entry.auraUnit,
         auraFilter = entry.auraFilter,
         quiAlerts = entry.quiAlerts,
+        _alertSource = entry.quiAlerts and not isAuraEntry and entry or nil,
+        talentConditions = rules,
         linkedSpellID = entry.linkedSpellID,
         linkedSpellIDs = entry.linkedSpellIDs,
         _selfAura = selfAura,
@@ -3172,6 +3178,12 @@ local function AppendEntrySignature(parts, prefix, entry, idx)
     AppendSignaturePart(parts, entry.spellID)
     AppendSignaturePart(parts, entry.overrideSpellID)
     AppendSignaturePart(parts, entry.source)
+    if entry.talentConditions ~= nil then
+        -- Rules are replaced atomically. Rebind pooled icons on profile or
+        -- rule changes, including changes between two passing rules.
+        AppendSignaturePart(parts, entry.talentConditions)
+        AppendSignaturePart(parts, ns.CDMTalentConditions.Matches(entry.talentConditions))
+    end
     AppendSignaturePart(parts, "linked")
     local linkedSpellIDs = entry.linkedSpellIDs
     if type(linkedSpellIDs) == "table" then
