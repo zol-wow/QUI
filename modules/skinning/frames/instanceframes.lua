@@ -59,21 +59,16 @@ local function ButtonBoostColors(bgr, bgg, bgb)
            math.min(bgb + SkinBase.CHROME.BUTTON_BOOST, 1)
 end
 
-local function AddSkinColorHoverBorder(button)
-    button:HookScript("OnEnter", function(self)
-        local bd = SkinBase.GetFrameData(self, "backdrop")
-        local sc = SkinBase.GetFrameData(self, "skinColor")
-        if bd and sc then
-            SkinBase.SetBackdropColors(bd, { SkinBase.HoverBrightenColor(sc[1], sc[2], sc[3], sc[4]) }, nil)
-        end
-    end)
-    button:HookScript("OnLeave", function(self)
-        local bd = SkinBase.GetFrameData(self, "backdrop")
-        local sc = SkinBase.GetFrameData(self, "skinColor")
-        if bd and sc then
-            SkinBase.SetBackdropColors(bd, { sc[1], sc[2], sc[3], sc[4] }, nil)
-        end
-    end)
+local function SetActivityHover(button, hovered)
+    local bd = SkinBase.GetBackdrop(button)
+    if not bd then return end
+    if hovered then
+        local r, g, b = SkinBase.GetSkinColors()
+        Helpers.SetFrameBackdropBorderColor(bd, SkinBase.HoverBrightenColor(r, g, b, 1))
+    else
+        local r, g, b, a = SkinBase.GetWindowColors()
+        Helpers.SetFrameBackdropBorderColor(bd, r, g, b, a)
+    end
 end
 
 local function StyleGroupFinderButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
@@ -85,17 +80,8 @@ local function StyleGroupFinderButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
     if button.bg then button.bg:SetAlpha(0) end
     if button.Background then button.Background:Hide() end
 
-    local backdrop = SkinBase.GetFrameData(button, "backdrop")
-    if not backdrop then
-        backdrop = CreateFrame("Frame", nil, button, "BackdropTemplate")
-        backdrop:SetAllPoints()
-        backdrop:SetFrameLevel(button:GetFrameLevel())
-        backdrop:EnableMouse(false)
-        SkinBase.SetFrameData(button, "backdrop", backdrop)
-    end
-
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
-    SkinBase.ApplyChromeBackdrop(backdrop, { radius = 5, withBackground = true, borderColor = { sr, sg, sb, sa }, bgColor = { btnBgR, btnBgG, btnBgB, 1 } })
+    SkinBase.CreateBackdrop(button, sr, sg, sb, sa, btnBgR, btnBgG, btnBgB, 1, 5)
 
     local icon = button.icon or button.Icon
     if icon then
@@ -117,14 +103,13 @@ local function StyleGroupFinderButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
         end
     end
 
-    SkinBase.SetFrameData(button, "skinColor", { sr, sg, sb, sa })
 
     local name = button.name or button.Name
     if name then
         SkinBase.SkinFontString(name, { color = { 0.9, 0.9, 0.9, 1 } })
     end
 
-    AddSkinColorHoverBorder(button)
+    SkinBase.HookHover(button, SetActivityHover)
 
     SkinBase.MarkStyled(button)
 end
@@ -880,20 +865,8 @@ local function StylePVPActivityButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
     if button.Border then button.Border:Hide() end
     if button.Ring then button.Ring:Hide() end
 
-    local backdrop = SkinBase.GetFrameData(button, "backdrop")
-    if not backdrop then
-        backdrop = CreateFrame("Frame", nil, button, "BackdropTemplate")
-        backdrop:SetAllPoints()
-        backdrop:SetFrameLevel(button:GetFrameLevel())
-        backdrop:EnableMouse(false)
-        SkinBase.SetFrameData(button, "backdrop", backdrop)
-    end
-
-    SkinBase.ApplyChromeBackdrop(backdrop, { radius = 5, withBackground = true })
-
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
-    Helpers.SetFrameBackdropColor(backdrop, btnBgR, btnBgG, btnBgB, 1)
-    Helpers.SetFrameBackdropBorderColor(backdrop, sr, sg, sb, sa)
+    SkinBase.CreateBackdrop(button, sr, sg, sb, sa, btnBgR, btnBgG, btnBgB, 1, 5)
 
     if button.SelectedTexture then
         local ar, ag, ab = SkinBase.GetSkinColors()
@@ -921,9 +894,8 @@ local function StylePVPActivityButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
         end
     end
 
-    SkinBase.SetFrameData(button, "skinColor", { sr, sg, sb, sa })
 
-    AddSkinColorHoverBorder(button)
+    SkinBase.HookHover(button, SetActivityHover)
 
     SkinBase.MarkStyled(button)
 end
@@ -946,20 +918,8 @@ local function StyleSpecificBGButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     if button.Border then button.Border:Hide() end
     if button.HighlightTexture then button.HighlightTexture:SetAlpha(0) end
 
-    local backdrop = SkinBase.GetFrameData(button, "backdrop")
-    if not backdrop then
-        backdrop = CreateFrame("Frame", nil, button, "BackdropTemplate")
-        backdrop:SetAllPoints()
-        backdrop:SetFrameLevel(button:GetFrameLevel())
-        backdrop:EnableMouse(false)
-        SkinBase.SetFrameData(button, "backdrop", backdrop)
-    end
-
-    SkinBase.ApplyChromeBackdrop(backdrop, { radius = 5, withBackground = true })
-
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
-    Helpers.SetFrameBackdropColor(backdrop, btnBgR, btnBgG, btnBgB, 0.9)
-    Helpers.SetFrameBackdropBorderColor(backdrop, sr, sg, sb, sa)
+    SkinBase.CreateBackdrop(button, sr, sg, sb, sa, btnBgR, btnBgG, btnBgB, 0.9, 5)
 
     if button.SelectedTexture then
         local ar, ag, ab = SkinBase.GetSkinColors()
@@ -983,20 +943,7 @@ local function StyleSpecificBGButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
         end
     end
 
-    button:HookScript("OnEnter", function(self)
-        local bd = SkinBase.GetFrameData(self, "backdrop")
-        if bd then
-            bd:SetBackdropBorderColor(1, 1, 1, 1)
-        end
-    end)
-    button:HookScript("OnLeave", function(self)
-        local bd = SkinBase.GetFrameData(self, "backdrop")
-        if bd then
-            local cr, cg, cb, ca = SkinBase.GetWindowColors()
-            Helpers.SetFrameBackdropBorderColor(bd, cr, cg, cb, ca)
-        end
-    end)
-
+    SkinBase.HookHover(button, SetActivityHover)
     -- HookScrollBoxAcquired composes callbacks through SkinBase.
     SkinBase.MarkStyled(button)
 end
@@ -1285,9 +1232,7 @@ local function SkinVanillaGroupFinder()
     if not frame or SkinBase.IsSkinned(frame) then return end
     SkinBase.SkinWindow(frame, { noClose = true })
     SkinBase.SkinCloseButton(_G.LFGParentFrameCloseButton)
-    for _, key in ipairs({ "ListingTab", "BrowsingTab", "WhoListingTab" }) do
-        SkinBase.SkinTab(frame[key], frame, { hover = true })
-    end
+    SkinBase.SkinTabGroup({ frame.ListingTab, frame.BrowsingTab, frame.WhoListingTab }, frame, { hover = true })
     for _, page in pairs({ _G.LFGListingFrame, _G.LFGBrowseFrame, _G.LFGWhoListFrame }) do
         SkinBase.SkinWindow(page, { noBackdrop = true, noClose = true, depth = 5 })
         SkinBase.HookScrollBoxRowFonts(page.ScrollBox, 4)
@@ -1347,11 +1292,11 @@ local function SkinInstanceFrames()
 end
 
 local function UpdateGroupFinderButtonColors(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-    local bd = button and SkinBase.GetFrameData(button, "backdrop")
+    local bd = button and SkinBase.GetBackdrop(button)
     if not bd then return end
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
     SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa }, { btnBgR, btnBgG, btnBgB, 1 })
-    SkinBase.SetFrameData(button, "skinColor", { sr, sg, sb, sa })
+    if SkinBase.GetFrameData(button, "qHover") then SetActivityHover(button, true) end
     local iconBd = button.icon and SkinBase.GetFrameData(button.icon, "backdrop")
     if iconBd then
         Helpers.SetFrameBackdropBorderColor(iconBd, sr, sg, sb, sa)
@@ -1359,12 +1304,12 @@ local function UpdateGroupFinderButtonColors(button, sr, sg, sb, sa, bgr, bgg, b
 end
 
 local function UpdatePVPActivityButtonColors(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-    local bd = button and SkinBase.GetFrameData(button, "backdrop")
+    local bd = button and SkinBase.GetBackdrop(button)
     if not bd then return end
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
     Helpers.SetFrameBackdropColor(bd, btnBgR, btnBgG, btnBgB, 1)
     Helpers.SetFrameBackdropBorderColor(bd, sr, sg, sb, sa)
-    SkinBase.SetFrameData(button, "skinColor", { sr, sg, sb, sa })
+    if SkinBase.GetFrameData(button, "qHover") then SetActivityHover(button, true) end
     if button.SelectedTexture then
         local ar, ag, ab = SkinBase.GetSkinColors()
         button.SelectedTexture:SetColorTexture(ar, ag, ab, 0.2)

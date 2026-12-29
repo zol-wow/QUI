@@ -11,6 +11,7 @@ local function IsSettingEnabled(key)
 end
 
 local function SkinPVPMatchContents(frame)
+    local tabs = frame.Tabs
     local content = frame.Content or frame.content
     if content then
         SkinBase.StripTextures(content)
@@ -27,12 +28,12 @@ local function SkinPVPMatchContents(frame)
         if container then
             SkinBase.StripTextures(container)
             local group = container.TabGroup or container.tabGroup
-            if group then
-                local tabs = { group.Tab1 or group.tab1, group.Tab2 or group.tab2, group.Tab3 or group.tab3 }
-                SkinBase.SkinTabGroup(tabs, frame, { resizeToText = true })
+            if group and not tabs then
+                tabs = { group.Tab1 or group.tab1, group.Tab2 or group.tab2, group.Tab3 or group.tab3 }
             end
         end
     end
+    SkinBase.SkinTabGroup(tabs, frame, { resizeToText = true })
     local buttons = frame.buttonContainer
     SkinBase.SkinButton(buttons and buttons.requeueButton, { strip = true, font = true })
     SkinBase.SkinButton(buttons and buttons.leaveButton, { strip = true, font = true })

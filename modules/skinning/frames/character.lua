@@ -34,7 +34,6 @@ local COLORS = {
 local iconBorders = Helpers.CreateStateTable()
 local skinnedEntries = Helpers.CreateStateTable()
 local rowAccentBars = Helpers.CreateStateTable()
-local rowHoverHooked = Helpers.CreateStateTable()
 
 local function GetWindowColors()
     local profile = Helpers.GetProfile and Helpers.GetProfile()
@@ -690,10 +689,7 @@ local function SyncRowSelection(row)
 end
 
 local function HookRowHover(row)
-    if not row or rowHoverHooked[row] or not row.HookScript then return end
-    row:HookScript("OnEnter", function(self) ApplyRowState(self, true) end)
-    row:HookScript("OnLeave", function(self) ApplyRowState(self, false) end)
-    rowHoverHooked[row] = true
+    if row and row.HookScript then SkinBase.HookHover(row, ApplyRowState, "qCharacterRowHover") end
 end
 
 local function RestyleEquipmentSetEntryText(entry)

@@ -3427,7 +3427,7 @@ function SkinBase.ClampAllTextures(frame, preserveIcon, preservedRegion)
         local region = regions[i]
         if region and region ~= preservedRegion and region.IsObjectType and region:IsObjectType("Texture")
             and not (preserveIcon and (region == frame.Icon or region == frame.Mask)) then
-            SkinBase.ClampTextureHidden(region)
+            SkinBase.ClampTextureHidden(region, region == frame.SelectedTexture and SkinBase.GetFrameData(frame, "qTabArtClamped"))
         end
     end
 end
@@ -3651,11 +3651,10 @@ function SkinBase.SkinTabButton(tab, opts)
     if not tab or SkinBase.IsStyled(tab) then return end
     opts = opts or {}
 
+    SkinBase.SetFrameData(tab, "qTabArtClamped", true)
     SkinBase.ClampAllTextures(tab, true)
     local highlight = tab.GetHighlightTexture and tab:GetHighlightTexture()
     SkinBase.ClampTextureHidden(highlight)
-    SkinBase.SetFrameData(tab, "qTabArtClamped", true)
-
     HookPanelTabSkin()
 
     local sr, sg, sb, sa = SkinBase.GetSkinColors()
@@ -3682,19 +3681,23 @@ end
 -- no signal claims. PanelTemplates disables the selected tab, so checking the
 -- disabled flag first greyed out the active tab of every skinned window.
 local function IsTabSelected(tab, owner)
+    -- Checked side tabs may share a window with an independent footer strip.
+    local checked = SkinBase.GetFrameData(tab, "tabChecked")
+    if checked ~= nil and SkinBase.GetFrameData(tab, "qTabCheckedHooked") then return checked end
     if owner then
-        local tabSystem = owner.TabSystem
-        if tabSystem and tabSystem.GetSelectedTab and tab.tabID then
-            return tab.tabID == tabSystem:GetSelectedTab()
+        local tabSystem = owner.tabSystem or owner.TabSystem
+        if tabSystem and tab.tabID then
+            local id = tabSystem.GetSelectedTab and tabSystem:GetSelectedTab() or tabSystem.selectedTabID
+            if id ~= nil then return tab.tabID == id end
         end
         local selected = (PanelTemplates_GetSelectedTab and PanelTemplates_GetSelectedTab(owner)) or owner.selectedTab
+        if type(selected) == "table" then return selected == tab end
         if selected then
             local id = tab.GetID and tab:GetID()
             if id and id > 0 then return id == selected end
             if owner.Tabs and owner.Tabs[selected] then return owner.Tabs[selected] == tab end
         end
     end
-    local checked = SkinBase.GetFrameData(tab, "tabChecked")
     if checked ~= nil then return checked end
     if tab.IsSelected and tab:IsSelected() then return true end
     if tab.isSelected then return true end
@@ -3734,6 +3737,47 @@ local function TabAccentColor(sc)
     return ar or 1, ag or 1, ab or 1
 end
 
+-- Icon strips retain native artwork and selection handlers. Draw the accent
+-- on the exposed edge without replacing the underlying button.
+function SkinBase.RefreshSideTabSelected(tab, selected, edge, inset, padding)
+    local marker = SkinBase.GetFrameData(tab, "sideTabMarker")
+    if not marker then
+        marker = tab:CreateTexture(nil, "OVERLAY")
+        SkinBase.SetFrameData(tab, "sideTabMarker", marker)
+    end
+    local r, g, b = TabAccentColor({ SkinBase.GetSkinColors() })
+    marker:SetColorTexture(r, g, b, 1)
+    marker:SetWidth(SkinBase.GetPixelSize(tab, 1))
+    marker:ClearAllPoints()
+    marker:SetPoint("TOP" .. edge, tab, "TOP" .. edge, inset, -padding)
+    marker:SetPoint("BOTTOM" .. edge, tab, "BOTTOM" .. edge, inset, padding)
+    marker:SetShown(not not selected)
+    return marker
+end
+
+-- Pooled controls may hide without an OnLeave. Keep native scripts intact.
+function SkinBase.HookHover(frame, refresh, stateKey)
+    stateKey = stateKey or "qHover"
+    local hookKey = stateKey .. "Hooked"
+    if SkinBase.GetFrameData(frame, hookKey) then return end
+    local function clear(self)
+        if not SkinBase.GetFrameData(self, stateKey) then return end
+        SkinBase.SetFrameData(self, stateKey, false)
+        refresh(self, false)
+    end
+    frame:HookScript("OnEnter", function(self)
+        if self.isDisabled or (self.IsEnabled and not self:IsEnabled()) then return end
+        SkinBase.SetFrameData(self, stateKey, true)
+        refresh(self, true)
+    end)
+    frame:HookScript("OnLeave", clear)
+    frame:HookScript("OnHide", clear)
+    if frame.HasScript and frame:HasScript("OnDisable") then
+        frame:HookScript("OnDisable", clear)
+    end
+    SkinBase.SetFrameData(frame, hookKey, true)
+end
+
 function SkinBase.RefreshTabSelected(tab, owner)
     local selected = IsTabSelected(tab, owner)
     local textColor
@@ -3741,6 +3785,8 @@ function SkinBase.RefreshTabSelected(tab, owner)
         textColor = SkinBase.GetFrameData(tab, "tabSelectedTextColor") or TabTextColor("tabSelectedText")
     elseif tab.isDisabled or (tab.IsEnabled and not tab:IsEnabled()) then
         textColor = SkinBase.GetFrameData(tab, "tabDisabledTextColor") or TabTextColor("disabled")
+    elseif SkinBase.GetFrameData(tab, "qTabHover") then
+        textColor = TabTextColor("tabHover")
     else
         textColor = TabTextColor("tabNormal")
     end
@@ -3763,6 +3809,9 @@ function SkinBase.RefreshTabSelected(tab, owner)
         end
     end
 
+    if SkinBase.GetFrameData(tab, "qTabHover") and not tab.isDisabled and not (tab.IsEnabled and not tab:IsEnabled()) then
+        bd:SetBackdropBorderColor(SkinBase.HoverBrightenColor(sc[1], sc[2], sc[3], sc[4]))
+    end
     local underline = EnsureTabUnderline(tab, bd)
     if underline then
         if selected then
@@ -3779,27 +3828,8 @@ function SkinBase.RefreshTabSelected(tab, owner)
     end
 end
 
-local function TabHoverEnter(self)
-    local bd = SkinBase.GetBackdrop(self)
-    local sc = SkinBase.GetFrameData(self, "skinColor")
-    if bd and sc then
-        bd:SetBackdropBorderColor(
-            math.min(sc[1] * HOVER_BRIGHTEN, 1),
-            math.min(sc[2] * HOVER_BRIGHTEN, 1),
-            math.min(sc[3] * HOVER_BRIGHTEN, 1),
-            sc[4])
-    end
-    -- Hover rung (white .85) for unselected, enabled tabs only; the selected
-    -- tab stays at 1.0 and a disabled tab keeps its .30.
-    if SkinBase.GetFrameData(self, "skinTabFont")
-        and not IsTabSelected(self, SkinBase.GetFrameData(self, "skinTabOwner"))
-        and not self.isDisabled and not (self.IsEnabled and not self:IsEnabled()) then
-        local tabText = self.Text or (self.GetFontString and self:GetFontString())
-        local hover = TabTextColor("tabHover")
-        if tabText and tabText.SetTextColor then
-            tabText:SetTextColor(hover[1], hover[2], hover[3], hover[4] or 1)
-        end
-    end
+local function RefreshTabHover(tab)
+    SkinBase.RefreshTabSelected(tab, SkinBase.GetFrameData(tab, "skinTabOwner"))
 end
 
 local ownerTabRefreshers = Helpers.CreateStateTable()
@@ -3813,21 +3843,39 @@ local function RegisterOwnerTabRefresh(owner, refreshAll)
         end)
         panelSetTabHooked = true
     end
-    local tabSystem = owner.TabSystem
-    if tabSystem and tabSystem.SetTab and not SkinBase.GetFrameData(tabSystem, "qTabSysHooked") then
+    local tabSystem = owner.tabSystem or owner.TabSystem
+    if tabSystem and not SkinBase.GetFrameData(tabSystem, "qTabSysHooked") then
         local function deferredRefresh()
             C_Timer.After(0, function()
                 local fn = ownerTabRefreshers[owner]
                 if fn then fn() end
             end)
         end
-        hooksecurefunc(tabSystem, "SetTab", deferredRefresh)
+        if tabSystem.SetTab then hooksecurefunc(tabSystem, "SetTab", deferredRefresh) end
         -- TabSystemOwner:SetTab may bypass TabSystem:SetTab and call
         -- SetTabVisuallySelected directly (TabSystemOwner.lua:100).
         if tabSystem.SetTabVisuallySelected then
             hooksecurefunc(tabSystem, "SetTabVisuallySelected", deferredRefresh)
         end
         SkinBase.SetFrameData(tabSystem, "qTabSysHooked", true)
+    end
+end
+
+function SkinBase.TrackCheckedTab(tab)
+    if SkinBase.GetFrameData(tab, "qTabCheckedHooked") then return end
+    local checked
+    if tab.SelectedTexture then
+        checked = tab.SelectedTexture:IsShown()
+    elseif tab.GetChecked then
+        checked = tab:GetChecked()
+    end
+    SkinBase.SetFrameData(tab, "tabChecked", not not checked)
+    if tab.SetChecked then
+        hooksecurefunc(tab, "SetChecked", function(self, value)
+            SkinBase.SetFrameData(self, "tabChecked", not not value)
+            SkinBase.RefreshTabSelected(self, SkinBase.GetFrameData(self, "skinTabOwner"))
+        end)
+        SkinBase.SetFrameData(tab, "qTabCheckedHooked", true)
     end
 end
 
@@ -3840,14 +3888,7 @@ function SkinBase.SkinTab(tab, owner, opts)
     if opts.selectedTextColor ~= nil then SkinBase.SetFrameData(tab, "tabSelectedTextColor", opts.selectedTextColor) end
     if opts.disabledTextColor ~= nil then SkinBase.SetFrameData(tab, "tabDisabledTextColor", opts.disabledTextColor) end
     if opts.variant ~= nil then SkinBase.SetFrameData(tab, "tabVariant", opts.variant) end
-    if tab.SetChecked and tab.SelectedTexture and not SkinBase.GetFrameData(tab, "qTabCheckedHooked") then
-        SkinBase.SetFrameData(tab, "tabChecked", tab.SelectedTexture:IsShown())
-        hooksecurefunc(tab, "SetChecked", function(self, checked)
-            SkinBase.SetFrameData(self, "tabChecked", checked and true or false)
-            SkinBase.RefreshTabSelected(self, SkinBase.GetFrameData(self, "skinTabOwner"))
-        end)
-        SkinBase.SetFrameData(tab, "qTabCheckedHooked", true)
-    end
+    if tab.SetChecked and tab.SelectedTexture then SkinBase.TrackCheckedTab(tab) end
     SkinBase.SkinTabButton(tab, opts)
     if opts.radius then
         local backdrop = SkinBase.GetBackdrop(tab)
@@ -3857,11 +3898,7 @@ function SkinBase.SkinTab(tab, owner, opts)
         hooksecurefunc(tab, "SetTabSelected", ReassertTabSkin)
         SkinBase.SetFrameData(tab, "qTabStateHooked", true)
     end
-    if opts.hover and not SkinBase.GetFrameData(tab, "qTabHoverHooked") then
-        tab:HookScript("OnEnter", TabHoverEnter)
-        tab:HookScript("OnLeave", function(self) SkinBase.RefreshTabSelected(self, owner) end)
-        SkinBase.SetFrameData(tab, "qTabHoverHooked", true)
-    end
+    if opts.hover ~= false then SkinBase.HookHover(tab, RefreshTabHover, "qTabHover") end
     SkinBase.RefreshTabSelected(tab, owner)
 end
 
@@ -4325,11 +4362,7 @@ local function HoverEnter(self)
     local bd = SkinBase.GetBackdrop(self)
     local sc = SkinBase.GetFrameData(self, "skinColor")
     if bd and sc then
-        bd:SetBackdropBorderColor(
-            math.min(sc[1] * HOVER_BRIGHTEN, 1),
-            math.min(sc[2] * HOVER_BRIGHTEN, 1),
-            math.min(sc[3] * HOVER_BRIGHTEN, 1),
-            1)
+        bd:SetBackdropBorderColor(SkinBase.HoverBrightenColor(sc[1], sc[2], sc[3], 1))
     end
 end
 
@@ -4344,21 +4377,17 @@ local function HoverLeave(self)
     end
 end
 
-local function AttachHover(frame)
-    if SkinBase.GetFrameData(frame, "qHoverHooked") then return end
-    frame:HookScript("OnEnter", HoverEnter)
-    frame:HookScript("OnLeave", HoverLeave)
-    SkinBase.SetFrameData(frame, "qHoverHooked", true)
-end
-
 function SkinBase.SetRowHovered(frame, hovered)
     if not frame then return end
     if hovered then HoverEnter(frame) else HoverLeave(frame) end
 end
 
-local function AttachHoverWithRestore(frame, restoreFn)
-    frame:HookScript("OnEnter", HoverEnter)
-    frame:HookScript("OnLeave", function(self) restoreFn(self) end)
+local function AttachHover(frame)
+    SkinBase.HookHover(frame, SkinBase.SetRowHovered)
+end
+
+local function CategoryHover(button, hovered)
+    if hovered then HoverEnter(button) else SkinBase.RefreshCategorySelected(button) end
 end
 
 function SkinBase.SkinFontString(fontString, opts)
@@ -4717,6 +4746,20 @@ function SkinBase.SkinEditBox(editBox, opts)
     SkinBase.MarkStyled(editBox)
 end
 
+-- For selection textures Blizzard shows/hides on pooled rows. Leave visibility
+-- alone. Alpha-driven highlights (auction results) own their opacity instead.
+function SkinBase.SkinRowSelection(row, texture)
+    if not texture then return end
+    local r, g, b = SkinBase.GetSkinColors()
+    texture:ClearAllPoints()
+    texture:SetAllPoints(row)
+    if texture.SetDrawLayer then texture:SetDrawLayer("ARTWORK", -1) end
+    if texture.SetBlendMode then texture:SetBlendMode("BLEND") end
+    texture:SetColorTexture(r, g, b, 0.35)
+    texture:SetAlpha(1)
+    SkinBase.RoundBarTexture(row, texture)
+end
+
 function SkinBase.SkinScrollRow(row, opts)
     if not row or SkinBase.IsStyled(row) then return end
     opts = opts or {}
@@ -5066,7 +5109,7 @@ function SkinBase.SkinCategoryButton(button, opts)
         SkinBase.ApplyButtonFontObjects(button, { disabledColor = opts.disabledTextColor or DisabledTextColor() })
     end
     SkinBase.RefreshCategorySelected(button)
-    AttachHoverWithRestore(button, SkinBase.RefreshCategorySelected)
+    SkinBase.HookHover(button, CategoryHover)
     SkinBase.MarkStyled(button)
 end
 
@@ -5186,6 +5229,7 @@ function SkinBase.RefreshWidget(frame)
         SkinBase.RefreshCategorySelected(frame)
     end
 
+    if SkinBase.GetFrameData(frame, "qHover") then HoverEnter(frame) end
     if SkinBase.GetFrameData(frame, "skinFont") then
         local color = SkinBase.GetFrameData(frame, "skinFontColor")
         if kind == "editbox" then

@@ -70,7 +70,7 @@ end
 local function StyleAchievementSearchRow(row)
     if not row then return end
     SkinBase.ClampTextureHidden(row.IconFrame)
-    SkinBase.SkinButton(row, { font = false, hover = not row.SelectedTexture, radius = 3 })
+    SkinBase.SkinButton(row, { font = false, radius = 3 })
     SkinBase.RefreshWidget(row)
     SkinBase.RoundIconTexture(row, row.Icon)
     SkinBase.SkinFontString(row.Name, { color = { 0.95, 0.95, 0.95, 1 } })

@@ -1309,6 +1309,30 @@ local function IsSkinningHandlingBackground()
     return skinningAPI and skinningAPI.IsEnabled and skinningAPI.IsEnabled()
 end
 
+local function HidePaperDollArt()
+    local innerBorders = {
+        "PaperDollInnerBorderBottom", "PaperDollInnerBorderBottom2",
+        "PaperDollInnerBorderBottomLeft", "PaperDollInnerBorderBottomRight",
+        "PaperDollInnerBorderLeft", "PaperDollInnerBorderRight",
+        "PaperDollInnerBorderTop", "PaperDollInnerBorderTopLeft",
+        "PaperDollInnerBorderTopRight",
+    }
+    for _, borderName in ipairs(innerBorders) do
+        local border = _G[borderName]
+        if border then border:Hide() end
+    end
+
+    local modelBgs = {
+        "CharacterModelFrameBackgroundTopLeft", "CharacterModelFrameBackgroundBotLeft",
+        "CharacterModelFrameBackgroundTopRight", "CharacterModelFrameBackgroundBotRight",
+        "CharacterModelFrameBackgroundOverlay",
+    }
+    for _, bgName in ipairs(modelBgs) do
+        local bg = _G[bgName]
+        if bg then bg:Hide() end
+    end
+end
+
 local function HideBlizzardDecorations()
     local settings = GetSettings()
 
@@ -1352,17 +1376,7 @@ local function HideBlizzardDecorations()
         end
     end
 
-    local innerBorders = {
-        "PaperDollInnerBorderBottom", "PaperDollInnerBorderBottom2",
-        "PaperDollInnerBorderBottomLeft", "PaperDollInnerBorderBottomRight",
-        "PaperDollInnerBorderLeft", "PaperDollInnerBorderRight",
-        "PaperDollInnerBorderTop", "PaperDollInnerBorderTopLeft",
-        "PaperDollInnerBorderTopRight",
-    }
-    for _, borderName in ipairs(innerBorders) do
-        local border = _G[borderName]
-        if border then border:Hide() end
-    end
+    HidePaperDollArt()
 
     local slotFrames = {
         "CharacterBackSlotFrame", "CharacterChestSlotFrame", "CharacterFeetSlotFrame",
@@ -1499,16 +1513,6 @@ local function HideBlizzardDecorations()
             end
         end)
         GetState(firstSlot).equipHooked = true
-    end
-
-    local modelBgs = {
-        "CharacterModelFrameBackgroundTopLeft", "CharacterModelFrameBackgroundBotLeft",
-        "CharacterModelFrameBackgroundTopRight", "CharacterModelFrameBackgroundBotRight",
-        "CharacterModelFrameBackgroundOverlay",
-    }
-    for _, bgName in ipairs(modelBgs) do
-        local bg = _G[bgName]
-        if bg then bg:Hide() end
     end
 
     if CharacterModelScene and CharacterModelScene.ControlFrame then
@@ -1674,9 +1678,15 @@ local function PositionStatsPanelForLayout()
             statsPanel:SetPoint("BOTTOMRIGHT", nativePane, "BOTTOMRIGHT", -5, 0)
             statsPanel:SetFrameLevel(nativePane:GetFrameLevel() + 10)
         else
-            statsPanel:SetPoint("TOPRIGHT", CharacterFrame, "TOPRIGHT", 42, -70)
+            -- All three Retail views share this rectangle. Follow the actual
+            -- tab edge even when pixel snapping changes the tab height.
+            if PaperDollSidebarTab2 then
+                statsPanel:SetPoint("TOPLEFT", PaperDollSidebarTab2, "BOTTOM", -80, -5)
+            else
+                statsPanel:SetPoint("TOPRIGHT", CharacterFrame, "TOPRIGHT", 42, -70)
+                statsPanel:SetWidth(160)
+            end
             statsPanel:SetPoint("BOTTOMRIGHT", CharacterFrame, "BOTTOMRIGHT", 42, -45)
-            statsPanel:SetWidth(160)
             statsPanel:SetFrameLevel(10)
         end
         statsPanel:SetShown(not nativePane or nativePane:IsShown())
@@ -3269,7 +3279,8 @@ local function ShowCharacterSidebarPane(pane, equipment)
         end
     end
     if equipment and pane.EquipSet and pane.SaveSet then
-        local width = (statsPanel:GetWidth() - 4) / 2
+        -- The stats panel uses a different scale from the native buttons.
+        local width = (pane:GetWidth() - 4) / 2
         pane.EquipSet:ClearAllPoints()
         pane.EquipSet:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -6)
         pane.EquipSet:SetWidth(width)
@@ -3419,6 +3430,12 @@ local function HookCharacterFrame()
 
     local chrome = GetChrome()
     local nativeStatsPane = chrome and chrome.GetNativeStatsPane and chrome.GetNativeStatsPane() or CharacterStatsPane
+    -- Retail restores the model backdrop and inner border on every non-pet switch.
+    if not (ns.Client and ns.Client.isForever) and type(_G.PaperDollFrame_ShowSidebar) == "function" then
+        hooksecurefunc("PaperDollFrame_ShowSidebar", function()
+            if GetSettings().enabled then HidePaperDollArt() end
+        end)
+    end
     if nativeStatsPane then
         nativeStatsPane:HookScript("OnHide", function()
             if statsPanel then statsPanel:Hide() end
