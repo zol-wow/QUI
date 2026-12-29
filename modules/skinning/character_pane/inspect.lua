@@ -6,13 +6,7 @@ local QUICore = ns.Addon
 local Helpers = ns.Helpers
 local GetCore = Helpers.GetCore
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local function GeneralFontFace()
     return (ns.Helpers and ns.Helpers.GetGeneralFont and ns.Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
@@ -119,26 +113,6 @@ local function DisablePixelSnap(region)
     local skinBase = GetSkinBase()
     if skinBase and skinBase.DisablePixelSnap then
         skinBase.DisablePixelSnap(region)
-    end
-end
-
-local function ApplyOnePixelBorder(frame, withBackground, borderColor, bgColor)
-    local skinBase = GetSkinBase()
-    if skinBase and skinBase.ApplyChromeBackdrop then
-        skinBase.ApplyChromeBackdrop(frame, {
-            radius = 4,
-            withBackground = withBackground,
-            withInsets = withBackground,
-            borderColor = borderColor,
-            bgColor = bgColor,
-        })
-    end
-end
-
-local function SetOnePixelBorderColors(frame, borderColor, bgColor)
-    local skinBase = GetSkinBase()
-    if skinBase and skinBase.SetBackdropColors then
-        skinBase.SetBackdropColors(frame, borderColor, bgColor)
     end
 end
 
@@ -872,18 +846,21 @@ local function SkinInspectEquipmentSlot(slot)
 
     local iconTex = slot.icon or slot.Icon
     if iconTex and iconTex.SetTexCoord then
-        iconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         local skinBase = GetSkinBase()
-        if skinBase then skinBase.RoundIconTexture(slot, iconTex) end
+        skinBase.CropIcon(iconTex)
+        skinBase.RoundIconTexture(slot, iconTex)
     end
 
     local slotState = GetState(slot)
     if not slotState.borderFrame then
         slotState.borderFrame = CreateFrame("Frame", nil, slot, "BackdropTemplate")
         slotState.borderFrame:SetFrameLevel(slot:GetFrameLevel() + 10)
-        slotState.borderFrame:SetAllPoints(slot)
-        ApplyOnePixelBorder(slotState.borderFrame, false)
-        GetSkinBase().SetFrameData(slot, "qInspectCustomBorder", slotState.borderFrame)
+        local skin = GetSkinBase()
+        skin.SetExpandedPixelPoints(slotState.borderFrame, slot, skin.ICON_BORDER_PX or 1)
+        skin.ApplyChromeBackdrop(slotState.borderFrame, {
+            radius = 3, withBackground = false, borderPixels = skin.ICON_BORDER_PX,
+        })
+        skin.SetFrameData(slot, "qInspectCustomBorder", slotState.borderFrame)
     end
 end
 
@@ -907,7 +884,7 @@ local function UpdateInspectSlotBorder(slot, unit)
 
     if quality and quality >= 1 then
         local r, g, b = C_Item.GetItemQualityColor(quality)
-        SetOnePixelBorderColors(borderFrame, { r, g, b, 1 })
+        GetSkinBase().SetBackdropColors(borderFrame, { r, g, b, 1 })
         borderFrame:Show()
     else
         borderFrame:Hide()
@@ -1207,12 +1184,12 @@ local function SetupInspectTitleArea()
         local nameText = displayFrame:CreateFontString(nil, "OVERLAY")
         CJKFont(nameText, font, 12, "")
         nameText:SetPoint("TOPLEFT", displayFrame, "TOPLEFT", 0, 0)
-        nameText:SetJustifyH("LEFT")
+        ns.UIKit.LayoutSingleLine(nameText, "LEFT")
 
         local specText = InspectFrame:CreateFontString(nil, "OVERLAY")
         CJKFont(specText, font, 12, "")
         specText:SetPoint("TOPRIGHT", InspectFrame, "TOPRIGHT", -70, -10)
-        specText:SetJustifyH("RIGHT")
+        ns.UIKit.LayoutSingleLine(specText, "RIGHT")
 
         displayFrame.text = nameText
         displayFrame.specText = specText
@@ -1228,7 +1205,10 @@ local function SetupInspectTitleArea()
         local centerText = centerFrame:CreateFontString(nil, "OVERLAY")
         CJKFont(centerText, font, 21, "OUTLINE")
         centerText:SetPoint("CENTER")
-        centerText:SetJustifyH("CENTER")
+        ns.UIKit.LayoutSingleLine(centerText, "CENTER")
+        local display = inspState.ilvlDisplay
+        display.text:SetPoint("TOPRIGHT", centerText, "TOPLEFT", -8, 0)
+        display.specText:SetPoint("TOPLEFT", centerText, "TOPRIGHT", 8, 0)
 
         centerFrame.text = centerText
         inspState.centerILvl = centerFrame
@@ -1309,7 +1289,7 @@ local function UpdateInspectILvlDisplay()
     local classColor = Helpers.GetClassColorTable(classToken)
     local r, g, b = 1, 1, 1
     if classColor then
-        r, g, b = classColor.r, classColor.g, classColor.b
+        r, g, b = ns.SkinBase.GetClassTextRGB(classColor)
     end
 
     displayFrame.text:SetText(name)
@@ -1448,8 +1428,7 @@ local function CreateInspectSettingsButton()
 
     local function RefreshInspectFonts()
         local settings = GetSettings()
-        local slotTextSize = settings.inspectSlotTextSize or 12
-        local slotFont = shared.GetGlobalFont and shared.GetGlobalFont() or "Fonts\\FRIZQT__.TTF"
+        local slotFont, enchantFont, slotTextSize = shared.GetSlotFonts(settings, true)
         local FONT_FLAGS = "OUTLINE"
 
         for _, overlay in pairs(inspectOverlays) do
@@ -1461,7 +1440,7 @@ local function CreateInspectSettingsButton()
                     CJKFont(overlay.itemLevel, slotFont, slotTextSize, FONT_FLAGS)
                 end
                 if overlay.enchant and overlay.enchant.SetFont then
-                    CJKFont(overlay.enchant, slotFont, slotTextSize, FONT_FLAGS)
+                    CJKFont(overlay.enchant, enchantFont, slotTextSize, FONT_FLAGS)
                 end
             end
         end
@@ -1868,7 +1847,7 @@ local function HookInspectFrame()
         ResetInspectSession()
         -- The next player's first frames would show this one's name and item level.
         ClearInspectTitleArea()
-        GameTooltip:Hide()
+        ns.UIKit.HidePanelTooltip(InspectFrame)
     end)
 
     -- Before the frame is shown there is nothing to do, OnShow handles that. The Lite

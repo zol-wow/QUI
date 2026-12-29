@@ -141,12 +141,10 @@ local function StyleNativeInspectSlot(slot)
     if highlight then preserve[highlight] = true end
     SkinBase.StripTexturesExcept(slot, preserve)
     if slot.BorderFrame then SkinBase.StripTextures(slot.BorderFrame) end
-    SkinBase.RoundIconTexture(slot, icon)
     local r, g, b, a = GetWindowColors()
     local native = slot.IconBorder
     if native and native:IsShown() and native.GetVertexColor then r, g, b, a = native:GetVertexColor() end
-    fallback = SkinBase.SkinIcon(icon, { parent = slot, border = { r, g, b, a or 1 } })
-    SkinBase.ApplyChromeBackdrop(fallback, { radius = 4, withBackground = false, borderColor = { r, g, b, a or 1 } })
+    fallback = SkinBase.SkinIcon(icon, { parent = slot, radius = 4, border = { r, g, b, a or 1 } })
     SkinBase.SetFrameData(slot, "qInspectFallbackBorder", fallback)
     fallback:Show()
     local custom = SkinBase.GetFrameData(slot, "qInspectCustomBorder")
@@ -223,16 +221,7 @@ local function SkinInspectButtons()
 end
 
 local function StyleInspectText(text)
-    if not text or (text.IsForbidden and text:IsForbidden()) then return end
-    local r, g, b, a = text:GetTextColor()
-    local normal = NORMAL_FONT_COLOR
-    local opts = { fontOnly = true }
-    if normal and math.abs(r - normal.r) < 0.004 and math.abs(g - normal.g) < 0.004
-        and math.abs(b - normal.b) < 0.004 then
-        opts = { color = { 0.92, 0.92, 0.92, a } }
-    end
-    SkinBase.SkinFontString(text, opts)
-    SkinBase.LockFontObject(text, opts)
+    SkinBase.SkinNormalLabel(text, 0.92, 0.004)
 end
 
 local function StyleInspectPvpTalentSlot(slot)
@@ -240,14 +229,8 @@ local function StyleInspectPvpTalentSlot(slot)
     if not IsSkinningEnabled() or not slot or (slot.IsForbidden and slot:IsForbidden()) then return end
     local icon = slot.Texture
     if not icon then return end
-    if slot.CircleMask and icon.RemoveMaskTexture and not SkinBase.GetFrameData(slot, "qInspectTalentMaskRemoved") then
-        icon:RemoveMaskTexture(slot.CircleMask)
-        SkinBase.SetFrameData(slot, "qInspectTalentMaskRemoved", true)
-    end
-    SkinBase.RoundIconTexture(slot, icon)
     local r, g, b, a = GetWindowColors()
-    local border = SkinBase.SkinIcon(icon, { parent = slot, crop = false, border = { r, g, b, a } })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
+    SkinBase.SkinIcon(icon, { parent = slot, crop = false, nativeMask = slot.CircleMask, radius = 4, border = { r, g, b, a } })
     SkinBase.ClampTextureHidden(slot.Border, true)
     local hover = SkinBase.GetFrameData(slot, "qInspectTalentHover")
     if not hover then

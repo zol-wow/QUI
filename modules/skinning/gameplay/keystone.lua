@@ -78,13 +78,16 @@ local function StyleKeystoneSlot(slot, sr, sg, sb, sa)
 end
 
 local function HideBlizzardDecorations(f)
-    local region = f:GetRegions()
-    if region then region:SetAlpha(0) end
-    if f.InstructionBackground then f.InstructionBackground:SetAlpha(0) end
-    if f.KeystoneSlotGlow then f.KeystoneSlotGlow:Hide() end
-    if f.SlotBG then f.SlotBG:Hide() end
-    if f.KeystoneFrame then f.KeystoneFrame:Hide() end
-    if f.Divider then f.Divider:Hide() end
+    SkinBase.SuppressArtwork(f:GetRegions())
+    for _, key in ipairs({
+        "InstructionBackground", "KeystoneSlotGlow", "SlotBG", "KeystoneFrame", "Divider",
+        "RuneBG", "BgBurst2", "PentagonLines", "LargeCircleGlow", "SmallCircleGlow",
+        "Shockwave", "Shockwave2", "RunesLarge", "RunesSmall", "GlowBurstLarge", "GlowBurstSmall",
+        "LargeRuneGlow", "SmallRuneGlow", "RuneCircleT", "RuneCircleR", "RuneCircleBR",
+        "RuneCircleBL", "RuneCircleL", "RuneT", "RuneR", "RuneBR", "RuneBL", "RuneL",
+    }) do
+        SkinBase.SuppressArtwork(f[key])
+    end
 end
 
 local function SkinKeystoneFrame()
@@ -99,6 +102,7 @@ local function SkinKeystoneFrame()
 
     SkinBase.CreateBackdrop(keystoneFrame, sr, sg, sb, sa, bgr, bgg, bgb, bga, 8)
 
+    HideBlizzardDecorations(keystoneFrame)
     hooksecurefunc(keystoneFrame, "Reset", HideBlizzardDecorations)
     keystoneFrame:HookScript("OnShow", HideBlizzardDecorations)
 
@@ -128,14 +132,7 @@ local function SkinKeystoneFrame()
         for _, affix in ipairs(f.Affixes) do
             if affix.Portrait and not SkinBase.GetFrameData(affix, "border") then
                 if affix.Border then affix.Border:SetAlpha(0) end
-                affix.Portrait:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-                SkinBase.RoundIconTexture(affix, affix.Portrait)
-                local affixBorder = CreateFrame("Frame", nil, affix, "BackdropTemplate")
-                SkinBase.SetExpandedPixelPoints(affixBorder, affix.Portrait, 1)
-                affixBorder:SetFrameLevel(affix:GetFrameLevel())
-                affixBorder:EnableMouse(false)
-                SkinBase.ApplyChromeBackdrop(affixBorder, { radius = 4, withBackground = false })
-                Helpers.SetFrameBackdropBorderColor(affixBorder, r, g, b, a)
+                local affixBorder = SkinBase.SkinIcon(affix.Portrait, { parent = affix, nativeMask = affix.CircleMask, radius = 4, border = { r, g, b, a } })
                 SkinBase.SetFrameData(affix, "border", affixBorder)
             end
         end
@@ -176,7 +173,7 @@ local function RefreshKeystoneColors()
         for _, affix in ipairs(keystoneFrame.Affixes) do
             local affixBorder = SkinBase.GetFrameData(affix, "border")
             if affixBorder then
-                Helpers.SetFrameBackdropBorderColor(affixBorder, sr, sg, sb, sa)
+                SkinBase.SetBackdropColors(affixBorder, { sr, sg, sb, sa })
             end
         end
     end

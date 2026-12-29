@@ -21,13 +21,7 @@ if ns.IsSkinningEnabled and not ns.IsSkinningEnabled() then return end
 local Helpers = ns.Helpers
 local SkinBase = ns.SkinBase
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local LSM = LibStub("LibSharedMedia-3.0", true)
 
@@ -191,16 +185,9 @@ local function ApplyBarTextStyle(bar)
     fs:ClearAllPoints()
     local rel = bar.StatusBar or bar.OverlayFrame
     if rel then
-        if anchor == "LEFT" then
-            fs:SetPoint("LEFT", rel, "LEFT", 4 + ox, 1 + oy)
-            fs:SetJustifyH("LEFT")
-        elseif anchor == "RIGHT" then
-            fs:SetPoint("RIGHT", rel, "RIGHT", -4 + ox, 1 + oy)
-            fs:SetJustifyH("RIGHT")
-        else
-            fs:SetPoint("CENTER", rel, "CENTER", 0 + ox, 1 + oy)
-            fs:SetJustifyH("CENTER")
-        end
+        SkinBase.LayoutSingleLine(fs, anchor)
+        fs:SetPoint("LEFT", rel, "LEFT", 4 + ox, 1 + oy)
+        fs:SetPoint("RIGHT", rel, "RIGHT", -4 + ox, 1 + oy)
     end
 end
 
@@ -261,14 +248,14 @@ local function RefreshBarFillAndTexture(bar)
             if native.atlas or native.texture then statusBar:SetStatusBarTexture(native.atlas or native.texture) end
             if native.color then statusBar:SetStatusBarColor(unpack(native.color)) end
         end
+        SkinBase.RoundBarTexture(statusBar, statusBar:GetStatusBarTexture())
     else
-        ns.Helpers.ApplyBarStyle(statusBar, FALLBACK_TEXTURE)
+        SkinBase.StyleBarFill(statusBar, FALLBACK_TEXTURE)
         local r, gFill, b, a = GetBarFillRGBA(g, mode)
         if r and statusBar.SetStatusBarColor then
             statusBar:SetStatusBarColor(r, gFill, b, a or 1)
         end
     end
-    SkinBase.RoundBarTexture(statusBar, statusBar:GetStatusBarTexture())
     if native then native.applying = nil end
 end
 

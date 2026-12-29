@@ -171,65 +171,15 @@ local function GetScrollBar(scrollFrame)
     return nil
 end
 
-local function HideButtonArtwork(button)
-    if not button then return end
-    button:SetAlpha(0)
-    button:SetSize(1, 1)
-    if button.GetRegions then
-        for _, region in ipairs({button:GetRegions()}) do
-            if region and region.SetAlpha then
-                region:SetAlpha(0)
-            end
-        end
-    end
-end
-
-local function HideFrameTextures(frame)
-    if not frame or not frame.GetRegions then return end
-    for _, region in ipairs({frame:GetRegions()}) do
-        if region and region.GetObjectType and region:GetObjectType() == "Texture" and region.SetAlpha then
-            region:SetAlpha(0)
-        end
-    end
-end
-
 local function StyleScrollFrame(scrollFrame)
     local scrollBar = GetScrollBar(scrollFrame)
     if not scrollBar then return end
-
-    local theme = ResolveTheme()
-    HideFrameTextures(scrollBar)
-    if scrollBar.Track then
-        scrollBar.Track:SetAlpha(0)
-    end
-    if scrollBar.Background then
-        scrollBar.Background:SetAlpha(0)
-    end
-    if scrollBar.BG then
-        scrollBar.BG:SetAlpha(0)
-    end
-    if scrollBar.SetWidth then
-        scrollBar:SetWidth(8)
-    end
-
-    local thumb = scrollBar.ThumbTexture or (scrollBar.GetThumbTexture and scrollBar:GetThumbTexture())
-    if thumb then
-        thumb:SetTexture("Interface\\Buttons\\WHITE8x8")
-        thumb:SetColorTexture(theme.accent[1], theme.accent[2], theme.accent[3], 0.7)
-        if thumb.SetAlpha then thumb:SetAlpha(1) end
-        if thumb.SetSize then
-            thumb:SetSize(8, 40)
-        end
-    end
-
-    HideButtonArtwork(scrollBar.ScrollUpButton)
-    HideButtonArtwork(scrollBar.ScrollDownButton)
-
     local name = scrollFrame.GetName and scrollFrame:GetName()
-    if name then
-        HideButtonArtwork(_G[name .. "ScrollBarScrollUpButton"])
-        HideButtonArtwork(_G[name .. "ScrollBarScrollDownButton"])
-    end
+    scrollBar:SetWidth(8)
+    UIKit.SkinTrimScrollBar(scrollBar, {
+        upButton = name and _G[name .. "ScrollBarScrollUpButton"],
+        downButton = name and _G[name .. "ScrollBarScrollDownButton"],
+    })
 end
 
 local function StyleResizeButton(button)

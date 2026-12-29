@@ -10,7 +10,6 @@ QUICore.Alerts = Alerts
 
 local QUI_TEXT_COLOR = { 0.953, 0.957, 0.965, 1 }
 
-local ICON_TEX_COORDS = { 0.08, 0.92, 0.08, 0.92 }
 
 local function GetGeneralSettings()
     return Helpers.GetModuleDB("general") or {}
@@ -88,41 +87,26 @@ local function GetQualityColor(hyperlink)
 end
 
 local function CreateIconBorder(icon, parent, qualityColor)
-    Helpers.ApplyIconStyle(parent or icon:GetParent(), icon)
-    SkinBase.RoundIconTexture(parent or icon:GetParent(), icon)
     local sr, sg, sb, sa = SkinBase.GetWindowColors(GetGeneralSettings(), "alerts")
-
-    local existingBorder = SkinBase.GetFrameData(icon, "border")
-    if existingBorder then
-        if qualityColor then
-            Helpers.SetFrameBackdropBorderColor(existingBorder, qualityColor.r or qualityColor[1], qualityColor.g or qualityColor[2], qualityColor.b or qualityColor[3], 1)
-        else
-            Helpers.SetFrameBackdropBorderColor(existingBorder, sr, sg, sb, sa)
-        end
-        if parent then SkinBase.SetFrameData(parent, "iconBorder", existingBorder) end
-        return existingBorder
-    end
-
-    local border = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-    border:SetFrameLevel(parent:GetFrameLevel() + 1)
-    SkinBase.SetExpandedPixelPoints(border, icon, 2)
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-
     if qualityColor then
-        Helpers.SetFrameBackdropBorderColor(border, qualityColor.r or qualityColor[1], qualityColor.g or qualityColor[2], qualityColor.b or qualityColor[3], 1)
-    else
-        Helpers.SetFrameBackdropBorderColor(border, sr, sg, sb, sa)
+        sr, sg, sb, sa = qualityColor.r or qualityColor[1], qualityColor.g or qualityColor[2], qualityColor.b or qualityColor[3], 1
     end
-
+    local border = SkinBase.SkinIcon(icon, {
+        parent = parent, crop = false, radius = 4, border = { sr, sg, sb, sa },
+    })
+    if not border then return end
+    if parent then
+        border:SetFrameLevel(parent:GetFrameLevel() + 1)
+        SkinBase.SetFrameData(parent, "iconBorder", border)
+    end
     SkinBase.SetFrameData(icon, "border", border)
-    if parent then SkinBase.SetFrameData(parent, "iconBorder", border) end
     return border
 end
 
 local function StyleIcon(icon, parent, qualityColor)
     if not icon then return end
 
-    icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+    SkinBase.CropIcon(icon)
     icon:SetDrawLayer("ARTWORK")
 
     CreateIconBorder(icon, parent, qualityColor)
@@ -133,15 +117,8 @@ local function Kill(obj)
         if obj.UnregisterAllEvents then
             obj:UnregisterAllEvents()
         end
-        if obj.SetAlpha then
-            obj:SetAlpha(0)
-        end
-        if obj.Hide then
-            obj:Hide()
-        end
-        if obj.SetTexture then
-            obj:SetTexture(nil)
-        end
+        SkinBase.SuppressArtwork(obj)
+        if obj.Hide then obj:Hide() end
     end
 end
 
@@ -269,7 +246,7 @@ local function SkinLootUpgradeAlert(frame)
     Kill(frame.Sheen)
     Kill(frame.BorderGlow)
 
-    frame.Icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+    SkinBase.CropIcon(frame.Icon)
     frame.Icon:SetDrawLayer("BORDER", 5)
 
     local qualityColor = GetQualityColor(frame.hyperlink)
@@ -358,7 +335,7 @@ local function SkinNewRecipeLearnedAlert(frame)
 
     if frame.Icon then
         frame.Icon:SetMask("")
-        frame.Icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.Icon)
         frame.Icon:SetDrawLayer("BORDER", 5)
         frame.Icon:ClearAllPoints()
         frame.Icon:SetPoint("LEFT", SkinBase.GetFrameData(frame, "backdrop"), 9, 0)
@@ -396,7 +373,7 @@ local function SkinDungeonCompletionAlert(frame)
     Kill(frame.dungeonArt4)
 
     if frame.dungeonTexture then
-        frame.dungeonTexture:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.dungeonTexture)
         frame.dungeonTexture:SetDrawLayer("OVERLAY")
         frame.dungeonTexture:ClearAllPoints()
         frame.dungeonTexture:SetPoint("LEFT", frame, 7, 0)
@@ -435,7 +412,7 @@ local function SkinScenarioAlert(frame)
     if frame.glowFrame then Kill(frame.glowFrame.glow) end
 
     if frame.dungeonTexture then
-        frame.dungeonTexture:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.dungeonTexture)
         frame.dungeonTexture:ClearAllPoints()
         frame.dungeonTexture:SetPoint("LEFT", SkinBase.GetFrameData(frame, "backdrop"), 9, 0)
         frame.dungeonTexture:SetDrawLayer("OVERLAY")
@@ -463,7 +440,7 @@ local function SkinWorldQuestCompleteAlert(frame)
     Kill(frame.ToastBackground)
 
     if frame.QuestTexture then
-        frame.QuestTexture:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.QuestTexture)
         frame.QuestTexture:SetDrawLayer("ARTWORK")
 
         CreateIconBorder(frame.QuestTexture, frame)
@@ -500,7 +477,7 @@ local function SkinLegendaryItemAlert(frame, itemLink)
     end
 
     if frame.Icon then
-        frame.Icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.Icon)
         frame.Icon:SetDrawLayer("ARTWORK")
 
         CreateIconBorder(frame.Icon, frame, GetQualityColor(itemLink or frame.hyperlink))
@@ -516,11 +493,7 @@ local function SkinCompletionRewards(frame)
     for _, reward in ipairs(frame.RewardFrames) do
         local icon = reward.texture
         if icon then
-            if reward.CircleMask and icon.RemoveMaskTexture
-                and not SkinBase.GetFrameData(reward, "nativeRewardMaskRemoved") then
-                icon:RemoveMaskTexture(reward.CircleMask)
-                SkinBase.SetFrameData(reward, "nativeRewardMaskRemoved", true)
-            end
+            SkinBase.RemoveIconMask(icon, reward.CircleMask)
             for _, region in ipairs({ reward:GetRegions() }) do
                 if region ~= icon and region:IsObjectType("Texture") then
                     SkinBase.ClampTextureHidden(region)
@@ -582,7 +555,7 @@ local function SkinMiscAlert(frame)
 
     if frame.Icon then
         frame.Icon:SetMask("")
-        frame.Icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.Icon)
         frame.Icon:SetDrawLayer("BORDER", 5)
 
         CreateIconAnchoredBackdrop(frame, SkinBase.GetFrameData(frame.Icon, "border"), 8)
@@ -661,7 +634,7 @@ local function SkinEntitlementAlert(frame)
     Kill(frame.shine)
 
     if frame.Icon then
-        frame.Icon:SetTexCoord(unpack(ICON_TEX_COORDS))
+        SkinBase.CropIcon(frame.Icon)
         frame.Icon:ClearAllPoints()
         frame.Icon:SetPoint("LEFT", SkinBase.GetFrameData(frame, "backdrop"), 9, 0)
 
@@ -809,7 +782,7 @@ local function SkinInvasionAlert(frame)
                 elseif region:GetTexture() == 236293 or region:GetTexture() == [[Interface\Icons\Ability_Warlock_DemonicPower]] then
                     CreateIconBorder(region, frame)
                     region:SetDrawLayer("OVERLAY")
-                    region:SetTexCoord(unpack(ICON_TEX_COORDS))
+                    SkinBase.CropIcon(region)
                 end
             end
         end
@@ -861,9 +834,7 @@ local function SkinBonusRollPrompt(frame)
 
         if prompt.Timer then
             local ar, ag, ab = GetThemeColors()
-            local timerTexture = prompt.Timer:GetStatusBarTexture()
-            Helpers.ApplyBarStyle(prompt.Timer, timerTexture and timerTexture:GetTexture())
-            prompt.Timer:SetStatusBarColor(ar, ag, ab, 1)
+            SkinBase.SkinStatusBar(prompt.Timer, { backdrop = false, color = { ar, ag, ab, 1 } })
         end
 
         if prompt.InfoFrame then
@@ -1026,6 +997,13 @@ local function PostAlertMove()
 end
 
 local alertHolderHooked = false
+local function StyleAlertMover(mover, r, g, b)
+    SkinBase.ApplyChromeBackdrop(mover, {
+        radius = 6, withBackground = true, withInsets = false,
+        bgColor = { r, g, b, 0.5 }, borderColor = { r, g, b, 1 },
+    })
+end
+
 local function CreateAlertMover()
     if not alertHolder then
         alertHolder = CreateFrame("Frame", "QUI_AlertFrameHolder", UIParent)
@@ -1036,9 +1014,7 @@ local function CreateAlertMover()
 
         alertMover = CreateFrame("Frame", "QUI_AlertFrameMover", alertHolder, "BackdropTemplate")
         alertMover:SetAllPoints(alertHolder)
-        SkinBase.ApplyPixelBackdrop(alertMover, 1, true, false)
-        Helpers.SetFrameBackdropColor(alertMover, 0.2, 0.8, 0.8, 0.5)
-        Helpers.SetFrameBackdropBorderColor(alertMover, 0.2, 0.8, 0.8, 1)
+        StyleAlertMover(alertMover, 0.2, 0.8, 0.8)
         alertMover:EnableMouse(true)
         alertMover:SetMovable(true)
         alertMover:RegisterForDrag("LeftButton")
@@ -1230,9 +1206,7 @@ local function CreateEventToastMover()
 
         toastMover = CreateFrame("Frame", "QUI_EventToastMover", toastHolder, "BackdropTemplate")
         toastMover:SetAllPoints(toastHolder)
-        SkinBase.ApplyPixelBackdrop(toastMover, 1, true, false)
-        Helpers.SetFrameBackdropColor(toastMover, 0.8, 0.6, 0.2, 0.5)
-        Helpers.SetFrameBackdropBorderColor(toastMover, 0.8, 0.6, 0.2, 1)
+        StyleAlertMover(toastMover, 0.8, 0.6, 0.2)
         toastMover:EnableMouse(true)
         toastMover:SetMovable(true)
         toastMover:RegisterForDrag("LeftButton")
@@ -1275,9 +1249,7 @@ local function CreateBNetToastMover()
 
         bnetToastMover = CreateFrame("Frame", "QUI_BNetToastMover", bnetToastHolder, "BackdropTemplate")
         bnetToastMover:SetAllPoints(bnetToastHolder)
-        SkinBase.ApplyPixelBackdrop(bnetToastMover, 1, true, false)
-        Helpers.SetFrameBackdropColor(bnetToastMover, 0.2, 0.6, 1.0, 0.5)
-        Helpers.SetFrameBackdropBorderColor(bnetToastMover, 0.2, 0.6, 1.0, 1)
+        StyleAlertMover(bnetToastMover, 0.2, 0.6, 1.0)
         bnetToastMover:EnableMouse(true)
         bnetToastMover:SetMovable(true)
         bnetToastMover:RegisterForDrag("LeftButton")
@@ -1365,9 +1337,9 @@ local function RefreshAlertColors()
                     local lootItem = frame.lootItem or frame
                     local quality = GetQualityColor(frame.hyperlink or lootItem.hyperlink) or SkinBase.GetFrameData(frame, "miscAlertQualityColor")
                     if quality then
-                        Helpers.SetFrameBackdropBorderColor(ib, quality.r, quality.g, quality.b, 1)
+                        SkinBase.SetBackdropColors(ib, { quality.r, quality.g, quality.b, 1 })
                     else
-                        Helpers.SetFrameBackdropBorderColor(ib, sr, sg, sb, sa)
+                        SkinBase.SetBackdropColors(ib, { sr, sg, sb, sa })
                     end
                 end
                 SkinCompletionRewards(frame)
@@ -1385,8 +1357,8 @@ local function RefreshAlertColors()
         if ib then
             local lootItem = frame.lootItem or frame
             local quality = GetQualityColor(frame.hyperlink or lootItem.hyperlink)
-            Helpers.SetFrameBackdropBorderColor(ib, quality and quality.r or sr,
-                quality and quality.g or sg, quality and quality.b or sb, quality and 1 or sa)
+            SkinBase.SetBackdropColors(ib, { quality and quality.r or sr,
+                quality and quality.g or sg, quality and quality.b or sb, quality and 1 or sa })
         end
     end
     local prompt = BonusRollFrame and BonusRollFrame.PromptFrame
@@ -1399,7 +1371,7 @@ local function RefreshAlertColors()
             if SkinBase.IsStyled(button) then SkinBonusRollPromptButton(button) end
         end
         local ib = SkinBase.GetFrameData(prompt, "iconBorder")
-        if ib then Helpers.SetFrameBackdropBorderColor(ib, sr, sg, sb, sa) end
+        if ib then SkinBase.SetBackdropColors(ib, { sr, sg, sb, sa }) end
     end
 end
 

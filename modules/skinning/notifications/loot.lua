@@ -4,13 +4,7 @@ local Helpers = ns.Helpers
 local SkinBase = ns.SkinBase
 local LSM = ns.LSM
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local tinsert, tremove = tinsert, tremove
 
@@ -33,7 +27,6 @@ local HEADER_HEIGHT = 30
 local LOOT_FRAME_WIDTH = 280
 local LOOT_FRAME_HEIGHT = 200
 local ICON_SIZE = 28
-local ICON_BORDER_SIZE = 30
 local ROLL_FRAME_HEIGHT = 50
 local ROLL_FRAME_WIDTH = 340
 local ROLL_ICON_SIZE = 32
@@ -57,17 +50,20 @@ local rollAnchor = nil
 local waitingRolls = {}
 
 local rollTimerFrames = {}
+local function UpdateRollTimer(frame)
+    local remaining = _G.GetLootRollTimeLeft(frame.rollID) or 0
+    frame.timer:SetValue(math.max(0, math.min(1, remaining / frame.rollTime)))
+    return remaining > 0
+end
+
 local rollTimerManager = CreateFrame("Frame")
 rollTimerManager:Hide()
 rollTimerManager:SetScript("OnUpdate", function(self, elapsed)
     local anyActive = false
     for frame in pairs(rollTimerFrames) do
-        local remaining = _G.GetLootRollTimeLeft(frame.rollID)
-        if remaining > 0 then
-            frame.timer:SetValue(remaining / frame.rollTime)
+        if UpdateRollTimer(frame) then
             anyActive = true
         else
-            frame.timer:SetValue(0)
             rollTimerFrames[frame] = nil
         end
     end
@@ -76,10 +72,8 @@ rollTimerManager:SetScript("OnUpdate", function(self, elapsed)
     end
 end)
 
-local hookedBorders = Helpers.CreateStateTable()
 local hookedContainers = Helpers.CreateStateTable()
 local hookedLootFrames = Helpers.CreateStateTable()
-local itemBorders = Helpers.CreateStateTable()
 local frameParts = Helpers.CreateStateTable()
 
 local ProcessRollQueue
@@ -90,11 +84,6 @@ local FlushCombatWork
 
 local function QueueCombatWork()
     ns.CombatQueue.Enqueue("Loot.CombatWork", FlushCombatWork, "immediate")
-end
-
-local function GetGeneralFont()
-    local db = QUICore.db and QUICore.db.profile and QUICore.db.profile.general
-    return (db and db.font) or "Quazii"
 end
 
 local function GetDB()
@@ -130,30 +119,22 @@ local function CreateLootSlot(parent, index)
     slot:SetPoint("TOP", parent, "TOP", 0, -((index-1) * (SLOT_HEIGHT + SLOT_SPACING)))
 
     slot.icon = slot:CreateTexture(nil, "ARTWORK")
-    slot.icon:SetSize(ICON_SIZE, ICON_SIZE)
     slot.icon:SetPoint("LEFT", 4, 0)
-    slot.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    slot.iconBorder = CreateFrame("Frame", nil, slot, "BackdropTemplate")
-    slot.iconBorder:SetSize(ICON_BORDER_SIZE, ICON_BORDER_SIZE)
-    slot.iconBorder:SetPoint("CENTER", slot.icon, "CENTER")
-    SkinBase.ApplyChromeBackdrop(slot.iconBorder, { radius = 4, background = false })
-    SkinBase.RoundIconTexture(slot, slot.icon)
+    slot.iconBorder = SkinBase.SkinIcon(slot.icon, { parent = slot, size = ICON_SIZE, radius = 4 })
 
     slot.name = slot:CreateFontString(nil, "OVERLAY")
-    CJKFont(slot.name, LSM:Fetch("font", GetGeneralFont()), 11, "OUTLINE")
+    CJKFont(slot.name, Helpers.GetGeneralFont(), 11, "OUTLINE")
     slot.name:SetPoint("LEFT", slot.icon, "RIGHT", 6, 0)
     slot.name:SetPoint("RIGHT", slot, "RIGHT", -40, 0)
-    slot.name:SetJustifyH("LEFT")
-    slot.name:SetWordWrap(false)
+    SkinBase.LayoutSingleLine(slot.name, "LEFT")
 
     slot.count = slot:CreateFontString(nil, "OVERLAY")
-    CJKFont(slot.count, LSM:Fetch("font", GetGeneralFont()), 10, "OUTLINE")
+    CJKFont(slot.count, Helpers.GetGeneralFont(), 10, "OUTLINE")
     SkinBase.SetPixelPoint(slot.count, "BOTTOMRIGHT", slot.icon, "BOTTOMRIGHT", -2, 2)
     slot.count:SetTextColor(1, 1, 1)
 
     slot.transmogMarker = slot:CreateFontString(nil, "OVERLAY")
-    CJKFont(slot.transmogMarker, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+    CJKFont(slot.transmogMarker, Helpers.GetGeneralFont(), 12, "OUTLINE")
     slot.transmogMarker:SetPoint("TOPRIGHT", slot, "TOPRIGHT", -4, -4)
     slot.transmogMarker:SetText("*")
     slot.transmogMarker:SetTextColor(1, 0.82, 0)
@@ -190,16 +171,16 @@ local function CreateLootSlot(parent, index)
 
     slot:SetScript("OnEnter", function(self)
         if self.slotIndex then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            if not SkinBase.BeginNativeTooltip(self, "ANCHOR_RIGHT") then return end
             local ok = ns.SafeCallMethod("best-effort-style", GameTooltip, "SetLootItem", self.slotIndex)
             if ok then
                 GameTooltip:Show()
             else
-                GameTooltip:Hide()
+                SkinBase.HideTooltipOption(self)
             end
         end
     end)
-    slot:SetScript("OnLeave", GameTooltip_Hide)
+    slot:SetScript("OnLeave", SkinBase.HideTooltipOption)
 
     slot:Hide()
     return slot
@@ -222,7 +203,7 @@ local function CreateLootWindow()
     Helpers.SetFrameBackdropBorderColor(frame, unpack(borderColor))
 
     frame.header = frame:CreateFontString(nil, "OVERLAY")
-    CJKFont(frame.header, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+    CJKFont(frame.header, Helpers.GetGeneralFont(), 12, "OUTLINE")
     frame.header:SetPoint("TOP", 0, -8)
     frame.header:SetTextColor(unpack(textColor))
     frame.header:SetText(ns.L["Loot"])
@@ -344,7 +325,7 @@ local function OnLootOpened(autoLoot, isFromItem, refreshOnly)
             slot.name:SetText(name or "")
 
             local r, g, b = C_Item.GetItemQualityColor(quality or 1)
-            Helpers.SetFrameBackdropBorderColor(slot.iconBorder, r, g, b, 1)
+            SkinBase.SetBackdropColors(slot.iconBorder, { r, g, b, 1 })
             slot.name:SetTextColor(r, g, b)
 
             if quantity and quantity > 1 then
@@ -443,11 +424,11 @@ local function CreateRollButton(parent, rollType, rollValue, texture)
     end)
 
     btn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if not SkinBase.BeginNativeTooltip(self, "ANCHOR_RIGHT") then return end
         GameTooltip:SetText(rollType)
         GameTooltip:Show()
     end)
-    btn:SetScript("OnLeave", GameTooltip_Hide)
+    btn:SetScript("OnLeave", SkinBase.HideTooltipOption)
 
     return btn
 end
@@ -480,34 +461,26 @@ local function CreateRollFrame(index, preview)
     frame.qualityTint:SetBlendMode("ADD")
 
     frame.icon = frame:CreateTexture(nil, "ARTWORK")
-    frame.icon:SetSize(ROLL_ICON_SIZE, ROLL_ICON_SIZE)
     frame.icon:SetPoint("LEFT", 4, 4)
-    frame.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    frame.iconBorder = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    frame.iconBorder:SetSize(ROLL_ICON_SIZE + 4, ROLL_ICON_SIZE + 4)
-    frame.iconBorder:SetPoint("CENTER", frame.icon, "CENTER")
-    SkinBase.ApplyChromeBackdrop(frame.iconBorder, { radius = 4, background = false })
-    SkinBase.RoundIconTexture(frame, frame.icon)
+    frame.iconBorder = SkinBase.SkinIcon(frame.icon, { parent = frame, size = ROLL_ICON_SIZE, radius = 4 })
 
     frame.name = frame:CreateFontString(nil, "OVERLAY")
-    CJKFont(frame.name, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+    CJKFont(frame.name, Helpers.GetGeneralFont(), 12, "OUTLINE")
     frame.name:SetPoint("LEFT", frame.icon, "RIGHT", 8, 0)
-    frame.name:SetPoint("RIGHT", frame, "RIGHT", -120, 4)
-    frame.name:SetJustifyH("LEFT")
-    frame.name:SetWordWrap(false)
+    SkinBase.LayoutSingleLine(frame.name, "LEFT")
 
     frame.timer = CreateFrame("StatusBar", nil, frame)
     frame.timer:SetHeight(ROLL_TIMER_HEIGHT)
     frame.timer:SetPoint("BOTTOMLEFT", 4, 4)
     frame.timer:SetPoint("BOTTOMRIGHT", -4, 4)
-    ns.Helpers.ApplyBarStyle(frame.timer, LSM:Fetch("statusbar", "Quazii") or "Interface\\TargetingFrame\\UI-StatusBar")
+    SkinBase.StyleBarFill(frame.timer, LSM:Fetch("statusbar", "Quazii") or "Interface\\TargetingFrame\\UI-StatusBar")
     frame.timer:SetStatusBarColor(accentColor[1], accentColor[2], accentColor[3], 1)
     frame.timer:SetMinMaxValues(0, 1)
     frame.timer:SetValue(1)
 
     frame.timer.bg = frame.timer:CreateTexture(nil, "BACKGROUND")
     frame.timer.bg:SetAllPoints()
+    SkinBase.RoundBarTexture(frame.timer, frame.timer.bg)
     frame.timer.bg:SetColorTexture(0, 0, 0, 0.6)
 
     local buttonY = 4
@@ -526,20 +499,21 @@ local function CreateRollFrame(index, preview)
 
     frame.needBtn = CreateRollButton(frame, "Need", 1, ROLL_TEXTURES.need)
     frame.needBtn:SetPoint("RIGHT", frame.greedBtn, "LEFT", -4, 0)
+    frame.name:SetPoint("RIGHT", frame.needBtn, "LEFT", -6, 0)
 
     frame:EnableMouse(true)
     frame:SetScript("OnEnter", function(self)
         if self.rollID then
-            GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+            if not SkinBase.BeginNativeTooltip(self, "ANCHOR_BOTTOMRIGHT") then return end
             local ok = ns.SafeCallMethod("best-effort-style", GameTooltip, "SetLootRollItem", self.rollID)
             if ok then
                 GameTooltip:Show()
             else
-                GameTooltip:Hide()
+                SkinBase.HideTooltipOption(self)
             end
         end
     end)
-    frame:SetScript("OnLeave", GameTooltip_Hide)
+    frame:SetScript("OnLeave", SkinBase.HideTooltipOption)
 
     frame:Hide()
     return frame
@@ -625,6 +599,32 @@ ProcessRollQueue = function()
     end
 end
 
+local function SetRollChoice(button, enabled)
+    button:SetEnabled(enabled)
+    button.icon:SetDesaturated(not enabled)
+    button:SetAlpha(enabled and 1 or 0.4)
+end
+
+local function LayoutRollChoices(frame, canNeed, canGreed, canDE, canTransmog)
+    SetRollChoice(frame.needBtn, canNeed)
+    SetRollChoice(frame.greedBtn, canGreed)
+    SetRollChoice(frame.disenchantBtn, canDE)
+    SetRollChoice(frame.transmogBtn, canTransmog)
+    SetRollChoice(frame.passBtn, true)
+    frame.passBtn:Show()
+    frame.needBtn:Show()
+    frame.disenchantBtn:SetShown(canDE)
+    frame.transmogBtn:SetShown(canTransmog)
+    frame.greedBtn:SetShown(not canTransmog)
+
+    -- A hidden button still occupies space in an anchor chain.
+    local choice = canTransmog and frame.transmogBtn or frame.greedBtn
+    choice:ClearAllPoints()
+    choice:SetPoint("RIGHT", canDE and frame.disenchantBtn or frame.passBtn, "LEFT", -4, 0)
+    frame.needBtn:ClearAllPoints()
+    frame.needBtn:SetPoint("RIGHT", choice, "LEFT", -4, 0)
+end
+
 StartRoll = function(rollID, rollTime)
     local db = GetDB()
     if not db.lootRoll or not db.lootRoll.enabled then return end
@@ -645,14 +645,6 @@ StartRoll = function(rollID, rollTime)
     frame:SetAlpha(1)
     frame:SetScript("OnUpdate", nil)
 
-    local buttons = { frame.needBtn, frame.greedBtn, frame.disenchantBtn, frame.passBtn, frame.transmogBtn }
-    for _, btn in ipairs(buttons) do
-        btn:Enable()
-        btn:SetAlpha(1)
-        btn.icon:SetDesaturated(false)
-        btn:Show()
-    end
-
     frame.rollID = rollID
     frame.rollTime = rollTime
 
@@ -661,44 +653,20 @@ StartRoll = function(rollID, rollTime)
     frame.name:SetText(name or "")
 
     local r, g, b = C_Item.GetItemQualityColor(quality or 1)
-    Helpers.SetFrameBackdropBorderColor(frame.iconBorder, r, g, b, 1)
+    SkinBase.SetBackdropColors(frame.iconBorder, { r, g, b, 1 })
     frame.name:SetTextColor(r, g, b)
 
     local tint = QUALITY_BG_TINTS[quality or 1] or QUALITY_BG_TINTS[1]
     frame.qualityTint:SetColorTexture(tint[1], tint[2], tint[3], tint[4])
 
-    frame.needBtn:SetEnabled(canNeed)
-    frame.needBtn.icon:SetDesaturated(not canNeed)
-    frame.needBtn:SetAlpha(canNeed and 1 or 0.4)
-
-    frame.greedBtn:SetEnabled(canGreed)
-    frame.greedBtn.icon:SetDesaturated(not canGreed)
-    frame.greedBtn:SetAlpha(canGreed and 1 or 0.4)
-
-    frame.disenchantBtn:SetEnabled(canDE)
-    frame.disenchantBtn.icon:SetDesaturated(not canDE)
-    frame.disenchantBtn:SetAlpha(canDE and 1 or 0.4)
-    frame.disenchantBtn:SetShown(canDE)
-
-    if canTransmog then
-        frame.transmogBtn:SetEnabled(true)
-        frame.transmogBtn.icon:SetDesaturated(false)
-        frame.transmogBtn:SetAlpha(1)
-        frame.transmogBtn:Show()
-        frame.greedBtn:Hide()
-        frame.needBtn:ClearAllPoints()
-        frame.needBtn:SetPoint("RIGHT", frame.transmogBtn, "LEFT", -4, 0)
-    else
-        frame.transmogBtn:Hide()
-        frame.greedBtn:Show()
-        frame.needBtn:ClearAllPoints()
-        frame.needBtn:SetPoint("RIGHT", frame.greedBtn, "LEFT", -4, 0)
-    end
+    LayoutRollChoices(frame, canNeed, canGreed, canDE, canTransmog)
 
     PositionRollFrame(frame)
 
     local _, _, _, accentColor = GetThemeColors()
     frame.timer:SetStatusBarColor(accentColor[1], accentColor[2], accentColor[3], 1)
+    -- A queued roll may inherit an empty bar from the previous item.
+    UpdateRollTimer(frame)
     rollTimerFrames[frame] = true
     rollTimerManager:Show()
 
@@ -809,27 +777,9 @@ local function SkinLootHistoryElement(button)
             if item.PushedTexture then item.PushedTexture:SetAlpha(0) end
             if item.HighlightTexture then item.HighlightTexture:SetAlpha(0) end
 
-            if not itemBorders[item] then
-                local quiBorder = CreateFrame("Frame", nil, item, "BackdropTemplate")
-                SkinBase.SetExpandedPixelPoints(quiBorder, icon, 1)
-                SkinBase.ApplyChromeBackdrop(quiBorder, { radius = 4, background = false })
-                SkinBase.RoundIconTexture(item, icon)
-                Helpers.SetFrameBackdropBorderColor(quiBorder, 0.6, 0.6, 0.6, 1)
-                itemBorders[item] = quiBorder
-            end
-
-            icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-            if item.IconBorder and not hookedBorders[item] then
-                hookedBorders[item] = true
-                hooksecurefunc(item.IconBorder, "SetVertexColor", function(self, r, g, b)
-                    local border = itemBorders[item]
-                    if border then
-                        Helpers.SetFrameBackdropBorderColor(border, r, g, b, 1)
-                    end
-                end)
-                item.IconBorder:SetAlpha(0)
-            end
+            local neutral = { 0.6, 0.6, 0.6, 1 }
+            local border = SkinBase.SkinIcon(icon, { parent = item, radius = 4, border = neutral })
+            SkinBase.HandleIconBorder(item.IconBorder, border, { defaultBorder = neutral })
         end
     end
 
@@ -941,7 +891,7 @@ local function SkinGroupLootHistoryFrame()
             if not rbParts then rbParts = {}; frameParts[ResizeButton] = rbParts end
             -- Draw the grip on the chrome child so its background cannot cover it.
             rbParts.text = rbBd:CreateFontString(nil, "OVERLAY")
-            CJKFont(rbParts.text, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+            CJKFont(rbParts.text, Helpers.GetGeneralFont(), 12, "OUTLINE")
             rbParts.text:SetPoint("CENTER")
             rbParts.text:SetText("• • •")
             rbParts.text:SetTextColor(unpack(textColor))
@@ -975,7 +925,7 @@ function Loot:ApplyLootHistoryTheme()
     local bgColor, borderColor, textColor, accentColor = GetThemeColors()
     local title = HistoryFrame.GetTitleText and HistoryFrame:GetTitleText()
     if title then
-        CJKFont(title, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+        CJKFont(title, Helpers.GetGeneralFont(), 12, "OUTLINE")
         title:SetTextColor(unpack(textColor))
     end
 
@@ -1010,7 +960,7 @@ function Loot:ApplyLootHistoryTheme()
         Helpers.SetFrameBackdropBorderColor(enRbBd, unpack(borderColor))
         local rbParts = frameParts[HistoryFrame.ResizeButton]
         if rbParts and rbParts.text then
-            CJKFont(rbParts.text, LSM:Fetch("font", GetGeneralFont()), 12, "OUTLINE")
+            CJKFont(rbParts.text, Helpers.GetGeneralFont(), 12, "OUTLINE")
             rbParts.text:Show()
             rbParts.text:SetTextColor(unpack(textColor))
         end
@@ -1229,7 +1179,7 @@ end
 function Loot:ApplyLootTheme()
     if not lootFrame then return end
     local bgColor, borderColor, textColor, accentColor = GetThemeColors()
-    local fontPath = LSM:Fetch("font", GetGeneralFont())
+    local fontPath = Helpers.GetGeneralFont()
 
     Helpers.SetFrameBackdropColor(lootFrame, unpack(bgColor))
     Helpers.SetFrameBackdropBorderColor(lootFrame, unpack(borderColor))
@@ -1249,7 +1199,7 @@ end
 
 function Loot:ApplyRollTheme()
     local bgColor, borderColor, textColor, accentColor = GetThemeColors()
-    local fontPath = LSM:Fetch("font", GetGeneralFont())
+    local fontPath = Helpers.GetGeneralFont()
 
     for _, pool in ipairs({ rollFramePool, rollPreviewFramePool }) do
         for i = 1, MAX_ROLL_FRAMES do
@@ -1319,7 +1269,7 @@ function Loot:ShowLootPreview()
         Helpers.ApplyIconStyle(slot, slot.icon)
         slot.name:SetText(item.name)
         local r, g, b = C_Item.GetItemQualityColor(item.quality)
-        Helpers.SetFrameBackdropBorderColor(slot.iconBorder, r, g, b, 1)
+        SkinBase.SetBackdropColors(slot.iconBorder, { r, g, b, 1 })
         slot.name:SetTextColor(r, g, b)
         if item.count and item.count > 1 then
             slot.count:SetText(item.count)
@@ -1403,21 +1353,12 @@ function Loot:ShowRollPreview()
         Helpers.SetFrameBackdropBorderColor(frame, borderColor[1], borderColor[2], borderColor[3], 0.3)
 
         frame.rollID = nil
-        -- Reset pooled previews to the standard Need/Greed/Disenchant/Pass set.
-        for _, button in ipairs({ frame.needBtn, frame.greedBtn, frame.disenchantBtn, frame.passBtn, frame.transmogBtn }) do
-            button:Enable()
-            button:SetAlpha(1)
-            button.icon:SetDesaturated(false)
-            button:Show()
-        end
-        frame.transmogBtn:Hide()
-        frame.needBtn:ClearAllPoints()
-        frame.needBtn:SetPoint("RIGHT", frame.greedBtn, "LEFT", -4, 0)
+        LayoutRollChoices(frame, true, true, true, false)
         frame.icon:SetTexture(item.texture)
         Helpers.ApplyIconStyle(frame, frame.icon)
         frame.name:SetText(item.name)
         local r, g, b = C_Item.GetItemQualityColor(item.quality)
-        Helpers.SetFrameBackdropBorderColor(frame.iconBorder, r, g, b, 1)
+        SkinBase.SetBackdropColors(frame.iconBorder, { r, g, b, 1 })
         frame.name:SetTextColor(r, g, b)
 
         local tint = QUALITY_BG_TINTS[item.quality] or QUALITY_BG_TINTS[1]
@@ -1528,7 +1469,7 @@ function Loot:EnableEditMode()
 
         if not lootFrame.editLabel then
             local label = lootFrame:CreateFontString(nil, "OVERLAY")
-            CJKFont(label, LSM:Fetch("font", GetGeneralFont()), 10, "OUTLINE")
+            CJKFont(label, Helpers.GetGeneralFont(), 10, "OUTLINE")
             label:SetPoint("BOTTOM", lootFrame, "TOP", 0, 4)
             label:SetText(ns.L["QUI Loot Window"])
             label:SetTextColor(0.2, 0.8, 0.8)
@@ -1544,7 +1485,7 @@ function Loot:EnableEditMode()
 
         if not rollFrame.editLabel then
             local label = rollFrame:CreateFontString(nil, "OVERLAY")
-            CJKFont(label, LSM:Fetch("font", GetGeneralFont()), 10, "OUTLINE")
+            CJKFont(label, Helpers.GetGeneralFont(), 10, "OUTLINE")
             label:SetPoint("BOTTOM", rollFrame, "TOP", 0, 4)
             label:SetText(ns.L["QUI Roll Frame"])
             label:SetTextColor(0.2, 0.8, 0.8)

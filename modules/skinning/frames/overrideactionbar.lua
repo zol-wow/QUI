@@ -63,7 +63,7 @@ local function StyleActionButton(button, index, sr, sg, sb, sa, bgr, bgg, bgb)
 
     local icon = button.icon or button.Icon
     if icon then
-        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        SkinBase.CropIcon(icon)
         SkinBase.RoundIconTexture(button, icon)
     end
 
@@ -127,7 +127,7 @@ local function StylePitchControls(bar, sr, sg, sb, sa, bgr, bgg, bgb, bga)
             local glyph = SkinBase.GetFrameData(button, "quiPitchGlyph")
             if not glyph and button.CreateFontString then
                 glyph = button:CreateFontString(nil, "OVERLAY")
-                glyph:SetFont(Helpers.GetGeneralFont and Helpers.GetGeneralFont() or STANDARD_TEXT_FONT, 14, "OUTLINE")
+                SkinBase.SkinFontString(glyph, { size = 14, outline = "OUTLINE", fontOnly = true })
                 glyph:SetText(index == 1 and "▲" or "▼")
                 glyph:SetPoint("CENTER")
                 glyph:SetTextColor(1, 1, 1, 1)
@@ -229,8 +229,7 @@ local function SkinOverrideActionBar()
         healthBar:SetSize(RESOURCE_BAR_WIDTH, RESOURCE_BAR_HEIGHT)
         healthBar:ClearAllPoints()
         healthBar:SetPoint("LEFT", bar, "LEFT", 4, 0)
-        ns.Helpers.ApplyBarStyle(healthBar, "Interface\\Buttons\\WHITE8x8")
-        SkinBase.RoundBarTexture(healthBar, healthBar:GetStatusBarTexture())
+        SkinBase.StyleBarFill(healthBar)
 
         local hbBd = SkinBase.GetFrameData(healthBar, "backdrop")
         if not hbBd then
@@ -254,8 +253,7 @@ local function SkinOverrideActionBar()
         powerBar:SetSize(RESOURCE_BAR_WIDTH, RESOURCE_BAR_HEIGHT)
         powerBar:ClearAllPoints()
         powerBar:SetPoint("RIGHT", bar, "RIGHT", -4, 0)
-        ns.Helpers.ApplyBarStyle(powerBar, "Interface\\Buttons\\WHITE8x8")
-        SkinBase.RoundBarTexture(powerBar, powerBar:GetStatusBarTexture())
+        SkinBase.StyleBarFill(powerBar)
 
         local pbBd = SkinBase.GetFrameData(powerBar, "backdrop")
         if not pbBd then

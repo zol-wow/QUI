@@ -78,8 +78,8 @@ end
 -- on the panel bg, so accentText lightens it toward white until luminance >= this.
 GUI.ACCENT_TEXT_MIN_LUMINANCE = 0.45
 
-function GUI:DeriveAccentText(r, g, b)
-    local floor = self.ACCENT_TEXT_MIN_LUMINANCE or 0.45
+function GUI:DeriveAccentText(r, g, b, minimum)
+    local floor = minimum or self.ACCENT_TEXT_MIN_LUMINANCE or 0.45
     if self:GetRelativeLuminance(r, g, b) >= floor then return r, g, b end
     -- lerp(accent, white, t) is monotonic in luminance: bisect for the smallest t.
     local lo, hi = 0, 1

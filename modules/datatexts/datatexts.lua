@@ -853,6 +853,7 @@ local function GetVolumePopup()
             if popup.owner and popup.owner.Update then popup.owner.Update() end
         end)
         slider:SetScript("OnSizeChanged", UpdateVisual)
+        SkinBase.SkinSlider(slider, thumb, track)
 
         popup.rows[i] = { key = info.key, slider = slider, value = value, fill = fill, UpdateVisual = UpdateVisual }
     end

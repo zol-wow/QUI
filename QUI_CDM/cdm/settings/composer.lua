@@ -4287,16 +4287,7 @@ local function BuildComposerLayout(host)
     if scrollBar then
         scrollBar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 2, -2)
         scrollBar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 2, 2)
-        local thumb = scrollBar:GetThumbTexture()
-        if thumb then
-            local colors = QUI and QUI.GUI and QUI.GUI.Colors
-            local tc = (colors and colors.scrollThumb) or { 1, 1, 1, 0.27 }
-            thumb:SetColorTexture(tc[1], tc[2], tc[3], tc[4] or 0.6)
-        end
-        local up = scrollBar.ScrollUpButton or scrollBar.Back
-        local down = scrollBar.ScrollDownButton or scrollBar.Forward
-        if up then up:Hide(); up:SetAlpha(0) end
-        if down then down:Hide(); down:SetAlpha(0) end
+        SkinBase.SkinTrimScrollBar(scrollBar, { keepSize = true, hideSteppers = true })
     end
 
     local frame = CreateFrame("Frame", nil, scroll)

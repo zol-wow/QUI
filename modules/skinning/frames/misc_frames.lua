@@ -87,11 +87,7 @@ local function StyleTabardFrame(frame)
             SkinBase.GetBackdrop(row):SetFrameLevel(math.max(0, row:GetFrameLevel() - 1))
             local label = _G[prefix .. "Text"]
             if label then
-                label:ClearAllPoints()
-                label:SetPoint("CENTER", row, "CENTER", 0, 0)
-                label:SetWidth(math.max(1, row:GetWidth() - 48))
-                label:SetHeight(row:GetHeight())
-                label:SetWordWrap(false)
+                SkinBase.InsetLabel(label, row, 24, 24, "CENTER")
                 SkinBase.SkinFontString(label, { color = { 0.953, 0.957, 0.965, 1 } })
             end
             for _, side in ipairs({ "Left", "Right" }) do
@@ -212,6 +208,7 @@ local function StyleTradeItem(side, index)
             label:ClearAllPoints()
             label:SetPoint("LEFT", button, "RIGHT", 6, 0)
             label:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+            SkinBase.LayoutSingleLine(label, "LEFT")
         end
         for _, region in ipairs({ row:GetRegions() }) do
             if region == row.SlotTexture or region == _G[prefix .. "NameFrame"] then region:SetAlpha(0) end
@@ -301,13 +298,14 @@ local function StyleItemUpgradeFrame(frame)
     SkinBase.SkinFontString(title, { color = { 1, 1, 1, 1 } })
     SkinBase.LockFontObject(title, { color = { 1, 1, 1, 1 } })
     for _, key in ipairs({ "TopBG", "BottomBG", "BottomBGShadow", "IdleGlow", "MicaFleckSheen" }) do
-        local texture = frame[key]
-        if texture then texture:SetAlpha(0) end
+        SkinBase.SuppressArtwork(frame[key])
     end
+    SkinBase.SuppressArtwork(frame.UpgradeButton and frame.UpgradeButton.Glow)
     local sr, sg, sb, sa, r, g, b, a = SkinBase.GetWindowColors()
     local slot = frame.UpgradeItemButton
     if slot then
-        if slot.ButtonFrame then slot.ButtonFrame:SetAlpha(0) end
+        SkinBase.SuppressArtwork(slot.ButtonFrame)
+        SkinBase.SuppressArtwork(slot.EmptySlotGlow)
         if slot.IconBorder then slot.IconBorder:SetAlpha(0) end
         local qr, qg, qb = sr, sg, sb
         local quality = frame.upgradeInfo and frame.upgradeInfo.displayQuality
@@ -593,25 +591,7 @@ local function SkinLegacyPageChrome()
         local page = frame[key]
         if page and not (page.IsForbidden and page:IsForbidden()) then
             SkinBase.ClampTextureHidden(page.Background, true)
-            local divider = page.VerticalDivider
-            if divider and not (divider.IsForbidden and divider:IsForbidden()) then
-                local line = SkinBase.GetFrameData(divider, "qLegacyDividerLine")
-                for _, region in ipairs({ divider:GetRegions() }) do
-                    if region ~= line and region:IsObjectType("Texture") then SkinBase.ClampTextureHidden(region, true) end
-                end
-                if not line then
-                    line = divider:CreateTexture(nil, "BORDER")
-                    SkinBase.SetFrameData(divider, "qLegacyDividerLine", line)
-                    SkinBase.RegisterScaleRefresh(divider, "legacyDivider", SkinLegacyPageChrome)
-                end
-                local r, g, b, a = SkinBase.GetWindowColors()
-                line:SetColorTexture(r, g, b, a)
-                line:SetAlpha(1)
-                line:SetWidth(SkinBase.GetPixelSize(divider, 1))
-                line:ClearAllPoints()
-                line:SetPoint("TOP", divider, "TOP", 0, 0)
-                line:SetPoint("BOTTOM", divider, "BOTTOM", 0, 0)
-            end
+            SkinBase.SkinDividerFrame(page.VerticalDivider, true, { refresh = SkinLegacyPageChrome })
         end
     end
 end
@@ -629,9 +609,6 @@ local function SkinLegacyChallengePoints()
     SkinBase.ClampTextureHidden(summary.ProgressBarBackground, true)
     SkinBase.ClampTextureHidden(bar.ProgressBarFrame, true)
     SkinBase.SkinStatusBar(bar, { backdrop = false })
-    local r, g, b, a = SkinBase.GetSkinBarColor()
-    bar:SetStatusBarColor(r, g, b, a)
-    SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
     SkinBase.ApplyChromeBackdrop(bar, { radius = 6, withBackground = true })
     SkinBase.SkinFontString(bar.Text, { fontOnly = true })
     local shield = summary.Shield
@@ -719,6 +696,7 @@ local function StyleLegacyCategoryRow(button)
         textColor = { 0.92, 0.92, 0.92, 1 },
     })
     if notification then notification:SetAlpha(alpha) end
+    SkinBase.SkinHeaderToggle(button)
     SkinBase.ClampTextureHidden(button:GetNormalTexture(), true)
     SkinBase.ClampTextureHidden(button:GetHighlightTexture(), true)
     local backdrop = SkinBase.GetBackdrop(button)
@@ -768,38 +746,12 @@ local function StyleLegacyChallengeCard(button)
     SkinBase.SkinFrameText(button, { recurse = true })
     local tracked = button.Tracked
     if tracked and not (tracked.IsForbidden and tracked:IsForbidden()) then
-        SkinBase.SkinCheckBox(tracked)
-        local chrome = SkinBase.GetBackdrop(tracked)
-        if chrome then
-            local tr, tg, tb, ta = SkinBase.GetWindowColors()
-            local ar, ag, ab, aa = SkinBase.GetSkinColors()
-            if SkinBase.GetFrameData(tracked, "qLegacyTrackedHover") and tracked:IsEnabled() then
-                tr, tg, tb, ta = ar, ag, ab, aa
-            end
-            SkinBase.ApplyChromeBackdrop(chrome, { radius = 3, withBackground = true, borderColor = { tr, tg, tb, ta } })
-            chrome:SetFrameLevel(math.max(0, tracked:GetFrameLevel() - 1))
-            local checked = tracked:GetCheckedTexture()
-            if checked then checked:SetVertexColor(ar, ag, ab, 1) end
-            local disabled = tracked:GetDisabledCheckedTexture()
-            if disabled then disabled:SetVertexColor(ar * 0.5, ag * 0.5, ab * 0.5, 1) end
-        end
-        if not SkinBase.GetFrameData(tracked, "qLegacyTrackedHooked") then
-            SkinBase.HookHover(tracked, function()
-                StyleLegacyChallengeCard(button)
-            end, "qLegacyTrackedHover")
-            tracked:HookScript("OnDisable", function()
-                SkinBase.SetFrameData(tracked, "qLegacyTrackedHover", false)
-                StyleLegacyChallengeCard(button)
-            end)
-            tracked:HookScript("OnEnable", function() StyleLegacyChallengeCard(button) end)
-            SkinBase.SetFrameData(tracked, "qLegacyTrackedHooked", true)
-        end
+        SkinBase.SkinCheckBox(tracked, { belowChildren = true, useSkinColor = true })
     end
     local icon = button.Icon
     if icon and not (icon.IsForbidden and icon:IsForbidden()) and icon.texture then
         SkinBase.ClampTextureHidden(icon.frame, true)
-        local border = SkinBase.SkinIcon(icon.texture, { parent = icon, crop = false, border = { r, g, b, a } })
-        SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { r, g, b, a } })
+        SkinBase.SkinIcon(icon.texture, { parent = icon, crop = false, radius = 4, border = { r, g, b, a } })
     end
     local shield = button.Shield
     if shield and not (shield.IsForbidden and shield:IsForbidden()) and shield.CheckBackground then
@@ -840,9 +792,6 @@ local function StyleLegacyCriteria(criteria)
         SkinBase.ClampTextureHidden(criteria.ProgressBarBackground, true)
         SkinBase.ClampTextureHidden(bar.ProgressBarFrame, true)
         SkinBase.SkinStatusBar(bar, { backdrop = false })
-        local r, g, b, a = SkinBase.GetSkinBarColor()
-        bar:SetStatusBarColor(r, g, b, a)
-        SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
         SkinBase.ApplyChromeBackdrop(bar, { radius = 6, withBackground = true })
     end
     if not SkinBase.GetFrameData(criteria, "qLegacyCriteriaHooked") and type(criteria.Init) == "function" then
@@ -873,11 +822,10 @@ local function SkinLegacyTrackNavigation(page)
         local button = track[key]
         if button and not (button.IsForbidden and button:IsForbidden()) then
             local right = key == "RightButton" or key == "JumpRightButton"
-            SkinBase.SkinNextPrevButton(button, right and "right" or "left", { inset = 2, size = 12 })
+            local jump = key == "JumpLeftButton" and "«" or key == "JumpRightButton" and "»" or nil
+            SkinBase.SkinNextPrevButton(button, right and "right" or "left", { inset = 2, size = 12, jump = jump })
             local glyph = SkinBase.GetFrameData(button, "nextPrevGlyph")
             if glyph then
-                if key == "JumpLeftButton" then glyph:SetText("«")
-                elseif key == "JumpRightButton" then glyph:SetText("»") end
                 glyph:SetAlpha(button:IsEnabled() and 1 or 0.35)
             end
             SkinBase.RefreshWidget(button)
@@ -927,9 +875,7 @@ local function StyleLegacyRewardCard(button, actualLevel, displayLevel, selected
         local texture = button[key]
         if texture then
             if key == "LevelSquare" then texture:SetColorTexture(br, bg, bb, ba) end
-            SkinBase.RoundIconTexture(button, texture)
-            local border = SkinBase.SkinIcon(texture, { parent = button, crop = false, border = { r, g, b, a } })
-            SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { r, g, b, a } })
+            SkinBase.SkinIcon(texture, { parent = button, crop = false, radius = 4, border = { r, g, b, a } })
         end
     end
     if not SkinBase.GetFrameData(button, "qLegacyRewardCardHooked") and type(button.Refresh) == "function" then
@@ -981,9 +927,7 @@ local function SkinLegacyParagon(page)
         local texture = paragon[key]
         if texture then
             if key == "LevelFrame" then texture:SetColorTexture(br, bg, bb, ba) end
-            SkinBase.RoundIconTexture(paragon, texture)
-            local border = SkinBase.SkinIcon(texture, { parent = paragon, crop = false, border = { r, g, b, a } })
-            SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { r, g, b, a } })
+            SkinBase.SkinIcon(texture, { parent = paragon, crop = false, radius = 4, border = { r, g, b, a } })
         end
     end
     local highlight = paragon.HighlightTexture
@@ -1008,13 +952,8 @@ local function SkinLegacyRewardTrack(page)
     SkinLegacyParagon(page)
     local bar = page.LegacyRewardProgressBar
     if not bar or (bar.IsForbidden and bar:IsForbidden()) then return end
-    local fill = bar:GetStatusBarTexture()
-    if fill then
-        fill:SetTexture("Interface\\Buttons\\WHITE8x8")
-        SkinBase.RoundBarTexture(bar, fill)
-    end
-    local r, g, b, a = SkinBase.GetSkinBarColor()
-    bar:SetStatusBarColor(r, g, b, a)
+    -- Preserve the object registered with the native scroll fade masks.
+    SkinBase.SkinStatusBar(bar, { backdrop = false, fill = bar:GetStatusBarTexture() })
     SkinBase.ClampTextureHidden(page.ProgressBarBackground, true)
     SkinBase.ClampTextureHidden(bar.ProgressBarFrame, true)
     local sr, sg, sb, sa, br, bg, bb, ba = SkinBase.GetWindowColors()
@@ -1332,9 +1271,7 @@ local function StyleStableSlot(slot)
         local nr, ng, nb = background:GetVertexColor()
         if nr == 1 and ng == 0.1 and nb == 0.1 then r, g, b, a = nr, ng, nb, 1 end
     end
-    SkinBase.RoundIconTexture(slot, icon)
-    local border = SkinBase.SkinIcon(icon, { parent = slot, crop = false, border = { r, g, b, a } })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { r, g, b, a } })
+    SkinBase.SkinIcon(icon, { parent = slot, crop = false, radius = 4, border = { r, g, b, a } })
     SkinBase.ClampTextureHidden(background, true)
     SkinBase.ClampTextureHidden(slot:GetNormalTexture(), true)
     for _, method in ipairs({ "GetHighlightTexture", "GetCheckedTexture", "GetPushedTexture" }) do
@@ -1512,11 +1449,7 @@ local function StyleMirrorTimer(frame, legacy)
     local text = frame.Text or (name and _G[name .. "Text"])
     if not bar then return end
     mirrorTimers[frame] = legacy or false
-    ns.Helpers.ApplyBarStyle(bar, "Interface\\Buttons\\WHITE8x8")
-    if not legacy then
-        bar:SetStatusBarColor(SkinBase.GetSkinBarColor())
-    end
-    SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
+    SkinBase.SkinStatusBar(bar, { backdrop = false, preserveColor = legacy })
     SkinBase.SkinFontString(text, { color = { 0.953, 0.957, 0.965, 1 } })
     for _, region in ipairs({ frame:GetRegions() }) do
         if region:IsObjectType("Texture") then
@@ -1611,4 +1544,206 @@ if SkinBase.RegisterSkinRefresh then
     })
 elseif ns.Registry then
     ns.Registry:Register("skinMirrorTimers", mirrorTimersRefreshDef)
+end
+
+-- Calendar owns the date grid, selection locks and event banners. Keep the
+-- native textures addressable when Blizzard rebuilds the month.
+-- Keep the native HIGHLIGHT layer and alpha for hover and LockHighlight.
+local function SkinCalendarHighlight(button, r, g, b, inset, blend)
+    local highlight = button and button:GetHighlightTexture()
+    if not highlight then return end
+    highlight:SetColorTexture(r, g, b, 0.36)
+    highlight:SetBlendMode(blend or "BLEND")
+    if inset then
+        SkinBase.SetInsetPixelPoints(highlight, button, inset)
+    else
+        highlight:ClearAllPoints()
+        highlight:SetAllPoints(button)
+    end
+end
+
+local inviteColumns = { "Name", "Class", "Status" }
+local function SkinCalendarInviteRow(row)
+    -- The native locked highlight draws over the class and status text.
+    local r, g, b = SkinBase.GetAccentColor()
+    SkinCalendarHighlight(row, r, g, b, nil, "ADD")
+    SkinBase.LockPooledRowText(row, 1)
+    -- Blizzard moves the left anchor for moderators. Bound the other end
+    -- to the class column so the name also adapts when the scrollbar appears.
+    if row.Name and row.Class then
+        row.Name:SetWidth(0)
+        row.Name:SetPoint("RIGHT", row.Class, "LEFT", -6, 0)
+    end
+    for _, column in ipairs(inviteColumns) do
+        local label = row[column]
+        if label then
+            SkinBase.LayoutSingleLine(label)
+            label:SetTextColor(SkinBase.ReadableTextRGB(label:GetTextColor()))
+        end
+    end
+end
+
+local function SkinCalendarInvites(prefix, list)
+    if list.SetBackdrop then list:SetBackdrop(nil) end
+    SkinBase.SkinListContainer(list, SkinCalendarInviteRow)
+    SkinBase.ApplyChromeBackdrop(list, { radius = 4, withBackground = true })
+    for _, column in ipairs(inviteColumns) do
+        SkinBase.SkinColumnHeader(_G[prefix.."InviteList"..column.."SortButton"])
+    end
+    -- The view dialog moves this texture when the RSVP controls change.
+    local divider = _G[prefix.."Divider"]
+    if divider then
+        SkinBase.ClampTextureHidden(divider, true)
+        local line = SkinBase.GetFrameData(list, "inviteDivider")
+        if not line then
+            line = divider:GetParent():CreateTexture(nil, "ARTWORK")
+            line:SetPoint("LEFT", divider, "LEFT")
+            line:SetPoint("RIGHT", divider, "RIGHT")
+            SkinBase.SetFrameData(list, "inviteDivider", line)
+        end
+        SkinBase.StyleDivider(line, false, SkinBase.GetAccentColor())
+    end
+end
+
+local function SkinCalendarClasses()
+    local container = _G.CalendarClassButtonContainer
+    if not container then return end
+    for i = 1, #(_G.CLASS_SORT_ORDER or {}) do
+        local button = _G["CalendarClassButton"..i]
+        local icon = button and button:GetNormalTexture()
+        if icon then
+            -- Blizzard owns the class atlas coordinates and disabled coloring.
+            SkinBase.StripTexturesExcept(button, { [icon] = true })
+            SkinBase.SkinIcon(icon, { crop = false, radius = 3 })
+            if i == 1 then
+                button:ClearAllPoints()
+                button:SetPoint("TOPLEFT", container, "TOPLEFT", 8, 0)
+            end
+        end
+    end
+    local total = _G.CalendarClassTotalsButton
+    if total then
+        SkinBase.StripTextures(total)
+        SkinBase.ApplyChromeBackdrop(total, { radius = 3, withBackground = true })
+    end
+end
+
+local function SkinCalendarDialog(prefix, actions)
+    local frame = _G[prefix.."Frame"]
+    if not frame then return end
+    SkinBase.SkinDialog(frame, { belowChildren = true, actions = actions, actionOwner = _G })
+    SkinBase.ClampTextureHidden(_G[prefix.."FrameButtonBackground"], true)
+    for _, name in ipairs(actions or {}) do
+        SkinBase.ClampTextureHidden(_G[name.."Border"], true)
+    end
+    if frame.Header then SkinBase.StripTextures(frame.Header) end
+    if prefix == "CalendarViewHoliday" then SkinBase.ClampTextureHidden(frame.Texture, true) end
+    if prefix ~= "CalendarEventPicker" then SkinBase.SkinCloseButton(_G[prefix.."CloseButton"]) end
+    for _, key in ipairs({ "EventTypeDropdown", "HourDropdown", "MinuteDropdown", "AMPMDropdown",
+        "DifficultyOptionDropdown", "CommunityDropdown", "RankDropdown" }) do
+        if frame[key] then SkinBase.SkinDropdown(frame[key]) end
+    end
+    local description = _G[prefix.."DescriptionContainer"]
+    local invites = _G[prefix.."InviteList"]
+    if description then
+        SkinBase.KillNineSlice(description.NineSlice)
+        if description.SetBackdrop then description:SetBackdrop(nil) end
+        local scroll = description.ScrollingEditBox
+        if scroll then
+            SkinBase.SkinEditBox(description, { input = scroll:GetEditBox(), font = false })
+        else
+            SkinBase.ApplyChromeBackdrop(description, { radius = 4, withBackground = true })
+        end
+        SkinBase.SkinTrimScrollBar(description.ScrollBar)
+    end
+    if invites then SkinCalendarInvites(prefix, invites) end
+    if frame.ScrollBar then SkinBase.SkinTrimScrollBar(frame.ScrollBar) end
+    SkinBase.SkinFrameText(frame, { recurse = true })
+end
+
+local function SkinCalendar()
+    local frame = _G.CalendarFrame
+    if not frame then return false end
+    local enabled = IsSettingEnabled("skinCalendar")
+    if enabled == nil then enabled = IsSettingEnabled("skinFriends") end
+    if not enabled then return false end
+
+    local r, g, b = SkinBase.GetAccentColor()
+    local bgR, bgG, bgB = SkinBase.GetDepthColor("PANEL")
+    SkinBase.StripTextures(frame)
+    SkinBase.SkinWindow(frame, { noButtonFonts = true })
+    SkinBase.SkinCloseButton(_G.CalendarCloseButton)
+    SkinBase.SkinDropdown(frame.FilterButton)
+    SkinBase.SkinNextPrevButton(_G.CalendarPrevMonthButton, "prev")
+    SkinBase.SkinNextPrevButton(_G.CalendarNextMonthButton, "next")
+    SkinBase.SkinSectionHeader(_G.CalendarMonthName, { size = 15 })
+    SkinBase.SkinSectionHeader(_G.CalendarYearName, { size = 11, color = { SkinBase.GetSkinTextAccent() } })
+    for i = 1, 7 do
+        SkinBase.SkinSectionHeader(_G["CalendarWeekday"..i.."Name"], { size = 12 })
+    end
+    local weekday = _G.CalendarWeekdaySelectedTexture
+    if weekday then
+        weekday:SetColorTexture(r, g, b, 0.35)
+        weekday:SetAlpha(1)
+    end
+
+    for i = 1, 42 do
+        local name = "CalendarDayButton"..i
+        local day = _G[name]
+        if day then
+            local normal = day:GetNormalTexture()
+            if normal then
+                normal:SetColorTexture(bgR + 0.06, bgG + 0.06, bgB + 0.06, 1)
+                SkinBase.SetInsetPixelPoints(normal, day, 1)
+            end
+            SkinCalendarHighlight(day, r, g, b, 1)
+            local shade = _G[name.."DarkFrame"]
+            if shade then shade:SetAlpha(0.55) end
+            SkinBase.SkinFontString(_G[name.."DateFrameDate"], { size = 12, outline = "OUTLINE" })
+            for j = 1, 4 do
+                local event = name.."EventButton"..j
+                SkinCalendarHighlight(_G[event], r, g, b)
+                SkinBase.SkinFontString(_G[event.."Text1"], { fontOnly = true })
+                SkinBase.SkinFontString(_G[event.."Text2"], { fontOnly = true })
+            end
+        end
+    end
+    local today, day = _G.CalendarTodayFrame, _G.CalendarDayButton1
+    if today and day then
+        SkinBase.SuppressArtwork(_G.CalendarTodayTextureGlow)
+        SkinBase.SuppressArtwork(_G.CalendarTodayTexture)
+        today:SetSize(day:GetWidth(), day:GetHeight())
+        SkinBase.ApplyPixelBackdrop(today, 2, false, false, { r, g, b, 1 })
+    end
+    SkinCalendarDialog("CalendarViewHoliday")
+    SkinCalendarDialog("CalendarViewRaid")
+    SkinCalendarDialog("CalendarViewEvent", { "CalendarViewEventAcceptButton", "CalendarViewEventTentativeButton",
+        "CalendarViewEventDeclineButton", "CalendarViewEventRemoveButton" })
+    SkinCalendarDialog("CalendarCreateEvent", { "CalendarCreateEventInviteButton", "CalendarCreateEventMassInviteButton",
+        "CalendarCreateEventRaidInviteButton", "CalendarCreateEventCreateButton" })
+    SkinCalendarDialog("CalendarEventPicker", { "CalendarEventPickerCloseButton" })
+    SkinCalendarDialog("CalendarMassInvite", { "CalendarMassInviteAcceptButton" })
+    SkinCalendarDialog("CalendarTexturePicker", { "CalendarTexturePickerCancelButton", "CalendarTexturePickerAcceptButton" })
+    SkinCalendarClasses()
+    local mass = _G.CalendarMassInviteFrame
+    if mass and not SkinBase.GetFrameData(mass, "calendarTooltipHook") then
+        mass:HookScript("OnShow", function()
+            local tip = _G.GameTooltip
+            if tip and tip:IsOwned(_G.CalendarCreateEventMassInviteButton) then tip:Hide() end
+        end)
+        SkinBase.SetFrameData(mass, "calendarTooltipHook", true)
+    end
+    SkinBase.SkinEditBox(_G.CalendarCreateEventTitleEdit)
+    SkinBase.SkinEditBox(_G.CalendarCreateEventInviteEdit)
+    SkinBase.SkinEditBox(_G.CalendarMassInviteMinLevelEdit)
+    SkinBase.SkinEditBox(_G.CalendarMassInviteMaxLevelEdit)
+    SkinBase.SkinCheckBox(_G.CalendarCreateEventAutoApproveCheck, { inset = 4 })
+    SkinBase.SkinCheckBox(_G.CalendarCreateEventLockEventCheck, { inset = 4 })
+end
+
+SkinBase.OnAddOnLoaded("Blizzard_Calendar", SkinCalendar, 0)
+if SkinBase.RegisterSkinRefresh then
+    SkinBase.RegisterSkinRefresh("skinCalendar", {
+        refresh = SkinCalendar, priority = 80, group = "skinning", importCategories = { "skinning", "theme" },
+    }, { addons = "Blizzard_Calendar" })
 end

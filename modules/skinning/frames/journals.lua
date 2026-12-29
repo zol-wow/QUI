@@ -68,15 +68,12 @@ local function StyleSpellBookAssistant(rotation)
     SkinBase.StripTextures(rotation)
     local button = rotation.Button
     SkinBase.ClampTextureHidden(button.Border, true, { preserveLayout = true })
-    local border = SkinBase.SkinIcon(button.Icon, { parent = button })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-    SkinBase.RoundIconTexture(button, button.Icon)
+    SkinBase.SkinIcon(button.Icon, { parent = button, radius = 4 })
     local label = rotation.Label
     local text = label:GetText()
     if text then label:SetText((text:gsub("|n", " "):gsub("[\r\n]+", " "))) end
     SkinBase.SkinFontString(label, { color = { 0.9, 0.9, 0.9, 1 } })
-    label:SetWordWrap(false)
-    label:SetMaxLines(1)
+    SkinBase.LayoutSingleLine(label, "RIGHT")
     label:ClearAllPoints()
     label:SetPoint("RIGHT", button, "LEFT", -8, 0)
     label:SetWidth(0)
@@ -99,6 +96,7 @@ local function StyleSpellSearchPreview(preview)
         if not button or (button.IsForbidden and button:IsForbidden()) then return end
         SkinBase.ClampTextureHidden(button.GetNormalTexture and button:GetNormalTexture(), true)
         SkinBase.ClampTextureHidden(button.GetPushedTexture and button:GetPushedTexture(), true)
+        SkinBase.HookButtonFeedback(button)
         SkinBase.ClampTextureHidden(button.IconFrame, true, { preserveLayout = true })
         local label = button.Name or button.Text
         SkinBase.SkinFontString(label, { fontOnly = true })
@@ -138,19 +136,28 @@ local function StyleSpellBookControls(frame)
         if book[key] then SkinBase.ClampTextureHidden(book[key]) end
     end
     if book.SearchBox then SkinBase.SkinEditBox(book.SearchBox) end
-    if book.SearchBox and book.SearchBox.searchIcon then book.SearchBox.searchIcon:SetAlpha(1) end
-    local dropdown = book.SettingsDropdown
-    if dropdown then
-        if not SkinBase.GetFrameData(dropdown, "dropdownCaret") then
-            SkinBase.SetFrameData(dropdown, "dropdownCaret", SkinBase.CreateChevronCaret(dropdown, {
-                point = "CENTER", sizePixels = 10, lineWidthPixels = 6, expanded = true, a = 0.8,
-            }))
-        end
-        SkinBase.SkinDropdown(dropdown, { skinArrow = true })
-    end
+    SkinBase.SkinDropdown(book.SettingsDropdown, { centerArrow = true })
     local categories = book.CategoryTabSystem and book.CategoryTabSystem.tabs
     SkinBase.SkinTabGroup(categories, book, { resizeToText = true, hover = true })
     ResizeSpellBookSearch(book)
+end
+
+-- Blizzard owns the synchronized animations. Keep its missing-action state
+-- (including drag and click-binding suppression) as a steady outline.
+local function RefreshSpellBorder(row)
+    local button = row.Button
+    local border = SkinBase.GetFrameData(button.Icon, "iconBorder")
+    if not border then return end
+    local anim = button.ActionBarHighlight and button.ActionBarHighlight.Anim
+    local sr, sg, sb, sa = SkinBase.GetWindowColors()
+    local cover = button.AssistedCombatIconCover
+    local color = { sr, sg, sb, sa }
+    if anim and anim:IsPlaying() then
+        color = { 1, 0.5, 0.15, 1 }
+    elseif cover and cover:IsShown() then
+        color = { 1, 0.78, 0.25, 1 }
+    end
+    SkinBase.SetBackdropColors(border, color)
 end
 
 local function SkinSpellRows(frame)
@@ -166,10 +173,28 @@ local function SkinSpellRows(frame)
             if button and button.Icon then
                 SkinBase.ClampTextureHidden(button.Border)
                 SkinBase.ClampTextureHidden(button.BorderShadow)
-                local border = SkinBase.SkinIcon(button.Icon, { parent = button })
+                SkinBase.SuppressArtwork(button.BorderSheen)
                 local passive = spellFrame.spellBookItemInfo and spellFrame.spellBookItemInfo.isPassive
-                SkinBase.ApplyChromeBackdrop(border, { radius = passive and 20 or 4, withBackground = false })
-                SkinBase.RoundIconTexture(button, button.Icon)
+                SkinBase.SkinIcon(button.Icon, { parent = button, radius = passive and 20 or 4 })
+                local glow, cover = button.ActionBarHighlight, button.AssistedCombatIconCover
+                if not SkinBase.GetFrameData(spellFrame, "qSpellBorderHooked") then
+                    if cover then
+                        -- Keep the native shown flag as the rotation-assistant signal.
+                        SkinBase.ClampTextureHidden(cover, true)
+                        if type(spellFrame.UpdateAssistedCombatState) == "function" then
+                            hooksecurefunc(spellFrame, "UpdateAssistedCombatState", RefreshSpellBorder)
+                        end
+                    end
+                    if glow and glow.Anim then
+                        -- Animations can override texture alpha during playback.
+                        SkinBase.SuppressArtwork(glow)
+                        local function refresh() RefreshSpellBorder(spellFrame) end
+                        glow.Anim:HookScript("OnPlay", refresh)
+                        glow.Anim:HookScript("OnStop", refresh)
+                    end
+                    SkinBase.SetFrameData(spellFrame, "qSpellBorderHooked", true)
+                end
+                RefreshSpellBorder(spellFrame)
             end
         end
     end
@@ -177,6 +202,7 @@ end
 
 local function SkinTalentSpendText(button)
     if not button then return end
+    SkinBase.SuppressArtwork(button.BorderSheen)
     if type(button.ApplyVisualState) == "function"
         and not SkinBase.GetFrameData(button, "qTalentSpendTextHooked") then
         SkinBase.SetFrameData(button, "qTalentSpendTextHooked", true)
@@ -193,6 +219,13 @@ end
 local function SkinTalentSpendTexts(frame)
     local talentsFrame = frame and frame.TalentsFrame
     if not talentsFrame or not talentsFrame.EnumerateAllTalentButtons then return end
+    local hero = talentsFrame.HeroTalentsContainer
+    if hero then
+        local spec = hero.HeroSpecButton
+        SkinBase.SuppressArtwork(spec and spec.HeroClassIconSheen)
+        SkinBase.SuppressArtwork(spec and spec.HeroClassRingBorderSheen)
+        SkinBase.SuppressArtwork(hero.ExpandedContainer and hero.ExpandedContainer.HeroClassBackplateFullSheen)
+    end
     for button in talentsFrame:EnumerateAllTalentButtons() do
         SkinTalentSpendText(button)
     end
@@ -311,8 +344,7 @@ local function StylePvPTalentRow(row)
     SkinBase.SkinScrollRow(row)
     if icon then
         icon:SetAlpha(iconAlpha)
-        SkinBase.RoundIconTexture(row, icon)
-        SkinBase.SkinIcon(icon, { crop = false })
+        SkinBase.SkinIcon(icon, { parent = row, crop = false, radius = 4 })
     end
     for _, key in ipairs({ "Border", "Selected", "SelectedOtherCheck" }) do
         SkinBase.ClampTextureHidden(row[key], true)
@@ -352,6 +384,21 @@ end
 
 local function StylePlayerSpellsControls(frame)
     if not frame then return end
+    for _, name in ipairs({ "ClassTalentLoadoutCreateDialog", "ClassTalentLoadoutEditDialog", "ClassTalentLoadoutImportDialog" }) do
+        local dialog = _G[name]
+        if dialog then
+            SkinBase.SkinDialog(dialog, { actions = { "AcceptButton", "CancelButton", "DeleteButton" } })
+            SkinBase.SkinFrameText(dialog)
+            -- The native hit rect extends ten units up into the name label.
+            SkinBase.SkinEditBox(dialog.NameControl and dialog.NameControl.EditBox, { insetY = 11, bgBoost = 0.04 })
+            local input = dialog.ImportControl and dialog.ImportControl.InputContainer
+            if input then
+                SkinBase.SkinEditBox(input, { input = input.EditBox, font = false, bgBoost = 0.04 })
+                SkinBase.SkinTrimScrollBar(input.ScrollBar)
+            end
+            SkinBase.SkinCheckBox(dialog.UsesSharedActionBars and dialog.UsesSharedActionBars.CheckButton)
+        end
+    end
     StyleHeroTalentsDialog(frame)
     StylePvPTalentList(frame)
     local resize = frame.MaximizeMinimizeButton
@@ -382,11 +429,17 @@ local function StylePlayerSpellsControls(frame)
     end
     local talents = frame.TalentsFrame
     if talents then
+        -- UpdateSpecBackground reapplies the scene atlases on spec changes.
+        for _, texture in ipairs(talents.specBackgrounds or {}) do
+            SkinBase.SuppressArtwork(texture)
+        end
+        for _, key in ipairs({ "BackgroundFlash", "Clouds1", "Clouds2", "AirParticlesClose", "AirParticlesFar", "GridSheen" }) do
+            SkinBase.SuppressArtwork(talents[key])
+        end
         SkinBase.ClampTextureHidden(talents.BottomBar)
         SkinBase.SkinButton(talents.ApplyButton)
         SkinBase.SkinButton(talents.InspectCopyButton)
         SkinBase.SkinEditBox(talents.SearchBox)
-        if talents.SearchBox and talents.SearchBox.searchIcon then talents.SearchBox.searchIcon:SetAlpha(1) end
         SkinBase.SkinDropdown(talents.LoadSystem and talents.LoadSystem.Dropdown, { skinArrow = true })
         if not SkinBase.GetFrameData(talents, "qTalentControlsHooked") then
             SkinBase.SetFrameData(talents, "qTalentControlsHooked", true)
@@ -616,6 +669,7 @@ local function SkinMonthlyActivitiesActivityButton(button)
     if button then
         SkinBase.SkinButton(button)
         SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(button), { radius = 5, withBackground = true })
+        SkinBase.SuppressArtwork(button.Coin)
         SkinBase.ClampTextureHidden(button.Ribbon, true)
         SkinBase.ClampTextureHidden(button.RibbonStacked, true)
     end
@@ -680,12 +734,15 @@ local function SkinMonthlyActivitiesText(monthlyFrame)
     SkinBase.SkinTrimScrollBar(monthlyFrame.ScrollBar)
     local threshold = monthlyFrame.ThresholdContainer
     if threshold then
-        SkinBase.ClampTextureHidden(threshold.BarBackground)
-        SkinBase.ClampTextureHidden(threshold.BarBorder)
-        SkinBase.CreateBackdrop(threshold, nil, nil, nil, nil, nil, nil, nil, nil, 6)
-        if threshold.ThresholdBar then
-            SkinBase.RoundBarTexture(threshold.ThresholdBar, threshold.ThresholdBar:GetStatusBarTexture())
+        for _, key in ipairs({ "BarBackground", "BarBorder", "BarBackgroundGlow", "BarBorderGlow", "BarFillGlow" }) do
+            SkinBase.SuppressArtwork(threshold[key])
         end
+        SkinBase.CreateBackdrop(threshold, nil, nil, nil, nil, nil, nil, nil, nil, 6)
+        SkinBase.SuppressArtwork(threshold.BarEnd and threshold.BarEnd.line)
+        SkinBase.SkinStatusBar(threshold.ThresholdBar, { backdrop = false })
+        -- Keep bonus points distinguishable even when the accent matches the bar color.
+        local bonus = threshold.BonusThresholdBar
+        if bonus then SkinBase.RoundBarTexture(bonus, bonus.BarFill) end
     end
 
     if monthlyFrame.thresholdFrames then
@@ -925,8 +982,14 @@ end
 local function SkinEncounterJournalCard(card)
     if not card then return end
     if card.NormalTexture then SkinBase.ClampTextureHidden(card.NormalTexture, true) end
-    if card.PushedTexture then SkinBase.ClampTextureHidden(card.PushedTexture, true) end
-    if card.CategoryDivider then SkinBase.ClampTextureHidden(card.CategoryDivider) end
+    if card.PushedTexture then
+        SkinBase.ClampTextureHidden(card.PushedTexture, true)
+        SkinBase.HookButtonFeedback(card)
+    end
+    if card.CategoryDivider then
+        SkinBase.SkinDividerFrame(card, false, { inset = 14, scrollRow = true })
+        return
+    end
     if card.RenownCardFactionName or card.JourneyCardName then
         SkinBase.SkinButton(card)
         SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(card), { radius = 6, withBackground = true })
@@ -937,7 +1000,7 @@ local function SkinEncounterJournalCard(card)
         SkinBase.ClampTextureHidden(bar.JourneyCardProgressBarBG)
         SkinBase.ClampTextureHidden(bar.JourneyCardProgressBarFrame)
         SkinBase.CreateBackdrop(bar, nil, nil, nil, nil, nil, nil, nil, nil, 6)
-        SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
+        SkinBase.SkinStatusBar(bar, { backdrop = false })
     end
 end
 
@@ -946,6 +1009,7 @@ local function SkinEncounterJournalInstanceCard(card)
     if card.bgImage then
         if card.GetNormalTexture then SkinBase.ClampTextureHidden(card:GetNormalTexture()) end
         if card.GetPushedTexture then SkinBase.ClampTextureHidden(card:GetPushedTexture()) end
+        SkinBase.HookButtonFeedback(card)
         if card.GetHighlightTexture then SkinBase.ClampTextureHidden(card:GetHighlightTexture()) end
         SkinBase.CreateBackdrop(card, nil, nil, nil, nil, nil, nil, nil, 0, 6)
         SkinBase.RoundIconTexture(card, card.bgImage)
@@ -954,7 +1018,13 @@ local function SkinEncounterJournalInstanceCard(card)
 end
 
 local function SkinEncounterJournalLootRow(row)
-    if not row or not row.icon then return end
+    if not row then return end
+    if row.TipButton and row.name and not row.icon then
+        SkinBase.SkinSectionHeader(row.name, { size = 13 })
+        SkinBase.SkinDividerFrame(row, false, { bottomInset = 4, scrollRow = true })
+        return
+    end
+    if not row.icon then return end
     SkinBase.ClampTextureHidden(row.bossTexture)
     SkinBase.ClampTextureHidden(row.bosslessTexture)
     local sr, sg, sb, sa = SkinBase.GetWindowColors()
@@ -1020,13 +1090,27 @@ local function StyleJourneyProgress(page)
             backdrop:SetPoint("TOPRIGHT", track, "TOPRIGHT", 0, y)
             backdrop:SetHeight(bar:GetHeight())
         end
-        SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
+        SkinBase.SkinStatusBar(bar, { backdrop = false })
     end
     for _, key in ipairs({ "EncounterRewardProgressFrame", "RenownTrackFrame" }) do
         local track = page[key]
         if track then
             for _, pair in ipairs({ { "LeftButton", "prev" }, { "RightButton", "next" }, { "JumpLeftButton", "prev" }, { "JumpRightButton", "next" } }) do
                 SkinBase.SkinNextPrevButton(track[pair[1]], pair[2])
+            end
+            local paragon = track.ClipFrame and track.ClipFrame.ParagonLevelFrame
+            if paragon then
+                -- The label and icon are anchored to the native atlas extents.
+                for _, part in ipairs({ "Divider", "LabelBackground", "LevelFrame", "IconBorder" }) do
+                    SkinBase.ClampTextureHidden(paragon[part], true)
+                end
+                if paragon.LabelBackground and not SkinBase.GetBackdrop(paragon) then
+                    SkinBase.CreateBackdrop(paragon, nil, nil, nil, nil, nil, nil, nil, 0, 5)
+                    local outline = SkinBase.GetBackdrop(paragon)
+                    outline:ClearAllPoints()
+                    outline:SetAllPoints(paragon.LabelBackground)
+                end
+                SkinBase.SkinIcon(paragon.Icon, { parent = paragon, radius = 4 })
             end
             local pool = track.elementPool
             if pool and pool.EnumerateActive then
@@ -1060,11 +1144,18 @@ local function StyleJourneyProgress(page)
     SkinBase.SkinButton(page.OverviewBtn, { strip = true })
     if page.rewardPool and page.rewardPool.EnumerateActive then
         for reward in page.rewardPool:EnumerateActive() do
+            local ready = reward.RewardCardBGGlow and reward.RewardCardBGGlow:IsShown()
+            SkinBase.SuppressArtwork(reward.RewardCardBGGlow)
+            SkinBase.SuppressArtwork(reward.FrameGlow)
             SkinBase.ClampTextureHidden(reward.RewardCardBG, true)
             SkinBase.ClampTextureHidden(reward.RewardCardIconBorderDefault, true)
             SkinBase.CreateBackdrop(reward, nil, nil, nil, nil, nil, nil, nil, nil, 5)
             local backdrop = SkinBase.GetBackdrop(reward)
-            SkinBase.ApplyChromeBackdrop(backdrop, { radius = 5, withBackground = true })
+            SkinBase.ApplyChromeBackdrop(backdrop, {
+                radius = 5, withBackground = true,
+                borderPixels = ready and 2 or nil,
+                borderColor = ready and SkinBase.GetChromePalette().accent or nil,
+            })
             SkinBase.SetPixelInsetPoints(backdrop, reward, 4, 4, 4, 4)
             SkinEncounterJournalTextFrame(reward)
         end
@@ -1147,6 +1238,9 @@ end
 local function SkinEncounterJournalContents(frame)
     if not frame or not IsSettingEnabled("skinEncounterJournal") then return end
     SkinEncounterSearch(frame)
+    if frame.LootJournal then SkinBase.SkinTrimScrollBar(frame.LootJournal.ScrollBar) end
+    local sets = frame.LootJournalItems and frame.LootJournalItems.ItemSetsFrame
+    if sets then SkinBase.SkinTrimScrollBar(sets.ScrollBar) end
     local select = frame.instanceSelect
     if select then
         SkinBase.ClampTextureHidden(select.bg)
@@ -1193,7 +1287,7 @@ local function SkinEncounterJournalContents(frame)
             SkinBase.ClampTextureHidden(button.arrowDown)
             SkinBase.ClampTextureHidden(button.selected)
             if button.MenuArrowButton then
-                SkinBase.SkinDropdown(button.MenuArrowButton, { skinArrow = true, font = false })
+                SkinBase.SkinDropdown(button.MenuArrowButton, { centerArrow = true })
                 SkinBase.ClampTextureHidden(button.MenuArrowButton.Art)
                 local bg = SkinBase.GetBackdrop(button.MenuArrowButton)
                 if bg then bg:Hide() end
@@ -1363,10 +1457,7 @@ local function SkinEncounterJournalContents(frame)
                     if region.GetObjectType and region:GetObjectType() == "FontString" then text = region; break end
                 end
                 text = text or mapButton:CreateFontString(nil, "OVERLAY")
-                text:ClearAllPoints()
-                text:SetPoint("CENTER", mapButton, "CENTER", 0, 0)
-                text:SetWidth(96)
-                text:SetWordWrap(false)
+                SkinBase.InsetLabel(text, mapButton, 6, 6, "CENTER")
                 SkinBase.SkinFontString(text)
                 text:SetText((_G.ENCOUNTER_JOURNAL_SHOW_MAP or "Show Map"):gsub("%s+", " "))
                 SkinBase.SetFrameData(mapButton, "qEncounterMapText", text)
@@ -1377,7 +1468,6 @@ local function SkinEncounterJournalContents(frame)
     end
     if frame.searchBox then
         SkinBase.SkinEditBox(frame.searchBox)
-        if frame.searchBox.searchIcon then frame.searchBox.searchIcon:SetAlpha(1) end
     end
     local suggested = frame.suggestFrame
     if suggested then
@@ -1479,18 +1569,12 @@ local function HookCollectionsText(frame)
     LockCollectionsScrollBox(list and list.ScrollBox)
 end
 
+local function CollectionTextEnabled()
+    return IsSettingEnabled("skinCollections")
+end
+
 local function StyleCollectionNeutralLabel(label, shade)
-    if not label or not label.SetTextColor then return end
-    SkinBase.SetFrameData(label, "qCollectionLabelShade", shade or 0.9)
-    SkinBase.SkinFontString(label, { color = { shade or 0.9, shade or 0.9, shade or 0.9, 1 } })
-    if not SkinBase.GetFrameData(label, "qCollectionLabelColorHooked") then
-        SkinBase.SetFrameData(label, "qCollectionLabelColorHooked", true)
-        hooksecurefunc(label, "SetTextColor", function(self, r, g, b, a)
-            if not IsSettingEnabled("skinCollections") then return end
-            local v = SkinBase.GetFrameData(self, "qCollectionLabelShade")
-            if r ~= v or g ~= v or b ~= v or (a and a ~= 1) then self:SetTextColor(v, v, v, 1) end
-        end)
-    end
+    SkinBase.LockNeutralLabel(label, shade, CollectionTextEnabled)
 end
 
 local function StyleCollectionIconAction(button)
@@ -1505,9 +1589,7 @@ local function StyleCollectionIconAction(button)
             end
         end
     end
-    local border = SkinBase.SkinIcon(icon, { parent = button })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-    SkinBase.RoundIconTexture(button, icon)
+    SkinBase.SkinIcon(icon, { parent = button, radius = 4 })
 end
 
 local function StyleMountEquipment(button)
@@ -1599,10 +1681,8 @@ local function StylePetStatusBar(bar)
         end
         SkinBase.SetFrameData(bar, "petProgressChrome", true)
     end
-    local color = bar.GetStatusBarColor and { bar:GetStatusBarColor() }
-    SkinBase.SkinStatusBar(bar, { color = color, backdrop = false })
+    SkinBase.StyleBarFill(bar)
     SkinBase.ApplyChromeBackdrop(bar, { radius = 6, withBackground = true })
-    SkinBase.RoundBarTexture(bar, bar.GetStatusBarTexture and bar:GetStatusBarTexture())
     SkinBase.SkinFontString(bar.rankText, { fontOnly = true })
 end
 
@@ -1622,9 +1702,7 @@ local function StylePetAbilitySelector(selector)
     for i = 1, 2 do
         local spell = selector["Spell" .. i]
         if spell then
-            local border = SkinBase.SkinIcon(spell.icon, { parent = spell })
-            SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-            SkinBase.RoundIconTexture(spell, spell.icon)
+            SkinBase.SkinIcon(spell.icon, { parent = spell, radius = 4 })
             SkinBase.SkinFontString(spell.LevelRequirement, { fontOnly = true })
             local checked = spell.GetCheckedTexture and spell:GetCheckedTexture()
             if checked then
@@ -1666,6 +1744,7 @@ local function StylePetCollection(page)
     StyleCollectionSurface(page.PetCardInset)
     StyleCollectionSurface(page.PetCount)
     if page.loadoutBorder then SkinBase.StripTextures(page.loadoutBorder) end
+    StyleCollectionNeutralLabel(_G.PetJournalLoadoutBorderSlotHeaderText)
     local card = page.PetCard
     if card then
         SkinBase.ClampTextureHidden(_G.PetJournalPetCardBG)
@@ -1677,8 +1756,7 @@ local function StylePetCollection(page)
             if spell then
                 local normal = spell.GetNormalTexture and spell:GetNormalTexture()
                 SkinBase.ClampTextureHidden(normal)
-                SkinBase.SkinIcon(spell.icon, { parent = spell })
-                SkinBase.RoundIconTexture(spell, spell.icon)
+                SkinBase.SkinIcon(spell.icon, { parent = spell, radius = 4 })
             end
         end
         StylePetStatusBar(card.xpBar)
@@ -1700,9 +1778,7 @@ local function StylePetCollection(page)
                 local spell = slot["spell" .. j]
                 if spell then
                     SkinBase.ClampTextureHidden(_G["PetJournalLoadoutPet" .. i .. "Spell" .. j .. "Background"])
-                    local border = SkinBase.SkinIcon(spell.icon, { parent = spell })
-                    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-                    SkinBase.RoundIconTexture(spell, spell.icon)
+                    SkinBase.SkinIcon(spell.icon, { parent = spell, radius = 4 })
                 end
             end
             SkinBase.SkinFrameText(slot, { recurse = true, chrome = true })
@@ -1742,9 +1818,8 @@ local function StyleCollectionSpellButton(button)
     SkinBase.ClampTextureHidden(button.slotFrameCollected)
     SkinBase.ClampTextureHidden(button.slotFrameUncollected)
     SkinBase.ClampTextureHidden(button.slotFrameUncollectedInnerGlow)
-    local border = SkinBase.SkinIcon(button.iconTexture, { parent = button })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-    SkinBase.RoundIconTexture(button, button.iconTexture)
+    SkinBase.SkinIcon(button.iconTexture, { parent = button, radius = 4 })
+    SkinBase.CropIcon(button.iconTextureUncollected)
     SkinBase.RoundIconTexture(button, button.iconTextureUncollected)
 end
 
@@ -1759,7 +1834,7 @@ local function StyleToyAndHeirloomEntries()
     end
     for _, header in ipairs(heirlooms and heirlooms.heirloomHeaderFrames or {}) do
         SkinBase.StripTextures(header)
-        SkinBase.SkinFontString(header.text, { color = { 1, 1, 1, 1 } })
+        SkinBase.SkinSectionHeader(header.text, { color = { 1, 1, 1, 1 } })
     end
 end
 
@@ -1767,9 +1842,7 @@ local function StyleCampsiteEntry(entry)
     if not entry or not IsSettingEnabled("skinCollections") then return end
     SkinBase.ClampTextureHidden(entry.Border)
     SkinBase.ClampTextureHidden(entry.HighlightTexture)
-    local border = SkinBase.SkinIcon(entry.Icon, { parent = entry, crop = false })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 5, withBackground = false })
-    SkinBase.RoundIconTexture(entry, entry.Icon)
+    SkinBase.SkinIcon(entry.Icon, { parent = entry, crop = false, radius = 5 })
     SkinBase.SkinFontString(entry.Name, { color = { 1, 1, 1, 1 } })
 end
 
@@ -1777,14 +1850,7 @@ local function StyleCollectionsTitle(frame)
     if not frame then return end
     local title = frame.GetTitleText and frame:GetTitleText()
         or frame.TitleText or (frame.TitleContainer and frame.TitleContainer.TitleText)
-    if not title then return end
-    SkinBase.SkinFontString(title, { color = { 1, 1, 1, 1 } })
-    if not SkinBase.GetFrameData(title, "qCollectionTitleColorHooked") then
-        SkinBase.SetFrameData(title, "qCollectionTitleColorHooked", true)
-        hooksecurefunc(title, "SetTextColor", function(self, r, g, b, a)
-            if r ~= 1 or g ~= 1 or b ~= 1 or (a and a ~= 1) then self:SetTextColor(1, 1, 1, 1) end
-        end)
-    end
+    SkinBase.LockNeutralLabel(title, 1, CollectionTextEnabled)
 end
 
 local function HookCollectionUpdates()
@@ -1866,7 +1932,6 @@ local function StyleCollectionsControls()
             local search = page.searchBox or page.SearchBox
             SkinBase.SkinEditBox(search)
             SkinBase.RefreshWidget(search)
-            if search and search.searchIcon then search.searchIcon:SetAlpha(1) end
             local filter = page.FilterDropdown or page.FilterButton
             SkinBase.SkinDropdown(filter, { skinArrow = true })
             SkinBase.RefreshWidget(filter)
@@ -1893,14 +1958,7 @@ local function StyleCollectionsControls()
             local scene = display.ModelScene
             local controls = scene and scene.ControlFrame
             local toggle = scene and scene.TogglePlayer or (controls and controls.TogglePlayer)
-            SkinBase.SkinCheckBox(toggle)
-            local backdrop = toggle and SkinBase.GetBackdrop(toggle)
-            if backdrop then
-                backdrop:ClearAllPoints()
-                backdrop:SetPoint("TOPLEFT", toggle, "TOPLEFT", 6, -6)
-                backdrop:SetPoint("BOTTOMRIGHT", toggle, "BOTTOMRIGHT", -6, 6)
-                SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-            end
+            SkinBase.SkinCheckBox(toggle, { inset = 6 })
             StyleCollectionNeutralLabel(toggle and toggle.TogglePlayerText)
         end
     end

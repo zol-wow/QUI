@@ -43,9 +43,7 @@ local function skinRow(row)
             SkinBase.SkinFontString(cell.Text, { fontOnly = true })
             SkinBase.LockFontObject(cell.Text, { fontOnly = true })
             if cell.Icon then
-                SkinBase.RoundIconTexture(cell, cell.Icon)
-                local border = SkinBase.SkinIcon(cell.Icon, { parent = cell })
-                if border then SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false }) end
+                SkinBase.SkinIcon(cell.Icon, { parent = cell, radius = 4 })
                 SkinBase.ClampTextureHidden(cell.IconBorder, true)
             end
         end
@@ -54,11 +52,7 @@ end
 
 local function StyleOrderHeader(header)
     if not IsEnabled() or not header or (header.IsForbidden and header:IsForbidden()) then return end
-    for _, key in ipairs({ "Left", "Middle", "Right" }) do
-        SkinBase.ClampTextureHidden(header[key], true)
-    end
-    SkinBase.ClampTextureHidden(header.GetHighlightTexture and header:GetHighlightTexture(), true)
-    SkinBase.ApplyButtonFontObjects(header)
+    SkinBase.SkinColumnHeader(header)
     if type(header.Init) == "function" and not SkinBase.GetFrameData(header, "qOrderHeaderInitHooked") then
         hooksecurefunc(header, "Init", StyleOrderHeader)
         SkinBase.SetFrameData(header, "qOrderHeaderInitHooked", true)
@@ -238,13 +232,7 @@ local function StylePaymentControls(form)
     for _, key in ipairs({ "Tip", "Duration", "TimeRemaining", "PostingFee", "TotalPrice" }) do
         local text = payment[key]
         if text then
-            SkinBase.SkinFontString(text, { fontOnly = true })
-            SkinBase.LockFontObject(text, { fontOnly = true })
-            if NORMAL_FONT_COLOR and NORMAL_FONT_COLOR.GetRGB and text.GetTextColor then
-                local nr, ng, nb = NORMAL_FONT_COLOR:GetRGB()
-                local r, g, b, a = text:GetTextColor()
-                if r == nr and g == ng and b == nb then text:SetTextColor(0.9, 0.9, 0.9, a or 1) end
-            end
+            SkinBase.SkinNormalLabel(text)
         end
     end
     for _, key in ipairs({ "TipMoneyDisplayFrame", "PostingFeeMoneyDisplayFrame", "TotalPriceMoneyDisplayFrame", "TimeRemainingDisplay" }) do
@@ -262,13 +250,14 @@ local function StyleOrderNotes(form)
     local payment = form.PaymentContainer
     local note = payment and payment.NoteEditBox
     if not note or (note.IsForbidden and note:IsForbidden()) then return end
-    SkinBase.SkinEditBox(note, { font = false, borderAlpha = 0.5, bgAlpha = 0.8 })
+    local scrolling = note.ScrollingEditBox
+    local edit = scrolling and scrolling.ScrollBox and scrolling.ScrollBox.EditBox
+    SkinBase.SkinEditBox(note, { font = false, borderAlpha = 0.5, bgAlpha = 0.8, input = edit })
     SkinBase.ClampTextureHidden(note.Border, true)
     SkinBase.RefreshWidget(note)
     local title = note.TitleBox and note.TitleBox.Title
     SkinBase.SkinFontString(title, { color = { 0.9, 0.9, 0.9, 1 } })
-    local scrolling = note.ScrollingEditBox
-    local edit = scrolling and scrolling.ScrollBox and scrolling.ScrollBox.EditBox
+    if scrolling and scrolling.ScrollBar then SkinBase.SkinTrimScrollBar(scrolling.ScrollBar) end
     if edit and not (edit.IsForbidden and edit:IsForbidden()) then
         SkinBase.SkinFontString(edit, { fontOnly = true })
         SkinBase.LockFontObject(edit, { fontOnly = true })
@@ -279,14 +268,7 @@ local function StyleOrderAllocation(form)
     if not IsEnabled() or not form or (form.IsForbidden and form:IsForbidden()) then return end
     local checkbox = form.AllocateBestQualityCheckbox
     if not checkbox or (checkbox.IsForbidden and checkbox:IsForbidden()) then return end
-    SkinBase.SkinCheckBox(checkbox)
-    local backdrop = SkinBase.GetBackdrop(checkbox)
-    if backdrop then
-        backdrop:ClearAllPoints()
-        backdrop:SetPoint("TOPLEFT", checkbox, "TOPLEFT", 5, -5)
-        backdrop:SetPoint("BOTTOMRIGHT", checkbox, "BOTTOMRIGHT", -5, 5)
-        SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-    end
+    SkinBase.SkinCheckBox(checkbox, { inset = 5 })
     SkinBase.SkinFontString(checkbox.text, { fontOnly = true })
     SkinBase.LockFontObject(checkbox.text, { fontOnly = true })
     SkinBase.RefreshWidget(checkbox)
@@ -317,13 +299,7 @@ local function StyleOrderOutput(form)
     local color = data and data.color
     if color and color.GetRGBA then sr, sg, sb, sa = color:GetRGBA() end
     local icon = output.Icon
-    if output.CircleMask and icon.RemoveMaskTexture then icon:RemoveMaskTexture(output.CircleMask) end
-    SkinBase.RoundIconTexture(output, icon)
-    local border = SkinBase.SkinIcon(icon)
-    if border then
-        SkinBase.SetFrameData(border, "chromeRadius", 4)
-        SkinBase.SetBackdropColors(border, { sr, sg, sb, sa }, nil)
-    end
+    SkinBase.SkinIcon(icon, { parent = output, nativeMask = output.CircleMask, radius = 4, border = { sr, sg, sb, sa } })
     SkinBase.ClampTextureHidden(output.IconBorder, true)
     local highlight = output.GetHighlightTexture and output:GetHighlightTexture()
     if highlight then
@@ -345,13 +321,7 @@ local function StyleOrderReagentLabels(form)
         local section = container[key]
         local label = section and not (section.IsForbidden and section:IsForbidden()) and section.Label
         if label and not (label.IsForbidden and label:IsForbidden()) then
-            SkinBase.SkinFontString(label, { fontOnly = true })
-            SkinBase.LockFontObject(label, { fontOnly = true })
-            if NORMAL_FONT_COLOR and NORMAL_FONT_COLOR.GetRGB and label.GetTextColor then
-                local nr, ng, nb = NORMAL_FONT_COLOR:GetRGB()
-                local r, g, b, a = label:GetTextColor()
-                if r == nr and g == ng and b == nb then label:SetTextColor(0.9, 0.9, 0.9, a or 1) end
-            end
+            SkinBase.SkinNormalLabel(label)
         end
     end
     SkinBase.SkinFontString(container.RecraftInfoText, { fontOnly = true })
@@ -389,12 +359,7 @@ local function StyleOrderReagentSlot(slot)
     local data = quality and ColorManager and ColorManager.GetColorDataForItemQuality(quality)
     local color = data and data.color
     if color and color.GetRGBA then sr, sg, sb, sa = color:GetRGBA() end
-    SkinBase.RoundIconTexture(button, button.Icon)
-    local border = SkinBase.SkinIcon(button.Icon, { parent = button })
-    if border then
-        SkinBase.SetFrameData(border, "chromeRadius", 4)
-        SkinBase.SetBackdropColors(border, { sr, sg, sb, sa }, nil)
-    end
+    SkinBase.SkinIcon(button.Icon, { parent = button, radius = 4, border = { sr, sg, sb, sa } })
     SkinBase.ClampTextureHidden(button.IconBorder, true)
     SkinBase.ClampTextureHidden(button.SlotBackground, true)
     SkinBase.ClampTextureHidden(button.CropFrame, true)
@@ -424,33 +389,7 @@ local function StyleOrderQualityDialog(form)
     if not IsEnabled() or not form or (form.IsForbidden and form:IsForbidden()) then return end
     local dialog = form.QualityDialog
     if not dialog or (dialog.IsForbidden and dialog:IsForbidden()) then return end
-    SkinBase.StripTextures(dialog)
-    SkinBase.KillNineSlice(dialog.NineSlice, true)
-    local sr, sg, sb, sa, br, bg, bb, ba = SkinBase.GetWindowColors()
-    SkinBase.CreateBackdrop(dialog, sr, sg, sb, sa, br, bg, bb, ba, 8)
-    local title = dialog.TitleText or (dialog.TitleContainer and dialog.TitleContainer.TitleText)
-    SkinBase.SkinFontString(title, { fontOnly = true })
-    SkinBase.LockFontObject(title, { fontOnly = true })
-    SkinBase.SkinCloseButton(dialog.ClosePanelButton)
-    for _, key in ipairs({ "AcceptButton", "CancelButton" }) do
-        SkinBase.SkinButton(dialog[key], { font = true })
-        SkinBase.RefreshWidget(dialog[key])
-    end
-    for index = 1, 3 do
-        local container = dialog["Container" .. index]
-        StyleOrderReagentSlot(container)
-        local input = container and container.EditBox
-        if input and not (input.IsForbidden and input:IsForbidden()) then
-            SkinBase.SkinEditBox(input, { font = false })
-            SkinBase.SkinFontString(input, { fontOnly = true })
-            SkinBase.LockFontObject(input, { fontOnly = true })
-            SkinBase.RefreshWidget(input)
-            SkinBase.SkinNextPrevButton(input.DecrementButton, "prev")
-            SkinBase.SkinNextPrevButton(input.IncrementButton, "next")
-            SkinBase.RefreshWidget(input.DecrementButton)
-            SkinBase.RefreshWidget(input.IncrementButton)
-        end
-    end
+    SkinBase.SkinQualityDialog(dialog, StyleOrderReagentSlot)
     if not SkinBase.GetFrameData(dialog, "qOrderQualityDialogHooked") then
         if type(dialog.Setup) == "function" then
             hooksecurefunc(dialog, "Setup", function() StyleOrderQualityDialog(form) end)
@@ -522,14 +461,7 @@ local function StyleOrderTracking(form)
     SkinBase.LockFontObject(tracking.Text, { fontOnly = true })
     local checkbox = tracking.Checkbox
     if not checkbox or (checkbox.IsForbidden and checkbox:IsForbidden()) then return end
-    SkinBase.SkinCheckBox(checkbox)
-    local backdrop = SkinBase.GetBackdrop(checkbox)
-    if backdrop then
-        backdrop:ClearAllPoints()
-        backdrop:SetPoint("TOPLEFT", checkbox, "TOPLEFT", 5, -5)
-        backdrop:SetPoint("BOTTOMRIGHT", checkbox, "BOTTOMRIGHT", -5, 5)
-        SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-    end
+    SkinBase.SkinCheckBox(checkbox, { inset = 5 })
     SkinBase.RefreshWidget(checkbox)
 end
 

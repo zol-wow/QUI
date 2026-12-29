@@ -137,12 +137,10 @@ end
 local function SkinBankConfirmation(frame)
     if not frame or not IsSettingEnabled("skinBank") then return end
     if not SkinBase.IsSkinned(frame) then
-        SkinBase.SkinWindow(frame, { noClose = true, noButtonFonts = true })
         frame:HookScript("OnShow", SkinBankConfirmation)
         SkinBase.MarkSkinned(frame)
     end
-    RefreshBackdropColors(frame)
-    SkinBase.KillNineSlice(frame.Border, true)
+    SkinBase.SkinDialog(frame, { noClose = true })
     SkinBase.SkinFontString(frame.Text)
     local checkbox = frame.HidePopupCheckbox
     if checkbox then
@@ -296,9 +294,7 @@ local function SkinMerchantIcon(button)
     end
     local name = button.GetName and button:GetName()
     local icon = button.Icon or button.icon or (name and _G[name .. "IconTexture"])
-    local border = SkinBase.SkinIcon(icon, { parent = button })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-    SkinBase.RoundIconTexture(button, icon)
+    local border = SkinBase.SkinIcon(icon, { parent = button, radius = 4 })
     SkinBase.HandleIconBorder(button.IconBorder, border)
 end
 
@@ -505,8 +501,7 @@ local function SkinFriendshipBar(bar)
             region:SetAlpha(0)
         end
     end
-    ns.Helpers.ApplyBarStyle(bar, "Interface\\Buttons\\WHITE8x8")
-    SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
+    SkinBase.StyleBarFill(bar)
     local sr, sg, sb, sa, r, g, b, a = SkinBase.GetWindowColors()
     SkinBase.CreateBackdrop(bar, sr, sg, sb, sa, r, g, b, a, 6)
     SkinBase.GetBackdrop(bar):SetFrameLevel(math.max(0, bar:GetFrameLevel() - 1))
@@ -601,36 +596,15 @@ SkinInteractionItem = function(button, opts)
     SkinBase.SkinFontString(button.Name, { fontOnly = true })
     SkinBase.SkinFontString(button.Count, { fontOnly = true })
     local icon = button.Icon or button.icon
-    local border = SkinBase.SkinIcon(icon, { parent = button, crop = opts and opts.crop })
+    local border = SkinBase.SkinIcon(icon, { parent = button, crop = opts and opts.crop, radius = 4 })
     if opts and opts.singleBorder then
         -- Bank icons fill their buttons. Keep rarity and hover on one slot edge,
         -- rather than drawing the expanded icon edge over the button outline.
         if border then border:Hide() end
         border = SkinBase.GetBackdrop(button)
-    else
-        SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
     end
-    SkinBase.RoundIconTexture(button, icon)
     local nativeBorder = button.IconBorder
     SkinBase.HandleIconBorder(nativeBorder, border)
-    if nativeBorder and border then
-        local function reset()
-            local r, g, b, a = SkinBase.GetWindowColors()
-            SkinBase.SetBackdropColors(border, { r, g, b, a }, nil)
-        end
-        if not SkinBase.GetFrameData(nativeBorder, "qQuestDefaultBorder") then
-            hooksecurefunc(nativeBorder, "Hide", reset)
-            hooksecurefunc(nativeBorder, "SetShown", function(_, shown) if not shown then reset() end end)
-            SkinBase.SetFrameData(nativeBorder, "qQuestDefaultBorder", true)
-        end
-        if nativeBorder:IsShown() then
-            local r, g, b, a = SkinBase.GetWindowColors()
-            r, g, b = nativeBorder:GetVertexColor()
-            SkinBase.SetBackdropColors(border, { r, g, b, a }, nil)
-        else
-            reset()
-        end
-    end
     if opts and opts.singleBorder then
         local r, g, b, a = SkinBase.GetWindowColors()
         if nativeBorder and nativeBorder:IsShown() then r, g, b = nativeBorder:GetVertexColor() end
@@ -790,9 +764,7 @@ local function SkinQuestTitleReward(title)
     backdrop:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
     backdrop:SetPoint("BOTTOMRIGHT", right, "BOTTOMRIGHT", 0, 0)
     backdrop:SetFrameLevel(math.max(0, title:GetFrameLevel() - 1))
-    SkinBase.RoundIconTexture(title, icon)
-    local border = SkinBase.SkinIcon(icon, { parent = title, crop = false, border = { sr, sg, sb, sa } })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { sr, sg, sb, sa } })
+    SkinBase.SkinIcon(icon, { parent = title, crop = false, radius = 4, border = { sr, sg, sb, sa } })
     SkinBase.SkinFontString(title.Name, { fontOnly = true })
     SkinBase.LockFontObject(title.Name, { fontOnly = true })
 end
@@ -1187,7 +1159,9 @@ local function SkinGuildBankContents(frame)
     if info then
         -- The multiline scroll child shrinks to its content, including empty
         -- text. Its viewport owns the panel chrome, independent of text height.
-        SkinInteractionSurface(info.ScrollFrame)
+        SkinBase.SkinEditBox(info.ScrollFrame, { input = info.ScrollFrame and info.ScrollFrame.EditBox,
+            font = false, depth = "SUBPANEL", borderAlpha = 0.5, radius = 5 })
+        SkinBase.RefreshWidget(info.ScrollFrame)
         SkinBase.SkinTrimScrollBar(info.ScrollFrame and info.ScrollFrame.ScrollBar)
         SkinBase.SkinFrameText(info, { recurse = true })
     end
@@ -1248,8 +1222,42 @@ elseif ns.Registry then
     ns.Registry:Register("skinGuildBank", guildBankRefreshDef)
 end
 
+local function LayoutTrainerService(row)
+    local name, rank = row.name, row.nameSubText
+    if not name or not rank or not row.money or not name.GetUnboundedStringWidth then return end
+    -- The service name starts 48 units in. Native prices extend five units
+    -- past the row, including the gap before the first coin.
+    local available = row:GetWidth() - 48
+    if row.money:IsShown() then
+        available = available - row.money:GetWidth()
+    elseif row.alternateCost and row.alternateCost:IsShown() then
+        available = available - row.alternateCost:GetStringWidth() - 15
+    end
+    if available <= 0 then return end
+    SkinBase.LayoutSingleLine(name)
+    SkinBase.LayoutSingleLine(rank)
+    local natural = name:GetUnboundedStringWidth()
+    if not natural or natural <= 0 then return end
+    local width = math.min(available, natural)
+    name:SetWidth(width)
+    local remaining = available - width - 5
+    local showRank = remaining > 0 and (rank:GetText() or "") ~= ""
+    rank:SetShown(showRank)
+    if showRank then rank:SetWidth(math.min(remaining, rank:GetUnboundedStringWidth())) end
+end
+
 local function SkinTrainerRow(row)
     if not row or not IsSettingEnabled("skinTrainer") then return end
+    if row.CollapseIcon and row.Label then
+        -- Blizzard swaps the collapse atlas in place when a category is clicked.
+        SkinBase.StripTextures(row)
+        SkinBase.SkinHeaderToggle(row, "Professions-recipe-header-expand")
+        SkinBase.SkinSectionHeader(row.Label)
+        SkinBase.InsetLabel(row.Label, row, 10, 32, "LEFT")
+        SkinBase.LockFontObject(row.Label, { fontOnly = true })
+        SkinBase.ApplyChromeBackdrop(row, { radius = 4, withBackground = true })
+        return
+    end
     local icon = row.icon
     for _, region in ipairs({ row:GetRegions() }) do
         if region ~= icon and region ~= row.lock and region ~= row.disabledBG and region ~= row.selectedTex
@@ -1269,18 +1277,19 @@ local function SkinTrainerRow(row)
     SkinBase.RoundIconTexture(row, icon)
     SkinBase.SkinFontString(row.name, { fontOnly = true })
     SkinBase.SkinFontString(row.subText, { fontOnly = true })
+    SkinBase.SkinFontString(row.nameSubText, { fontOnly = true })
+    SkinBase.SkinFontString(row.alternateCost, { fontOnly = true })
     SkinBase.SkinFrameText(row.money, { recurse = true })
+    LayoutTrainerService(row)
 end
 
 local function SkinTrainerRank()
     local bar = _G.ClassTrainerStatusBar
     if not bar or not IsSettingEnabled("skinTrainer") then return end
-    local r, g, b, a = bar:GetStatusBarColor()
-    SkinBase.SkinStatusBar(bar, { backdrop = false, color = { r, g, b, a } })
+    SkinBase.StyleBarFill(bar)
     for _, suffix in ipairs({ "Left", "Right", "Middle", "Background" }) do
         SkinBase.ClampTextureHidden(_G["ClassTrainerStatusBar" .. suffix], true)
     end
-    SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
     local sr, sg, sb, sa, br, bg, bb, ba = SkinBase.GetWindowColors()
     SkinBase.CreateBackdrop(bar, sr, sg, sb, sa, br, bg, bb, ba, 6)
     SkinBase.GetBackdrop(bar):SetFrameLevel(math.max(0, bar:GetFrameLevel() - 1))
@@ -1383,11 +1392,8 @@ local function SkinMacro()
     SkinBase.StripTextures(frame.Inset)
     local editor = _G.MacroFrameTextBackground
     if editor then
-        SkinBase.KillNineSlice(editor.NineSlice, true)
-        SkinBase.StripTextures(editor)
-        local sr, sg, sb, sa = SkinBase.GetWindowColors()
-        local r, g, b, a = SkinBase.GetDepthColor("SUBPANEL")
-        SkinBase.CreateBackdrop(editor, sr, sg, sb, sa * 0.5, r, g, b, a, 5)
+        SkinBase.SkinEditBox(editor, { input = _G.MacroFrameText, font = false,
+            depth = "SUBPANEL", borderAlpha = 0.5, radius = 5 })
     end
     if frame.MacroSelector then SkinBase.SkinTrimScrollBar(frame.MacroSelector.ScrollBar) end
     if _G.MacroFrameScrollFrame then SkinBase.SkinTrimScrollBar(_G.MacroFrameScrollFrame.ScrollBar) end

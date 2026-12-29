@@ -11,28 +11,25 @@ local function IsSettingEnabled(key)
 end
 
 local function HideWeeklyRewardsChrome(frame)
-    if frame.Background then frame.Background:Hide() end
-    if frame.BorderShadow then frame.BorderShadow:Hide() end
-    if frame.Divider1 then frame.Divider1:Hide() end
-    if frame.Divider2 then frame.Divider2:Hide() end
-    if frame.HeaderFrame and frame.HeaderFrame.HeaderDivider then frame.HeaderFrame.HeaderDivider:Hide() end
-
+    for _, key in ipairs({ "Background", "BorderShadow", "Divider1", "Divider2" }) do
+        SkinBase.SuppressArtwork(frame[key])
+    end
+    SkinBase.SuppressArtwork(frame.HeaderFrame and frame.HeaderFrame.HeaderDivider)
     local bc = frame.BorderContainer
     if bc then
-        if bc.Border then bc.Border:Hide() end
-        if bc.TopDecor then bc.TopDecor:Hide() end
+        SkinBase.SuppressArtwork(bc.Border)
+        SkinBase.SuppressArtwork(bc.TopDecor)
     end
-
-    if frame.SelectRewardButton and frame.SelectRewardButton.Background then
-        frame.SelectRewardButton.Background:Hide()
-    end
-
+    SkinBase.SuppressArtwork(frame.SelectRewardButton and frame.SelectRewardButton.Background)
 end
 
 local function SkinWeeklyRewardsTile(tile)
     if not tile then return end
-    SkinBase.ClampTextureHidden(tile.Background)
-    SkinBase.ClampTextureHidden(tile.Border)
+    -- The QUI outline carries selection. Leave reward items, the completed
+    -- checkmark and Blizzard's reward generation callbacks intact.
+    for _, key in ipairs({ "Background", "Border", "ItemGlow", "UncollectedGlow", "Sheen", "GlowBurst", "SelectionGlow" }) do
+        SkinBase.SuppressArtwork(tile[key])
+    end
     local selected = tile.SelectedTexture and tile.SelectedTexture:IsShown()
     SkinBase.ClampTextureHidden(tile.SelectedTexture, true)
     if tile.UnselectedFrame then SkinBase.StripTextures(tile.UnselectedFrame) end
@@ -64,6 +61,11 @@ local function SkinWeeklyRewardsTile(tile)
 end
 
 local function SkinWeeklyRewardsContents(frame)
+    local warning = _G.WeeklyRewardExpirationWarningDialog
+    if warning then
+        SkinBase.SkinDialog(warning)
+        SkinBase.SkinFontString(warning.Description, { fontOnly = true })
+    end
     for _, key in ipairs({ "RaidFrame", "MythicFrame", "PVPFrame", "WorldFrame" }) do
         local category = frame[key]
         if category then
@@ -100,7 +102,7 @@ local function ApplyWeeklyRewardsSkin(frame)
         and not SkinBase.GetFrameData(_G.WeeklyRewardActivityItemMixin, "qRewardIconHooked") then
         hooksecurefunc(_G.WeeklyRewardActivityItemMixin, "SetDisplayedItem", function(self)
             if self and self.Icon then
-                local border = SkinBase.SkinIcon(self.Icon)
+                local border = SkinBase.SkinIcon(self.Icon, { parent = self, radius = 4 })
                 if border and self.IconBorder then
                     SkinBase.HandleIconBorder(self.IconBorder, border)
                 end

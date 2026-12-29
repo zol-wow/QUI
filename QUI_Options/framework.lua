@@ -3912,6 +3912,7 @@ function GUI:CreateFormSlider(parent, label, min, max, step, dbKey, dbTable, onC
 
     slider:SetScript("OnMouseUp", FinishDrag)
     slider:HookScript("OnHide", FinishDrag)
+    if UIKit and UIKit.SkinSlider then UIKit.SkinSlider(slider, thumb, trackBg) end
 
     editBox:SetScript("OnEnterPressed", function(self)
         local val = tonumber(self:GetText()) or container.min
@@ -7128,23 +7129,11 @@ function GUI:RefreshAccentColor()
 end
 
 local function StyleScrollBar(scrollFrame)
-    local scrollBar = scrollFrame.ScrollBar or _G[scrollFrame:GetName() .. "ScrollBar"]
-    if not scrollBar then return end
-
-    if scrollBar.Track then
-        scrollBar.Track:SetAlpha(0)
-    end
-
-    local thumb = scrollBar.ThumbTexture or scrollBar:GetThumbTexture()
-    if thumb then
-        thumb:SetColorTexture(C.scrollThumb[1], C.scrollThumb[2], C.scrollThumb[3], C.scrollThumb[4])
-        thumb:SetSize(8, 40)
-    end
-
-    local upBtn = scrollBar.ScrollUpButton or _G[scrollFrame:GetName() .. "ScrollBarScrollUpButton"]
-    local downBtn = scrollBar.ScrollDownButton or _G[scrollFrame:GetName() .. "ScrollBarScrollDownButton"]
-    if upBtn then upBtn:SetAlpha(0) upBtn:SetSize(1, 1) end
-    if downBtn then downBtn:SetAlpha(0) downBtn:SetSize(1, 1) end
+    local name = scrollFrame:GetName()
+    SkinBase.SkinTrimScrollBar(scrollFrame.ScrollBar or _G[name .. "ScrollBar"], {
+        upButton = _G[name .. "ScrollBarScrollUpButton"],
+        downButton = _G[name .. "ScrollBarScrollDownButton"],
+    })
 end
 
 local ExportPopup = nil

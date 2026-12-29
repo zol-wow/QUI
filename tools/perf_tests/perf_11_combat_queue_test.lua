@@ -1307,9 +1307,11 @@ local function InspectWorld(prepare)
     local settings = { enabled = true, inspectEnabled = true, inspectPanelScale = 1 }
     ns.QUI = { CharacterShared = { GetSettings = function() return settings end } }
     ns.SkinBase = { OnAddOnLoaded = function(_, callback) callback() end }
+    ns.UIKit = { LayoutSingleLine = function() end, HidePanelTooltip = function() end }
+    ns.SkinBase.GetClassTextRGB = function(color) return color.r, color.g, color.b end
     env.UnitGUID = function() return "Player-1" end
     env.GameTooltip = world:NewFrame()
-    for name in ("HidePortraitFrameChrome ApplyChromeBackdrop CollectNumberedTabs"):gmatch("%S+") do
+    for name in ("HidePortraitFrameChrome ApplyChromeBackdrop CollectNumberedTabs SkinNormalLabel"):gmatch("%S+") do
         ns.SkinBase[name] = function() end
     end
     -- What one tab change costs.
@@ -1981,7 +1983,10 @@ local function BlizzardInspectWorld(client, prepare)
             data[frame][key] = value
         end
         ns.SkinBase.RoundIconTexture, ns.SkinBase.ClampTextureHidden = Nothing, Nothing
-        ns.UIKit = { GetPixelSize = function() return 1 end }
+        ns.UIKit.GetPixelSize = function() return 1 end
+        ns.UIKit.CropIcon, ns.SkinBase.RoundBarTexture = Nothing, Nothing
+        ns.SkinBase.SetExpandedPixelPoints, ns.SkinBase.SetBackdropColors = Nothing, Nothing
+        dofile("tests/helpers/skin_bar_fill.lua")(ns)
         ns.Helpers.GetModuleDB = function() return settings end
         ns.Helpers.GetCore = function() return { db = { profile = { character = settings } } } end
         ns.Helpers.ApplyBarStyle = Nothing

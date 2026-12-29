@@ -271,16 +271,7 @@ local function CreateScrollableContent(parent)
         scrollBar:SetPoint("TOPLEFT", scrollFrame, "TOPRIGHT", 4, -16)
         scrollBar:SetPoint("BOTTOMLEFT", scrollFrame, "BOTTOMRIGHT", 4, 16)
 
-        local thumb = scrollBar:GetThumbTexture()
-        if thumb then
-            local st = (GUI and GUI.Colors and GUI.Colors.scrollThumb) or { 1, 1, 1, 0.27 }
-            thumb:SetColorTexture(st[1], st[2], st[3], st[4])
-        end
-
-        local scrollUp = scrollBar.ScrollUpButton or scrollBar.Back
-        local scrollDown = scrollBar.ScrollDownButton or scrollBar.Forward
-        if scrollUp then scrollUp:Hide(); scrollUp:SetAlpha(0) end
-        if scrollDown then scrollDown:Hide(); scrollDown:SetAlpha(0) end
+        UIKit.SkinTrimScrollBar(scrollBar, { keepSize = true, hideSteppers = true })
 
         scrollBar:HookScript("OnShow", function(self)
             C_Timer.After(0.066, function()

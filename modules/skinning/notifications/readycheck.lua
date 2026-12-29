@@ -3,13 +3,7 @@ local _, ns = ...
 local GetCore = ns.Helpers.GetCore
 local SkinBase = ns.SkinBase
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local function GeneralFontFace()
     return (ns.Helpers and ns.Helpers.GetGeneralFont and ns.Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
@@ -153,7 +147,7 @@ local function RestyleButtonText(button)
     local font = (ns.Helpers and ns.Helpers.GetGeneralFont and ns.Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
     CJKFont(text, font, 12, FONT_FLAGS)
     if text.SetDrawLayer then text:SetDrawLayer("OVERLAY", 7) end
-    if text.SetTextColor then text:SetTextColor(0.9, 0.9, 0.9, 1) end
+    SkinBase.ApplyButtonStateColors(button, { 0.9, 0.9, 0.9, 1 })
 end
 
 local function SkinButton(button, sr, sg, sb, bgr, bgg, bgb, bga)
@@ -179,26 +173,19 @@ local function SkinButton(button, sr, sg, sb, bgr, bgg, bgb, bga)
     local btnBgr, btnBgg, btnBgb = StoreButtonColors(button, sr, sg, sb, bgr, bgg, bgb, bga)
     ApplyTextureBackdrop(EnsureTextureBackdrop(button, button), sr, sg, sb, 1, btnBgr, btnBgg, btnBgb, bga)
 
-    button:HookScript("OnEnter", function(self)
+    SkinBase.HookButtonFeedback(button, true)
+    SkinBase.HookHover(button, function(self, hovered)
         local backdrop = SkinBase.GetFrameData(self, TEXTURE_BACKDROP_KEY)
-        local hoverBg = SkinBase.GetFrameData(self, "hoverBg")
+        local bg = SkinBase.GetFrameData(self, hovered and "hoverBg" or "normalBg")
         local borderColor = SkinBase.GetFrameData(self, "borderColor")
-        if backdrop and hoverBg and borderColor then
+        if backdrop and bg and borderColor then
             ApplyTextureBackdrop(backdrop, borderColor[1], borderColor[2], borderColor[3], borderColor[4],
-                hoverBg[1], hoverBg[2], hoverBg[3], hoverBg[4])
+                bg[1], bg[2], bg[3], bg[4])
         end
-    end)
-    button:HookScript("OnLeave", function(self)
-        local backdrop = SkinBase.GetFrameData(self, TEXTURE_BACKDROP_KEY)
-        local normalBg = SkinBase.GetFrameData(self, "normalBg")
-        local borderColor = SkinBase.GetFrameData(self, "borderColor")
-        if backdrop and normalBg and borderColor then
-            ApplyTextureBackdrop(backdrop, borderColor[1], borderColor[2], borderColor[3], borderColor[4],
-                normalBg[1], normalBg[2], normalBg[3], normalBg[4])
-        end
+        RestyleButtonText(self)
     end)
 
-    SkinBase.ApplyButtonFontObjects(button, { size = 12, color = { 0.9, 0.9, 0.9, 1 }, disabledColor = { 0.5, 0.5, 0.5, 1 } })
+    SkinBase.ApplyButtonFontObjects(button, { size = 12, color = { 0.9, 0.9, 0.9, 1 } })
     RestyleButtonText(button)
     button:HookScript("OnShow", RestyleButtonText)
     button:HookScript("OnEnable", RestyleButtonText)

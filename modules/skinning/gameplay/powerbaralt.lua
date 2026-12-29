@@ -47,20 +47,12 @@ local function GetModuleSkinColors()
 end
 
 local function OnEnter(self)
-    if not self:IsVisible() or GameTooltip:IsForbidden() then return end
-
-    GameTooltip:ClearAllPoints()
-    GameTooltip_SetDefaultAnchor(GameTooltip, self)
-
-    if self.powerName and self.powerTooltip then
+    if not self:IsVisible() then return end
+    if self.powerName and self.powerTooltip and SkinBase.BeginNativeTooltip(self, "DEFAULT") then
         GameTooltip:SetText(self.powerName, 1, 1, 1)
         GameTooltip:AddLine(self.powerTooltip, nil, nil, nil, true)
         GameTooltip:Show()
     end
-end
-
-local function OnLeave()
-    GameTooltip:Hide()
 end
 
 local function SetSecretPercentText(text, powerName)
@@ -149,10 +141,9 @@ local function CreateQUIAltPowerBar()
 
     bar:SetPoint("TOP", UIParent, "TOP", 0, -100)
 
-    ns.Helpers.ApplyBarStyle(bar, "Interface\\Buttons\\WHITE8x8")
+    SkinBase.StyleBarFill(bar)
     local ar, ag, ab = GetModuleSkinColors()
     bar:SetStatusBarColor(ar, ag, ab)
-    SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
     bar:SetMinMaxValues(0, 100)
     bar:SetValue(0)
     bar:Hide()
@@ -182,7 +173,7 @@ local function CreateQUIAltPowerBar()
 
     bar:EnableMouse(true)
     bar:SetScript("OnEnter", OnEnter)
-    bar:SetScript("OnLeave", OnLeave)
+    bar:SetScript("OnLeave", SkinBase.HideTooltipOption)
 
     bar:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
     bar:RegisterUnitEvent("UNIT_MAXPOWER", "player")
@@ -255,9 +246,10 @@ local function RefreshNativeBuffTimerSkins()
         for _, key in ipairs({ "frame", "background", "BG", "BGL", "BGR", "artTop", "artBottom" }) do
             if timer[key] then timer[key]:SetAlpha(0) end
         end
-        SkinBase.ApplyPixelBackdrop(timer, 1, true, true)
-        Helpers.SetFrameBackdropColor(timer, bgr, bgg, bgb, bga)
-        Helpers.SetFrameBackdropBorderColor(timer, sr, sg, sb, sa)
+        SkinBase.ApplyChromeBackdrop(timer, {
+            radius = 4, withBackground = true,
+            bgColor = { bgr, bgg, bgb, bga }, borderColor = { sr, sg, sb, sa },
+        })
         if timer.statusFrame and timer.statusFrame.text then
             SkinBase.SkinFontString(timer.statusFrame.text, { fontOnly = true })
         end
