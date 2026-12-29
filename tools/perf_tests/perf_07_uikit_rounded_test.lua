@@ -1429,7 +1429,6 @@ do
     alertEnv.ns.Helpers.IsSecretValue = issecretvalue
     alertEnv.ns.Helpers.SetFrameBackdropColor = function() end
     alertEnv.ns.Helpers.SetFrameBackdropBorderColor = function() end
-    alertEnv.ns.Helpers.CreateStateTable = function() return setmetatable({}, { __mode = "k" }) end
     alertEnv.ns.L = setmetatable({}, { __index = function(_, k) return k end })
     alertEnv.ns.Addon = alertEnv.core
     alertEnv.core.db = { profile = { general = { skinAlerts = true }, alerts = { enabled = true } } }

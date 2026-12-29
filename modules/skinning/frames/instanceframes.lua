@@ -85,22 +85,9 @@ local function StyleGroupFinderButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
 
     local icon = button.icon or button.Icon
     if icon then
-        icon:SetSize(40, 40)
         icon:ClearAllPoints()
         icon:SetPoint("LEFT", 8, 0)
-        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        SkinBase.RoundIconTexture(button, icon)
-
-        local iconBackdrop = SkinBase.GetFrameData(icon, "backdrop")
-        if not iconBackdrop then
-            iconBackdrop = CreateFrame("Frame", nil, button, "BackdropTemplate")
-            SkinBase.SetExpandedPixelPoints(iconBackdrop, icon, 1)
-            iconBackdrop:SetFrameLevel(button:GetFrameLevel())
-            iconBackdrop:EnableMouse(false)
-            SkinBase.ApplyChromeBackdrop(iconBackdrop, { radius = 4, withBackground = false })
-            Helpers.SetFrameBackdropBorderColor(iconBackdrop, sr, sg, sb, sa)
-            SkinBase.SetFrameData(icon, "backdrop", iconBackdrop)
-        end
+        SkinBase.SkinIcon(icon, { parent = button, size = 40, nativeMask = button.CircleMask, radius = 4, border = { sr, sg, sb, sa } })
     end
 
 
@@ -110,6 +97,7 @@ local function StyleGroupFinderButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
     end
 
     SkinBase.HookHover(button, SetActivityHover)
+    SkinBase.HookButtonFeedback(button)
 
     SkinBase.MarkStyled(button)
 end
@@ -256,7 +244,7 @@ local function StyleLFGRewardItem(item)
     SkinBase.SkinButton(item, { strip = true, font = false, belowChildren = true })
     if item.Icon then
         item.Icon:SetAlpha(1)
-        item.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        SkinBase.CropIcon(item.Icon)
         SkinBase.RoundIconTexture(item, item.Icon)
     end
     if item.IconOverlay then item.IconOverlay:SetAlpha(1) end
@@ -298,9 +286,7 @@ local function StyleLFGDungeonRow(row)
     if not row then return end
     SkinBase.LockPooledRowText(row, 2)
     if row.enableButton then
-        SkinBase.SkinCheckBox(row.enableButton)
-        local backdrop = SkinBase.GetBackdrop(row.enableButton)
-        if backdrop then SkinBase.SetInsetPixelPoints(backdrop, row.enableButton, 4) end
+        SkinBase.SkinCheckBox(row.enableButton, { insetPixels = 4 })
     end
     local button = row.expandOrCollapseButton
     if button then
@@ -309,11 +295,12 @@ local function StyleLFGDungeonRow(row)
         local glyph = SkinBase.GetFrameData(button, "dungeonExpandGlyph")
         if not glyph then
             glyph = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            glyph:SetPoint("CENTER")
             SkinBase.SkinFontString(glyph, { color = { 1, 1, 1, 1 } })
             SkinBase.SetFrameData(button, "dungeonExpandGlyph", glyph)
         end
-        glyph:SetText(row.isCollapsed and "+" or "-")
+        local symbol = row.isCollapsed and "+" or "-"
+        glyph:SetText(symbol)
+        SkinBase.CenterButtonGlyph(button, glyph, symbol)
     end
 end
 
@@ -342,9 +329,7 @@ local function SkinLFDFrame()
             if button.shortageBorder then button.shortageBorder:SetAlpha(0) end
             if button.cover then button.cover:SetAlpha(0) end
             if button.checkButton then
-                SkinBase.SkinCheckBox(button.checkButton)
-                local backdrop = SkinBase.GetBackdrop(button.checkButton)
-                if backdrop then SkinBase.SetInsetPixelPoints(backdrop, button.checkButton, 6) end
+                SkinBase.SkinCheckBox(button.checkButton, { insetPixels = 6 })
             end
             local incentiveIcon = _G["LFDQueueFrameRoleButton" .. role .. "IncentiveIcon"]
             if incentiveIcon then incentiveIcon:SetAlpha(0) end
@@ -396,9 +381,7 @@ local function SkinRaidFinderFrame()
             if button.shortageBorder then button.shortageBorder:SetAlpha(0) end
             if button.cover then button.cover:SetAlpha(0) end
             if button.checkButton then
-                SkinBase.SkinCheckBox(button.checkButton)
-                local backdrop = SkinBase.GetBackdrop(button.checkButton)
-                if backdrop then SkinBase.SetInsetPixelPoints(backdrop, button.checkButton, 6) end
+                SkinBase.SkinCheckBox(button.checkButton, { insetPixels = 6 })
             end
             local incentiveIcon = _G["RaidFinderQueueFrameRoleButton" .. role .. "IncentiveIcon"]
             if incentiveIcon then incentiveIcon:SetAlpha(0) end
@@ -481,6 +464,70 @@ local function StyleLFGSearchRow(row)
         SkinBase.RoundBarTexture(row, row.Highlight, { radius = 4 })
     end
     SkinBase.LockPooledRowText(row, 2)
+end
+
+local function SkinListingInputs(ec)
+    local function field(box)
+        if not box then return end
+        SkinBase.SkinEditBox(box, { font = false })
+        SkinBase.RefreshWidget(box)
+    end
+    local function description(scroll)
+        if not scroll then return end
+        SkinBase.SkinEditBox(scroll, { font = false, input = scroll.EditBox })
+        SkinBase.RefreshWidget(scroll)
+    end
+    field(ec.Name)
+    local dialog = ec.ActivityFinder and ec.ActivityFinder.Dialog
+    if dialog then
+        SkinBase.SkinDialog(dialog, { actions = { "SelectButton", "CancelButton" } })
+        SkinBase.ClampTextureHidden(dialog.Bg, true)
+    end
+    field(dialog and dialog.EntryBox)
+    for _, key in ipairs({ "ItemLevel", "PvpItemLevel", "PVPRating", "MythicPlusRating", "VoiceChat" }) do
+        field(ec[key] and ec[key].EditBox)
+    end
+    description(ec.Description)
+    local application = _G.LFGListApplicationDialog
+    if application then
+        SkinBase.SkinDialog(application, { actions = { "SignUpButton", "CancelButton" } })
+        SkinBase.SkinFrameText(application)
+        description(application.Description)
+    end
+end
+
+-- These dialogs can appear before the player ever opens the Group Finder.
+local function SkinQueueDialogs()
+    local core = GetCore()
+    local settings = core and core.db and core.db.profile and core.db.profile.general
+    if not settings or not settings.skinInstanceFrames then return end
+    local invite = _G.LFGListInviteDialog
+    if invite then
+        SkinBase.SkinDialog(invite, { actions = { "AcceptButton", "DeclineButton", "AcknowledgeButton" } })
+        SkinBase.SkinFrameText(invite)
+    end
+    local ready = _G.LFGDungeonReadyDialog
+    if ready then
+        SkinBase.SkinDialog(ready, { actions = { "enterButton", "leaveButton" } })
+        SkinBase.ClampTextureHidden(ready.background, true)
+        SkinBase.ClampTextureHidden(ready.bottomArt, true)
+        SkinBase.SkinCloseButton(_G.LFGDungeonReadyDialogCloseButton)
+        SkinBase.SkinFrameText(ready)
+    end
+    if _G.LFGDungeonReadyStatus then
+        SkinBase.SkinDialog(_G.LFGDungeonReadyStatus)
+        SkinBase.SkinCloseButton(_G.LFGDungeonReadyStatusCloseButton)
+        SkinBase.SkinFrameText(_G.LFGDungeonReadyStatus)
+    end
+    if _G.LFGReadyCheckPopup then
+        SkinBase.SkinDialog(_G.LFGReadyCheckPopup, { actions = { "YesButton", "NoButton" } })
+        SkinBase.SkinFrameText(_G.LFGReadyCheckPopup)
+    end
+    if _G.LFDRoleCheckPopup then
+        SkinBase.SkinDialog(_G.LFDRoleCheckPopup, { actionOwner = _G,
+            actions = { "LFDRoleCheckPopupAcceptButton", "LFDRoleCheckPopupDeclineButton" } })
+        SkinBase.SkinFrameText(_G.LFDRoleCheckPopup)
+    end
 end
 
 local function SkinLFGListFrame()
@@ -594,6 +641,7 @@ local function SkinLFGListFrame()
 
     if LFGListFrame.ApplicationViewer then
         local av = LFGListFrame.ApplicationViewer
+        SkinBase.SkinTrimScrollBar(av.ScrollBar)
         if av.ScrollBox then
             SkinBase.HookScrollBoxRowFonts(av.ScrollBox, 3)
         end
@@ -615,6 +663,9 @@ local function SkinLFGListFrame()
 
     if LFGListFrame.EntryCreation then
         local ec = LFGListFrame.EntryCreation
+        SkinListingInputs(ec)
+        local dialog = ec.ActivityFinder and ec.ActivityFinder.Dialog
+        if dialog then SkinBase.SkinTrimScrollBar(dialog.ScrollBar) end
         if ec.ListGroupButton then
             SkinBase.SkinButton(ec.ListGroupButton, { font = true })
         end
@@ -656,7 +707,7 @@ local function HideChallengesDecorations()
     local child = ChallengesFrame.WeeklyInfo and ChallengesFrame.WeeklyInfo.Child
     if child then
         for _, key in ipairs({ "RuneBG", "RunesLarge", "RunesSmall", "LargeRuneGlow", "SmallRuneGlow" }) do
-            SkinBase.ClampTextureHidden(child[key])
+            SkinBase.SuppressArtwork(child[key])
         end
         SkinBase.SkinFontString(child.Description, { color = { 0.9, 0.9, 0.9, 1 } })
     end
@@ -677,19 +728,7 @@ local function StyleDungeonIcon(icon, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     if icon.Background then icon.Background:SetAlpha(0) end
 
     if icon.Icon then
-        icon.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        SkinBase.RoundIconTexture(icon, icon.Icon)
-
-        local iconBackdrop = SkinBase.GetFrameData(icon.Icon, "backdrop")
-        if not iconBackdrop then
-            iconBackdrop = CreateFrame("Frame", nil, icon, "BackdropTemplate")
-            SkinBase.SetExpandedPixelPoints(iconBackdrop, icon.Icon, 1)
-            iconBackdrop:SetFrameLevel(icon:GetFrameLevel())
-            iconBackdrop:EnableMouse(false)
-            SkinBase.ApplyChromeBackdrop(iconBackdrop, { radius = 4, withBackground = false })
-            Helpers.SetFrameBackdropBorderColor(iconBackdrop, sr, sg, sb, sa)
-            SkinBase.SetFrameData(icon.Icon, "backdrop", iconBackdrop)
-        end
+        SkinBase.SkinIcon(icon.Icon, { parent = icon, radius = 4, border = { sr, sg, sb, sa } })
     end
 
     SkinBase.SetFrameData(icon, "skinColor", { sr, sg, sb, sa })
@@ -703,19 +742,7 @@ local function StyleAffixIcon(affix, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     if affix.Border then affix.Border:SetAlpha(0) end
 
     if affix.Portrait then
-        affix.Portrait:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        SkinBase.RoundIconTexture(affix, affix.Portrait)
-
-        local portraitBackdrop = SkinBase.GetFrameData(affix.Portrait, "backdrop")
-        if not portraitBackdrop then
-            portraitBackdrop = CreateFrame("Frame", nil, affix, "BackdropTemplate")
-            SkinBase.SetExpandedPixelPoints(portraitBackdrop, affix.Portrait, 1)
-            portraitBackdrop:SetFrameLevel(affix:GetFrameLevel())
-            portraitBackdrop:EnableMouse(false)
-            SkinBase.ApplyChromeBackdrop(portraitBackdrop, { radius = 4, withBackground = false })
-            Helpers.SetFrameBackdropBorderColor(portraitBackdrop, sr, sg, sb, sa)
-            SkinBase.SetFrameData(affix.Portrait, "backdrop", portraitBackdrop)
-        end
+        SkinBase.SkinIcon(affix.Portrait, { parent = affix, nativeMask = affix.CircleMask, radius = 4, border = { sr, sg, sb, sa } })
     end
 
     SkinBase.MarkStyled(affix)
@@ -723,9 +750,8 @@ end
 
 local function StyleSeasonNotice(notice)
     if not notice then return end
-    SkinBase.StripTextures(notice)
     local sr, sg, sb, sa, r, g, b, a = SkinBase.GetWindowColors()
-    SkinBase.CreateBackdrop(notice, sr, sg, sb, sa, r, g, b, a, 8)
+    SkinBase.SkinDialog(notice, { strip = true })
     SkinBase.SkinFrameText(notice, { recurse = true, chrome = true, color = { 0.9, 0.9, 0.9, 1 } })
     SkinBase.SkinButton(notice.Leave, { strip = true, font = true })
     if notice.Affix then
@@ -877,25 +903,14 @@ local function StylePVPActivityButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga
     if button.Reward then
         local reward = button.Reward
         if reward.Border then reward.Border:Hide() end
-        if reward.CircleMask then reward.CircleMask:Hide() end
         if reward.Icon then
-            reward.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        SkinBase.RoundIconTexture(reward, reward.Icon)
-            local rewardIconBackdrop = SkinBase.GetFrameData(reward.Icon, "backdrop")
-            if not rewardIconBackdrop then
-                rewardIconBackdrop = CreateFrame("Frame", nil, reward, "BackdropTemplate")
-                SkinBase.SetExpandedPixelPoints(rewardIconBackdrop, reward.Icon, 1)
-                rewardIconBackdrop:SetFrameLevel(reward:GetFrameLevel())
-                rewardIconBackdrop:EnableMouse(false)
-                SkinBase.ApplyChromeBackdrop(rewardIconBackdrop, { radius = 4, withBackground = false })
-                Helpers.SetFrameBackdropBorderColor(rewardIconBackdrop, sr, sg, sb, sa)
-                SkinBase.SetFrameData(reward.Icon, "backdrop", rewardIconBackdrop)
-            end
+            SkinBase.SkinIcon(reward.Icon, { parent = reward, nativeMask = reward.CircleMask, radius = 4, border = { sr, sg, sb, sa } })
         end
     end
 
 
     SkinBase.HookHover(button, SetActivityHover)
+    SkinBase.HookButtonFeedback(button)
 
     SkinBase.MarkStyled(button)
 end
@@ -929,21 +944,11 @@ local function StyleSpecificBGButton(button, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     end
 
     if button.Icon then
-        button.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        SkinBase.RoundIconTexture(button, button.Icon)
-        local iconBackdrop = SkinBase.GetFrameData(button.Icon, "backdrop")
-        if not iconBackdrop then
-            iconBackdrop = CreateFrame("Frame", nil, button, "BackdropTemplate")
-            SkinBase.SetExpandedPixelPoints(iconBackdrop, button.Icon, 1)
-            iconBackdrop:SetFrameLevel(button:GetFrameLevel())
-            iconBackdrop:EnableMouse(false)
-            SkinBase.ApplyChromeBackdrop(iconBackdrop, { radius = 4, withBackground = false })
-            Helpers.SetFrameBackdropBorderColor(iconBackdrop, sr, sg, sb, sa)
-            SkinBase.SetFrameData(button.Icon, "backdrop", iconBackdrop)
-        end
+        SkinBase.SkinIcon(button.Icon, { parent = button, radius = 4, border = { sr, sg, sb, sa } })
     end
 
     SkinBase.HookHover(button, SetActivityHover)
+    SkinBase.HookButtonFeedback(button)
     -- HookScrollBoxAcquired composes callbacks through SkinBase.
     SkinBase.MarkStyled(button)
 end
@@ -958,7 +963,7 @@ local function StyleConquestBar(bar, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     if not backdrop then
         backdrop = CreateFrame("Frame", nil, bar, "BackdropTemplate")
         backdrop:SetAllPoints()
-        backdrop:SetFrameLevel(bar:GetFrameLevel())
+        backdrop:SetFrameLevel(math.max(0, bar:GetFrameLevel() - 1))
         backdrop:EnableMouse(false)
         SkinBase.SetFrameData(bar, "backdrop", backdrop)
     end
@@ -967,11 +972,13 @@ local function StyleConquestBar(bar, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     Helpers.SetFrameBackdropColor(backdrop, bgr, bgg, bgb, 0.8)
     Helpers.SetFrameBackdropBorderColor(backdrop, sr, sg, sb, sa)
 
+    -- Blizzard changes this atlas for earned, available and disabled states.
+    if bar.FillTexture then SkinBase.RoundBarTexture(bar, bar.FillTexture) end
     if bar.Reward then
         if bar.Reward.Ring then bar.Reward.Ring:Hide() end
-        if bar.Reward.CircleMask then bar.Reward.CircleMask:Hide() end
+        SkinBase.RemoveIconMask(bar.Reward.Icon, bar.Reward.CircleMask)
         if bar.Reward.Icon then
-            bar.Reward.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            SkinBase.CropIcon(bar.Reward.Icon)
             SkinBase.RoundIconTexture(bar.Reward, bar.Reward.Icon)
         end
     end
@@ -1150,15 +1157,7 @@ end
 
 local function SkinForeverGroupFinderCheck(check, inset)
     if not check then return end
-    SkinBase.SkinCheckBox(check)
-    local backdrop = SkinBase.GetBackdrop(check)
-    if backdrop then
-        -- Native checkbox hit areas are larger than their art and their rows.
-        -- Inset only the decoration; keep selection, hit area and check mark native.
-        backdrop:ClearAllPoints()
-        backdrop:SetPoint("TOPLEFT", check, "TOPLEFT", inset, -inset)
-        backdrop:SetPoint("BOTTOMRIGHT", check, "BOTTOMRIGHT", -inset, inset)
-    end
+    SkinBase.SkinCheckBox(check, { inset = inset })
 end
 
 local function SkinForeverGroupFinderContents()
@@ -1282,6 +1281,7 @@ local function SkinInstanceFrames()
     if not settings or not settings.skinInstanceFrames then return false end
 
     SkinVanillaGroupFinder()
+    SkinQueueDialogs()
     if _G.PVEFrame and SkinBase.DeferUntilShown(_G.PVEFrame, SkinInstanceFrames) then return end
     SkinPVEFrame()
     SkinLFDFrame()
@@ -1297,9 +1297,10 @@ local function UpdateGroupFinderButtonColors(button, sr, sg, sb, sa, bgr, bgg, b
     local btnBgR, btnBgG, btnBgB = ButtonBoostColors(bgr, bgg, bgb)
     SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa }, { btnBgR, btnBgG, btnBgB, 1 })
     if SkinBase.GetFrameData(button, "qHover") then SetActivityHover(button, true) end
-    local iconBd = button.icon and SkinBase.GetFrameData(button.icon, "backdrop")
+    local icon = button.icon or button.Icon
+    local iconBd = icon and SkinBase.GetFrameData(icon, "iconBorder")
     if iconBd then
-        Helpers.SetFrameBackdropBorderColor(iconBd, sr, sg, sb, sa)
+        SkinBase.SetBackdropColors(iconBd, { sr, sg, sb, sa })
     end
 end
 
@@ -1315,9 +1316,11 @@ local function UpdatePVPActivityButtonColors(button, sr, sg, sb, sa, bgr, bgg, b
         button.SelectedTexture:SetColorTexture(ar, ag, ab, 0.2)
         SkinBase.DisablePixelSnap(button.SelectedTexture)
     end
-    local rewardIconBd = button.Reward and button.Reward.Icon and SkinBase.GetFrameData(button.Reward.Icon, "backdrop")
+    local iconBd = button.Icon and SkinBase.GetFrameData(button.Icon, "iconBorder")
+    if iconBd then SkinBase.SetBackdropColors(iconBd, { sr, sg, sb, sa }) end
+    local rewardIconBd = button.Reward and button.Reward.Icon and SkinBase.GetFrameData(button.Reward.Icon, "iconBorder")
     if rewardIconBd then
-        Helpers.SetFrameBackdropBorderColor(rewardIconBd, sr, sg, sb, sa)
+        SkinBase.SetBackdropColors(rewardIconBd, { sr, sg, sb, sa })
     end
 end
 
@@ -1330,21 +1333,22 @@ end
 
 local function UpdateDungeonIconColors(icon, sr, sg, sb, sa)
     if not icon or not icon.Icon then return end
-    local bd = SkinBase.GetFrameData(icon.Icon, "backdrop")
+    local bd = SkinBase.GetFrameData(icon.Icon, "iconBorder")
     if not bd then return end
-    Helpers.SetFrameBackdropBorderColor(bd, sr, sg, sb, sa)
+    SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa })
     SkinBase.SetFrameData(icon, "skinColor", { sr, sg, sb, sa })
 end
 
 local function UpdateAffixIconColors(affix, sr, sg, sb, sa)
     if not affix or not affix.Portrait then return end
-    local bd = SkinBase.GetFrameData(affix.Portrait, "backdrop")
+    local bd = SkinBase.GetFrameData(affix.Portrait, "iconBorder")
     if not bd then return end
-    Helpers.SetFrameBackdropBorderColor(bd, sr, sg, sb, sa)
+    SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa })
 end
 
 local function RefreshInstanceFramesColors()
     RefreshVanillaGroupFinder()
+    SkinQueueDialogs()
     local PVEFrame = _G.PVEFrame
     if not PVEFrame or not SkinBase.IsSkinned(PVEFrame) then return end
 
@@ -1410,6 +1414,7 @@ local function RefreshInstanceFramesColors()
             SkinBase.RefreshWidget(LFGListFrame.ApplicationViewer.EditButton)
         end
         if LFGListFrame.EntryCreation then
+            SkinListingInputs(LFGListFrame.EntryCreation)
             SkinBase.RefreshWidget(LFGListFrame.EntryCreation.ListGroupButton)
             SkinBase.RefreshWidget(LFGListFrame.EntryCreation.CancelButton)
         end

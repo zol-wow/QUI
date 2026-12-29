@@ -257,14 +257,7 @@ local function CreatePanel()
     if scrollBar then
         scrollBar:SetPoint("TOPLEFT", scrollFrame, "TOPRIGHT", 4, -16)
         scrollBar:SetPoint("BOTTOMLEFT", scrollFrame, "BOTTOMRIGHT", 4, 16)
-        local thumb = scrollBar:GetThumbTexture()
-        if thumb then
-            thumb:SetColorTexture(0.35, 0.45, 0.5, 0.8)
-        end
-        local scrollUp = scrollBar.ScrollUpButton or scrollBar.Back
-        local scrollDown = scrollBar.ScrollDownButton or scrollBar.Forward
-        if scrollUp then scrollUp:Hide(); scrollUp:SetAlpha(0) end
-        if scrollDown then scrollDown:Hide(); scrollDown:SetAlpha(0) end
+        UIKit.SkinTrimScrollBar(scrollBar, { keepSize = true, hideSteppers = true })
 
         scrollBar:HookScript("OnShow", function()
             if panel._scrollFrame then UpdatePanelScroll(panel) end

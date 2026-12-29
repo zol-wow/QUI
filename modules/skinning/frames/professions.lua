@@ -26,6 +26,8 @@ local function UpdateRecipeCategoryIndicator(row)
 end
 
 local function StyleRecipeCategoryIndicator(row)
+    if SkinBase.SkinHeaderToggle(row) then return end
+    -- Older templates expose only a tree node and no collapse button.
     if not SkinBase.GetFrameData(row, "qRecipeCategoryIndicator") then
         local glyph = row:CreateFontString(nil, "OVERLAY")
         SkinBase.SkinFontString(glyph, { color = { 0.9, 0.9, 0.9, 1 } })
@@ -54,7 +56,7 @@ local function StyleRecipeCategory(row)
     local r, g, b = label:GetTextColor()
     if not r or not g or not b or math.abs(r - shade) > 0.0001 or math.abs(g - shade) > 0.0001 or math.abs(b - shade) > 0.0001 then
         SkinBase.SetFrameData(label, "qRecipeCategoryColorApplying", true)
-        SkinBase.SkinFontString(label, { color = { shade, shade, shade, 1 } })
+        SkinBase.SkinSectionHeader(label, { color = { shade, shade, shade, 1 } })
         SkinBase.SetFrameData(label, "qRecipeCategoryColorApplying", false)
     end
     if not SkinBase.GetFrameData(label, "qRecipeCategoryLabelHooked") then
@@ -67,6 +69,11 @@ local function StyleRecipeCategory(row)
     end
 end
 
+local function StyleRecipeDivider(row)
+    SkinBase.SkinSectionHeader(row.Label, { color = { 0.9, 0.9, 0.9, 1 } })
+    SkinBase.SkinDividerFrame(row, false, { bottomInset = 5, inset = 5, scrollRow = true })
+end
+
 local function StyleRecipeSelection(row)
     SkinBase.SkinRowSelection(row, row.SelectedOverlay)
 end
@@ -76,11 +83,20 @@ local function StyleScrollBoxRow(row)
     local node = row.GetElementData and row:GetElementData()
     if node then
         local data = node.GetData and node:GetData()
-        if data and (data.isDivider or data.topPadding or data.bottomPadding) then
+        if data and data.isDivider then
+            StyleRecipeDivider(row)
             return
         end
+        if data and (data.topPadding or data.bottomPadding) then return end
     end
     StyleRecipeCategory(row)
+    local rank = row.RankBar
+    if rank then
+        SkinBase.ClampTextureHidden(rank.BorderLeft, true)
+        SkinBase.ClampTextureHidden(rank.BorderMid, true)
+        SkinBase.ClampTextureHidden(rank.BorderRight, true)
+        SkinBase.SkinStatusBar(rank)
+    end
     if SkinBase.IsStyled(row) then StyleRecipeLabel(row); return end
 
     if not row.Label and not row.Text and not row.Icon and not row.GetTitleRegion then return end
@@ -186,6 +202,10 @@ local function SkinCraftingPage(frame, sr, sg, sb, sa, bgr, bgg, bgb, bga)
     if not craftingPage then return end
 
     SkinRecipeList(craftingPage.RecipeList)
+    local results = craftingPage.MinimizedSearchResults
+    if results then SkinBase.SkinTrimScrollBar(results.ScrollBar) end
+    local guild = craftingPage.GuildFrame and craftingPage.GuildFrame.Container
+    if guild then SkinBase.SkinTrimScrollBar(guild.ScrollBar) end
 
     local schematicForm = craftingPage.SchematicForm
     if schematicForm then
@@ -313,8 +333,8 @@ local function SkinSpecPage(frame)
         SkinBase.StripTextures(specPage.PanelFooter)
     end
 
-    if specPage.VerticalDivider then SkinBase.StripTextures(specPage.VerticalDivider) end
-    if specPage.TopDivider then SkinBase.StripTextures(specPage.TopDivider) end
+    SkinBase.SkinDividerFrame(specPage.VerticalDivider, true)
+    SkinBase.SkinDividerFrame(specPage.TopDivider, false)
 
     if specPage.ApplyButton then
         SkinBase.SkinButton(specPage.ApplyButton, { font = true })
@@ -337,7 +357,13 @@ local function SkinSpecPage(frame)
 
     local detailedView = specPage.DetailedView
     if detailedView then
-        if detailedView.Background then detailedView.Background:SetAlpha(0) end
+        SkinBase.SuppressArtwork(detailedView.Background)
+        local path = detailedView.Path
+        if path then
+            SkinBase.SuppressArtwork(path.DividerGlow)
+            SkinBase.SuppressArtwork(path.LineGlow)
+            SkinBase.SuppressArtwork(path.EdgeShine)
+        end
         if detailedView.SpendPointsButton then
             SkinBase.SkinButton(detailedView.SpendPointsButton, { font = true })
         end
@@ -362,14 +388,7 @@ local function HookProfessionTableHeaderFonts()
 end
 
 local function StyleProfessionNeutralText(label)
-    if not label or not IsEnabled() or SkinBase.GetFrameData(label, "qProfessionColorApplying") then return end
-    SkinBase.SetFrameData(label, "qProfessionColorApplying", true)
-    SkinBase.SkinFontString(label, { color = { 0.9, 0.9, 0.9, 1 } })
-    SkinBase.SetFrameData(label, "qProfessionColorApplying", false)
-    if not SkinBase.GetFrameData(label, "qProfessionColorHooked") then
-        hooksecurefunc(label, "SetTextColor", StyleProfessionNeutralText)
-        SkinBase.SetFrameData(label, "qProfessionColorHooked", true)
-    end
+    SkinBase.LockNeutralLabel(label, 0.9, IsEnabled)
 end
 
 local function StyleProfessionOrderHeaders(orders)
@@ -377,11 +396,7 @@ local function StyleProfessionOrderHeaders(orders)
     local builder = orders.tableBuilder
     if builder and type(builder.EnumerateHeaders) == "function" then
         for header in builder:EnumerateHeaders() do
-            for _, key in ipairs({ "Left", "Middle", "Right" }) do
-                SkinBase.ClampTextureHidden(header[key], true)
-            end
-            SkinBase.ClampTextureHidden(header.GetHighlightTexture and header:GetHighlightTexture(), true)
-            SkinBase.ApplyButtonFontObjects(header)
+            SkinBase.SkinColumnHeader(header)
         end
     end
     if type(orders.SetupTable) == "function" and not SkinBase.GetFrameData(orders, "qProfessionOrderHeadersHooked") then
@@ -404,7 +419,7 @@ local function StyleProfessionGlyph(button, text, size)
     SkinBase.ClampTextureHidden(button.Icon, true, { preserveLayout = true })
     if not SkinBase.GetFrameData(button, "qProfessionControlGlyph") then
         local glyph = button:CreateFontString(nil, "OVERLAY")
-        glyph:SetPoint("CENTER")
+        SkinBase.CenterButtonGlyph(button, glyph, text)
         SkinBase.SkinFontString(glyph, { size = size or 14, color = { 0.9, 0.9, 0.9, 1 } })
         glyph:SetText(text)
         SkinBase.SetFrameData(button, "qProfessionControlGlyph", glyph)
@@ -413,6 +428,8 @@ end
 
 local function StyleProfessionForm(form)
     if not form or not IsEnabled() then return end
+    if form.RecipeLevelBar then SkinBase.SkinStatusBar(form.RecipeLevelBar) end
+    if form.QualityDialog then SkinBase.SkinQualityDialog(form.QualityDialog) end
     SkinBase.KillNineSlice(form.NineSlice, true)
     SkinBase.ClampTextureHidden(form.Background, true, { preserveLayout = true })
     SkinBase.ClampTextureHidden(form.MinimalBackground, true, { preserveLayout = true })
@@ -440,14 +457,7 @@ local function StyleProfessionForm(form)
     for _, key in ipairs({ "TrackRecipeCheckbox", "AllocateBestQualityCheckbox" }) do
         local checkbox = form[key]
         if checkbox then
-            SkinBase.SkinCheckBox(checkbox)
-            local backdrop = SkinBase.GetBackdrop(checkbox)
-            if backdrop then
-                backdrop:ClearAllPoints()
-                backdrop:SetPoint("TOPLEFT", checkbox, "TOPLEFT", 5, -5)
-                backdrop:SetPoint("BOTTOMRIGHT", checkbox, "BOTTOMRIGHT", -5, 5)
-                SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-            end
+            SkinBase.SkinCheckBox(checkbox, { inset = 5 })
         end
     end
     for _, method in ipairs({ "Init", "Refresh" }) do
@@ -469,15 +479,7 @@ local function StyleProfessionFlyout(flyout)
     SkinBase.CreateBackdrop(flyout, sr, sg, sb, sa * 0.5, r, g, b, 1, 5)
     StyleProfessionNeutralText(flyout.Text)
     StyleProfessionNeutralText(flyout.UndoItem and flyout.UndoItem.Text)
-    SkinBase.SkinCheckBox(flyout.HideUnownedCheckbox)
-    local checkbox = flyout.HideUnownedCheckbox
-    local backdrop = checkbox and SkinBase.GetBackdrop(checkbox)
-    if backdrop then
-        backdrop:ClearAllPoints()
-        backdrop:SetPoint("TOPLEFT", checkbox, "TOPLEFT", 5, -5)
-        backdrop:SetPoint("BOTTOMRIGHT", checkbox, "BOTTOMRIGHT", -5, 5)
-        SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-    end
+    SkinBase.SkinCheckBox(flyout.HideUnownedCheckbox, { inset = 5 })
     StyleProfessionNeutralText(flyout.HideUnownedCheckbox and flyout.HideUnownedCheckbox.text)
     SkinBase.SkinTrimScrollBar(flyout.ScrollBar)
 end
@@ -538,11 +540,26 @@ local function StyleProfessionRankBar(bar)
         end
         if not SkinBase.GetBackdrop(bar) then SkinBase.CreateBackdrop(bar, nil, nil, nil, nil, nil, nil, nil, nil, 6) end
         SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(bar), { radius = 6, withBackground = true })
-        SkinBase.RoundBarTexture(bar, bar.Fill)
+        -- Follow the interpolated mask bounds without sampling Blizzard's atlas.
+        -- Its flipbook otherwise leaves a hairline through the rank text.
+        if bar.Mask and bar.Rank then
+            local fill = SkinBase.GetFrameData(bar, "rankFill")
+            if not fill then
+                fill = bar.Rank:CreateTexture(nil, "BACKGROUND")
+                fill:SetAllPoints(bar.Mask)
+                SkinBase.SetFrameData(bar, "rankFill", fill)
+                SkinBase.ClampTextureHidden(bar.Fill, true)
+                SkinBase.SuppressArtwork(bar.Flare)
+            end
+            SkinBase.StyleBarFill(bar, nil, fill)
+            fill:SetVertexColor(SkinBase.GetSkinBarColor())
+        else
+            SkinBase.RoundBarTexture(bar, bar.Fill)
+        end
     end
     local dropdown = bar.ExpansionDropdownButton
     if dropdown then
-        SkinBase.SkinDropdown(dropdown, { skinArrow = true })
+        SkinBase.SkinDropdown(dropdown, { skinArrow = true, centerArrow = true })
         SkinBase.ClampTextureHidden(dropdown.Texture, true, { preserveLayout = true })
         dropdown:SetSize(22, 22)
         dropdown:ClearAllPoints()
@@ -552,6 +569,15 @@ end
 
 local function StyleProfessionOrderView(view)
     if not view or not IsEnabled() then return end
+    local decline = view.DeclineOrderDialog
+    if decline then
+        SkinBase.SkinDialog(decline, { strip = true, actions = { "ConfirmButton", "CancelButton" } })
+        SkinBase.SkinFontString(decline.ConfirmationText)
+        local note = decline.NoteEditBox
+        local scroll = note and note.ScrollingEditBox
+        SkinBase.SkinEditBox(note, { font = false, input = scroll and scroll.ScrollBox and scroll.ScrollBox.EditBox })
+        SkinBase.SkinTrimScrollBar(scroll and scroll.ScrollBar)
+    end
     local info = view.OrderInfo
     if info then
         for _, key in ipairs({ "BackButton", "StartOrderButton", "DeclineOrderButton", "ReleaseOrderButton" }) do
@@ -642,13 +668,11 @@ local function StyleProfessionTopControls(frame)
     for _, slot in ipairs(page.InventorySlots or {}) do
         SkinBase.ClampTextureHidden(slot.GetNormalTexture and slot:GetNormalTexture(), true)
         local icon = slot.icon or slot.Icon
-        local border = SkinBase.SkinIcon(icon, { parent = slot })
-        SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-        SkinBase.RoundIconTexture(slot, icon)
+        local border = SkinBase.SkinIcon(icon, { parent = slot, radius = 4 })
         SkinBase.HandleIconBorder(slot.IconBorder, border)
         SkinBase.ClampTextureHidden(slot.IconBorder, true)
     end
-    SkinBase.StripTextures(page.GearSlotDivider)
+    SkinBase.SkinDividerFrame(page.GearSlotDivider, true)
     StyleProfessionForm(page.SchematicForm)
     local filter = page.RecipeList and page.RecipeList.FilterDropdown
     if filter then
@@ -741,7 +765,13 @@ end
 local function UpdateRecipeListColors(recipeList)
     if not recipeList then return end
     if recipeList.ScrollBox and recipeList.ScrollBox.ForEachFrame then
-        recipeList.ScrollBox:ForEachFrame(StyleRecipeSelection)
+        recipeList.ScrollBox:ForEachFrame(function(row)
+            if SkinBase.GetFrameData(row, "sectionDivider") then
+                StyleRecipeDivider(row)
+            else
+                StyleRecipeSelection(row)
+            end
+        end)
     end
     SkinBase.RefreshWidget(recipeList.SearchBox)
     SkinBase.RefreshWidget(recipeList.FilterDropdown)
@@ -812,6 +842,8 @@ local function RefreshProfessionsColors()
 
     local specPage = frame.SpecPage
     if specPage then
+        SkinBase.SkinDividerFrame(specPage.VerticalDivider, true)
+        SkinBase.SkinDividerFrame(specPage.TopDivider, false)
         if specPage.tabsPool then
             local poolTabs = {}
             for tab in specPage.tabsPool:EnumerateActive() do poolTabs[#poolTabs + 1] = tab end
@@ -873,13 +905,9 @@ local function StyleProfessionBookRow(row)
     local bar = row.StatusBar or row.statusBar
     if bar then
         SkinBase.StripTextures(bar)
-        SkinBase.SkinStatusBar(bar)
+        local fill = SkinBase.SkinStatusBar(bar)
+        if fill then fill:SetAlpha(1) end
         SkinBase.RefreshWidget(bar)
-        local fill = bar:GetStatusBarTexture()
-        if fill then
-            fill:SetAlpha(1)
-            SkinBase.RoundBarTexture(bar, fill)
-        end
         SkinBase.SkinFontString(bar.rankText, { color = { 1, 1, 1, 1 } })
     end
     for _, key in ipairs({ "SpellButton1", "SpellButton2" }) do
@@ -891,7 +919,7 @@ local function StyleProfessionBookRow(row)
             SkinBase.ClampTextureHidden(name and _G[name .. "NameFrame"], true)
             if button.IconTexture then
                 button.IconTexture:SetAlpha(1)
-                button.IconTexture:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                SkinBase.CropIcon(button.IconTexture)
                 SkinBase.RoundIconTexture(button, button.IconTexture)
             end
             SkinBase.SkinFontString(button.spellString, { color = { 1, 1, 1, 1 } })

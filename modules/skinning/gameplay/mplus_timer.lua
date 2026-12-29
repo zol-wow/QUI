@@ -88,8 +88,7 @@ local function ApplyBarSkin(bar, sr, sg, sb, sa, br, bg, bb, colors, isTimerBar,
     Helpers.SetFrameBackdropBorderColor(backdrop, sr * borderMult, sg * borderMult, sb * borderMult, borderAlpha * sa)
 
     if bar.bar then
-        ns.Helpers.ApplyBarStyle(bar.bar, "Interface\\Buttons\\WHITE8x8")
-        SkinBase.RoundBarTexture(bar.bar, bar.bar:GetStatusBarTexture())
+        SkinBase.StyleBarFill(bar.bar)
 
         if isTimerBar then
             if barIndex == 3 then

@@ -86,6 +86,7 @@ local function HideMailButtonDecor(button)
     PreserveButtonTexture(preserved, button.IconBorder)
     PreserveButtonTexture(preserved, button.IconOverlay)
     PreserveButtonTexture(preserved, button.IconOverlay2)
+    PreserveButtonTexture(preserved, SkinBase.GetFrameData(button, "buttonFeedback"))
     if button.GetHighlightTexture then PreserveButtonTexture(preserved, button:GetHighlightTexture()) end
     if button.GetCheckedTexture then PreserveButtonTexture(preserved, button:GetCheckedTexture()) end
 
@@ -115,6 +116,7 @@ local function SkinMailIconButton(button)
 
     HideButtonStateTextures(button)
     HideMailButtonDecor(button)
+    SkinBase.HookButtonFeedback(button)
 
     local icon = button.Icon or button.icon or (button.GetNormalTexture and button:GetNormalTexture())
     if icon then SkinBase.RoundIconTexture(button, icon) end
@@ -202,7 +204,14 @@ local function SkinMailItems()
         if item then
             SkinBase.SkinScrollRow(item, { hover = false })
             SkinBase.LockPooledRowText(item, 3)
-            SkinBase.SkinButton(_G["MailItem" .. i .. "ExpireTime"])
+            local expires = _G["MailItem" .. i .. "ExpireTime"]
+            local sender = _G["MailItem" .. i .. "Sender"]
+            if expires and SkinBase.LayoutSingleLine(sender) then
+                -- Keep Blizzard's left inset and leave the expiry tooltip target clear.
+                sender:SetWidth(0)
+                sender:SetPoint("RIGHT", expires, "LEFT", -6, 0)
+            end
+            SkinBase.SkinButton(expires)
             SkinMailIconButton(_G["MailItem" .. i .. "Button"])
         end
     end
@@ -255,9 +264,9 @@ local function SkinSendMailControls()
     local scroll = _G.SendMailScrollFrame
     SkinBase.SkinTrimScrollBar(scroll and scroll.ScrollBar or _G.SendMailScrollFrameScrollBar)
     if scroll then
-        local sr, sg, sb, sa = SkinBase.GetWindowColors()
-        local r, g, b, a = SkinBase.GetDepthColor("SUBPANEL")
-        SkinBase.CreateBackdrop(scroll, sr, sg, sb, sa * 0.5, r, g, b, a, 4)
+        SkinBase.SkinEditBox(scroll, { input = _G.SendMailBodyEditBox, font = false,
+            depth = "SUBPANEL", borderAlpha = 0.5 })
+        SkinBase.RefreshWidget(scroll)
         LowerFrameBackdrop(scroll)
     end
 

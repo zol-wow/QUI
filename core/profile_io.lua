@@ -583,6 +583,7 @@ local PROFILE_SKINNING_GENERAL_KEYS = {
     "skinMerchant",
     "skinMail",
     "skinGuildBank",
+    "skinCalendar",
     "skinFriends",
     "skinFlightMap",
     "skinMacro",

@@ -34,6 +34,14 @@ local function SkinPVPMatchContents(frame)
         end
     end
     SkinBase.SkinTabGroup(tabs, frame, { resizeToText = true })
+    -- Results use circular currency frames even when the queue bars are skinned.
+    for _, key in ipairs({ "honorButton", "conquestButton" }) do
+        local reward = frame[key]
+        if reward and reward.Icon then
+            SkinBase.ClampTextureHidden(reward.Ring, true)
+            SkinBase.SkinIcon(reward.Icon, { parent = reward, nativeMask = reward.CircleMask, radius = 4 })
+        end
+    end
     local buttons = frame.buttonContainer
     SkinBase.SkinButton(buttons and buttons.requeueButton, { strip = true, font = true })
     SkinBase.SkinButton(buttons and buttons.leaveButton, { strip = true, font = true })

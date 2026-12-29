@@ -16,6 +16,8 @@ local function SkinDelvesFrame(frame)
     if frame.Border and SkinBase.StripTextures then SkinBase.StripTextures(frame.Border) end
     SkinBase.SkinWindow(frame)
     SkinBase.SkinDropdown(frame.Dropdown, { skinArrow = true })
+    local rewards = frame.DelveRewardsContainerFrame
+    if rewards then SkinBase.SkinTrimScrollBar(rewards.ScrollBar) end
     SkinBase.SkinButton(frame.EnterDelveButton, { strip = true, font = true })
     SkinBase.SkinButton(frame.CompanionConfigShowAbilitiesButton, { strip = true, font = true })
     local abilitiesButton = frame.CompanionConfigShowAbilitiesButton
@@ -48,9 +50,22 @@ local function StyleDelvesAbilities(frame)
         SkinBase.SkinFontString(button.UnlockCondition)
         SkinBase.SkinFontString(button.Rank)
         if button.Icon then
-            local border = SkinBase.SkinIcon(button.Icon, { parent = button })
-            SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-            SkinBase.RoundIconTexture(button, button.Icon)
+            local border = SkinBase.SkinIcon(button.Icon, { parent = button, radius = 4 })
+            local glow = button.NewGlow
+            if glow and border then
+                -- Blizzard clears this flag on hide and reuses the same ability on paging.
+                local function UpdateBorder()
+                    local palette = SkinBase.GetChromePalette()
+                    SkinBase.SetBackdropColors(border, glow:IsShown() and palette.accent or palette.border)
+                end
+                if not SkinBase.GetFrameData(glow, "qAbilityGlow") then
+                    SkinBase.SuppressArtwork(glow)
+                    hooksecurefunc(glow, "Show", UpdateBorder)
+                    hooksecurefunc(glow, "Hide", UpdateBorder)
+                    SkinBase.SetFrameData(glow, "qAbilityGlow", true)
+                end
+                UpdateBorder()
+            end
         end
     end
     if not SkinBase.GetFrameData(frame, "qDelvesAbilitiesHooked") then

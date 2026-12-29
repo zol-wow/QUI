@@ -174,17 +174,7 @@ end
 
 local function StyleAuctionBuyDialog(dialog)
     if not dialog or not IsEnabled() or (dialog.IsForbidden and dialog:IsForbidden()) then return end
-    if dialog.Border then dialog.Border:SetAlpha(0) end
-    local sr, sg, sb, sa, br, bg, bb, ba = SkinBase.GetWindowColors()
-    SkinBase.CreateBackdrop(dialog, sr, sg, sb, sa, br, bg, bb, ba, 8)
-    SkinBase.GetBackdrop(dialog):SetFrameLevel(math.max(0, dialog:GetFrameLevel() - 1))
-    for _, key in ipairs({ "BuyNowButton", "CancelButton", "OkayButton" }) do
-        local button = dialog[key]
-        if button and not (button.IsForbidden and button:IsForbidden()) then
-            SkinBase.SkinButton(button, { font = true, belowChildren = true })
-            SkinBase.RefreshWidget(button)
-        end
-    end
+    SkinBase.SkinDialog(dialog, { belowChildren = true, actions = { "BuyNowButton", "CancelButton", "OkayButton" } })
     SkinBase.SkinFrameText(dialog.PriceFrame, { recurse = true })
     for _, text in ipairs({ dialog.ItemDisplay and dialog.ItemDisplay.ItemText, dialog.TimeLeftText }) do
         SkinBase.SkinFontString(text, { fontOnly = true })
@@ -213,16 +203,13 @@ local function StyleMultisellProgress(frame)
         for _, key in ipairs({ "Border", "TextBorder", "Background", "DropShadow" }) do
             SkinBase.ClampTextureHidden(bar[key], true)
         end
-        ns.Helpers.ApplyBarStyle(bar, "Interface\\Buttons\\WHITE8x8")
-        SkinBase.RoundBarTexture(bar, bar:GetStatusBarTexture())
+        SkinBase.StyleBarFill(bar)
         SkinBase.CreateBackdrop(bar, sr, sg, sb, sa, br, bg, bb, ba, 6)
         SkinBase.SkinFontString(bar.Text, { fontOnly = true })
         SkinBase.LockFontObject(bar.Text, { fontOnly = true })
         if bar.Icon then
-            SkinBase.RoundIconTexture(bar, bar.Icon)
-            local border = SkinBase.SkinIcon(bar.Icon, { crop = false })
+            local border = SkinBase.SkinIcon(bar.Icon, { parent = bar, crop = false, radius = 4 })
             if border then
-                SkinBase.SetFrameData(border, "chromeRadius", 4)
                 SkinBase.SetBackdropColors(border, { sr, sg, sb, sa }, nil)
                 border:SetShown(bar.Icon:IsShown())
             end
@@ -274,10 +261,8 @@ local function skinRow(row)
     if icon then
         icon:SetAlpha(iconAlpha)
         SkinBase.SkinFontString(row.Text, { color = { 0.9, 0.9, 0.9, 1 } })
-        SkinBase.RoundIconTexture(row, icon)
-        local border = SkinBase.SkinIcon(icon, { crop = false })
+        local border = SkinBase.SkinIcon(icon, { parent = row, crop = false, radius = 3 })
         if border then
-            SkinBase.SetFrameData(border, "chromeRadius", 3)
             local sr, sg, sb, sa = SkinBase.GetWindowColors()
             SkinBase.SetBackdropColors(border, { sr, sg, sb, sa }, nil)
             border:SetShown(icon:IsShown())
@@ -321,12 +306,7 @@ local auctionHeaders = setmetatable({}, { __mode = "k" })
 local function StyleAuctionHeader(header)
     if not IsEnabled() or not header or (header.IsForbidden and header:IsForbidden()) then return end
     auctionHeaders[header] = true
-    for _, key in ipairs({ "Left", "Middle", "Right" }) do
-        SkinBase.ClampTextureHidden(header[key], true)
-    end
-    local highlight = header.GetHighlightTexture and header:GetHighlightTexture()
-    SkinBase.ClampTextureHidden(highlight, true)
-    SkinBase.ApplyButtonFontObjects(header)
+    SkinBase.SkinColumnHeader(header)
     if type(header.Init) == "function" and not SkinBase.GetFrameData(header, "qAHHeaderInitHooked") then
         hooksecurefunc(header, "Init", StyleAuctionHeader)
         SkinBase.SetFrameData(header, "qAHHeaderInitHooked", true)
@@ -457,22 +437,9 @@ local function StyleItemBuyPanel()
 end
 
 local function StyleAuctionLabel(label)
-    if not label then return end
-    SkinBase.SkinFontString(label, { fontOnly = true })
-    SkinBase.LockFontObject(label, { fontOnly = true })
-    if NORMAL_FONT_COLOR and NORMAL_FONT_COLOR.GetRGB and label.GetTextColor then
-        local nr, ng, nb = NORMAL_FONT_COLOR:GetRGB()
-        local r, g, b, a = label:GetTextColor()
-        local normalColor = r == nr and g == ng and b == nb
-        if ns.Client and ns.Client.isForever then
-            -- Forever's font color can differ from NORMAL_FONT_COLOR by one
-            -- 8-bit color step. Retain distinct error and quality colors.
-            local tolerance = 1 / 255 + 0.00001
-            normalColor = math.abs(r - nr) <= tolerance and math.abs(g - ng) <= tolerance
-                and math.abs(b - nb) <= tolerance
-        end
-        if normalColor then label:SetTextColor(0.9, 0.9, 0.9, a or 1) end
-    end
+    -- Forever rounds the native gold by one 8-bit step.
+    local tolerance = ns.Client and ns.Client.isForever and 0.004 or 0
+    SkinBase.SkinNormalLabel(label, 0.9, tolerance)
 end
 
 local function StyleTokenPanel(panel)
@@ -692,16 +659,6 @@ local function StyleSellInnerControls(panel)
     if check and not (check.IsForbidden and check:IsForbidden()) then
         SkinBase.SkinCheckBox(check)
         StyleAuctionLabel(check.Text)
-        local backdrop = SkinBase.GetBackdrop(check)
-        if backdrop then
-            local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
-            SkinBase.SetBackdropColors(backdrop, { sr, sg, sb, sa }, { bgr, bgg, bgb, bga })
-        end
-        local ar, ag, ab = ns.UIKit.GetAccentColor()
-        local checked = check:GetCheckedTexture()
-        if checked then checked:SetVertexColor(ar, ag, ab, 1) end
-        local disabled = check:GetDisabledCheckedTexture()
-        if disabled then disabled:SetVertexColor(ar * 0.5, ag * 0.5, ab * 0.5, 1) end
     end
     local duration = panel.Duration
     local dropdown = duration and duration.Dropdown or panel.DurationDropdown
@@ -740,10 +697,7 @@ local function SkinSellPanel()
         end
         StyleSellInnerControls(commoditiesSell)
         SkinQuantityInputFrame(commoditiesSell.QuantityInput)
-        if commoditiesSell.DurationDropdown then
-            SkinBase.SkinDropdown(commoditiesSell.DurationDropdown)
-            LockDurationDropdownText(commoditiesSell.DurationDropdown)
-        end
+
         if commoditiesSell.PostButton then
             SkinBase.SkinButton(commoditiesSell.PostButton, { font = true })
         end
@@ -760,10 +714,7 @@ local function SkinSellPanel()
         end
         StyleSellInnerControls(itemSell)
         SkinQuantityInputFrame(itemSell.QuantityInput)
-        if itemSell.DurationDropdown then
-            SkinBase.SkinDropdown(itemSell.DurationDropdown)
-            LockDurationDropdownText(itemSell.DurationDropdown)
-        end
+
         if itemSell.PostButton then
             SkinBase.SkinButton(itemSell.PostButton, { font = true })
         end
@@ -913,10 +864,7 @@ local function StyleAuctionItemDisplay(display)
     local sr, sg, sb, sa, br, bg, bb, ba = SkinBase.GetWindowColors()
     SkinBase.CreateBackdrop(display, sr, sg, sb, sa, br, bg, bb, ba, 5)
     SkinBase.GetBackdrop(display):SetFrameLevel(math.max(0, display:GetFrameLevel() - 1))
-    if item.CircleMask and icon.RemoveMaskTexture then icon:RemoveMaskTexture(item.CircleMask) end
-    SkinBase.RoundIconTexture(item, icon)
-    local border = SkinBase.SkinIcon(icon)
-    if border then SkinBase.SetFrameData(border, "chromeRadius", 4) end
+    local border = SkinBase.SkinIcon(icon, { parent = item, nativeMask = item.CircleMask, radius = 4 })
     if border then
         local quality
         if display.itemLink and display.GetItemInfo then

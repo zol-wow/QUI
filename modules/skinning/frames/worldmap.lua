@@ -115,7 +115,7 @@ local function StyleNavButton(button)
     HideArt(button.arrowDown)
     HideArt(button.selected)
     if button.MenuArrowButton then
-        SkinBase.SkinDropdown(button.MenuArrowButton, { skinArrow = true, font = false })
+        SkinBase.SkinDropdown(button.MenuArrowButton, { centerArrow = true })
         HideArt(button.MenuArrowButton.Art)
         local backdrop = SkinBase.GetBackdrop(button.MenuArrowButton)
         if backdrop then backdrop:Hide() end
@@ -157,7 +157,7 @@ local function StyleQuestHeaderText(frame)
         size = 13, color = { 0.94, 0.94, 0.94, 1 },
         highlightColor = { 1, 1, 1, 1 }, disabledColor = { 0.75, 0.75, 0.75, 1 },
     })
-    SkinBase.SkinFontString(frame.Text, { size = 13, color = { 0.94, 0.94, 0.94, 1 } })
+    SkinBase.SkinSectionHeader(frame.ButtonText or frame.Text, { size = 13, color = { 0.94, 0.94, 0.94, 1 } })
     SkinBase.SkinFontString(frame.Progress, { size = 11, color = { 0.82, 0.82, 0.82, 1 } })
 end
 
@@ -171,6 +171,7 @@ local function StyleQuestHeader(frame)
     if frame.GetHighlightTexture then HideArt(frame:GetHighlightTexture()) end
     RoundSurface(frame, 5, 1, "ROW")
     StyleQuestHeaderText(frame)
+    SkinBase.SkinHeaderToggle(frame)
     if not SkinBase.GetFrameData(frame, "mapQuestHeaderTextHooks") then
         for _, method in ipairs({ "UpdateTitle", "CheckHighlightTitle", "UpdateProgress" }) do
             if type(frame[method]) == "function" then hooksecurefunc(frame, method, StyleQuestHeaderText) end
@@ -490,19 +491,15 @@ local function StyleActivityControl(overlay)
     local label = SkinBase.GetFrameData(overlay, "mapActivityLabel")
     if not label then
         label = overlay:CreateFontString(nil, "OVERLAY")
-        label:SetJustifyH("LEFT")
         SkinBase.SetFrameData(overlay, "mapActivityLabel", label)
     end
-    label:ClearAllPoints()
-    label:SetPoint("LEFT", overlay, "LEFT", overlay.selectedBounty and 38 or 12, 0)
-    label:SetPoint("RIGHT", overlay, "RIGHT", -38, 0)
+    SkinBase.InsetLabel(label, overlay, overlay.selectedBounty and 38 or 12, 38, "LEFT")
     local faction = overlay.selectedBounty and C_Reputation and C_Reputation.GetFactionDataByID
         and C_Reputation.GetFactionDataByID(overlay.selectedBounty.factionID)
     SkinBase.SkinFontString(label, { size = 12, color = { 0.9, 0.9, 0.9, 1 } })
     label:SetText(faction and faction.name or _G.FACTION or "Faction")
     local dropdown = overlay.BountyDropdown
-    SkinBase.StripTextures(dropdown)
-    SkinIconControl(dropdown, ">")
+    SkinBase.SkinDropdown(dropdown, { centerArrow = true })
     dropdown:SetSize(28, 28)
     dropdown:ClearAllPoints()
     dropdown:SetPoint("RIGHT", overlay, "RIGHT", -4, 0)

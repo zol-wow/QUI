@@ -13,7 +13,6 @@ end
 local RefreshBackdropColors = SkinBase.RefreshFrameBackdropColors
 local WHITE_TEXT_COLOR = { 1, 1, 1, 1 }
 
-local columnDisplayHooked = false
 local legacyAllAssistHooked = false
 
 local function HookListRows(scrollBox, depth)
@@ -50,9 +49,9 @@ local function SkinSocialRow(row, depth)
     if invite then
         if not invite:GetFontString() then
             local label = invite:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            label:SetPoint("CENTER")
             label:SetText("+")
             invite:SetFontString(label)
+            SkinBase.SetFrameData(invite, "socialPlus", label)
         end
         SkinBase.SkinButton(invite, { radius = 3 })
         SkinBase.RefreshWidget(invite)
@@ -62,7 +61,15 @@ local function SkinSocialRow(row, depth)
             backdrop:ClearAllPoints()
             backdrop:SetSize(20, 20)
             backdrop:SetPoint("CENTER", invite, "CENTER")
+            local plus = SkinBase.GetFrameData(invite, "socialPlus")
+            if plus then
+                SkinBase.CenterButtonGlyph(invite, plus, "+")
+            end
         end
+    end
+    if row.CollapseButton and row.ButtonText then
+        SkinBase.SkinSectionHeader(row.ButtonText, { fontOnly = true })
+        SkinBase.SkinHeaderToggle(row)
     end
     SkinBase.LockPooledRowText(row, depth or 3)
 end
@@ -73,6 +80,21 @@ local function SkinSocialList(frame, depth, async)
         local options
         if not async then options = { sync = true } end
         SkinBase.HookScrollBoxAcquired(frame.ScrollBox, function(row)
+            if not row then return end
+            local friends = frame == _G.FriendsListFrame
+            local recent = _G.RecentAlliesFrame and frame == _G.RecentAlliesFrame.List
+            if (friends or recent) and row.GetElementData then
+                local data = row:GetElementData()
+                if type(data) == "table" and ((recent and data.isDivider) or
+                    (friends and _G.FRIENDS_BUTTON_TYPE_DIVIDER and data.buttonType == _G.FRIENDS_BUTTON_TYPE_DIVIDER)) then
+                    SkinBase.SkinDividerFrame(row, false, { inset = 8, scrollRow = true })
+                    return
+                end
+            end
+            if friends and row.BG and row.RightArrow and row.DownArrow then
+                SkinBase.ClampTextureHidden(row.BG, true)
+                SkinBase.SkinSectionHeader(row:GetFontString(), { fontOnly = true })
+            end
             SkinSocialRow(row, depth)
         end, options or nil)
         SkinBase.SetFrameData(frame.ScrollBox, "qSocialRowsHooked", true)
@@ -90,12 +112,11 @@ local function SkinButtons(...)
     local fontOptions = {
         size = fontSize,
         color = WHITE_TEXT_COLOR,
-        disabledColor = WHITE_TEXT_COLOR,
     }
     for index = 1, select("#", ...) do
         local button = select(index, ...)
         if button then
-            SkinBase.SkinButton(button, { disabledFontColor = WHITE_TEXT_COLOR })
+            SkinBase.SkinButton(button, { fontColor = WHITE_TEXT_COLOR })
             SkinBase.ApplyButtonFontObjects(button, fontOptions)
         end
     end
@@ -114,13 +135,7 @@ end
 
 local function SkinAllAssistCheckBox(check)
     if not check then return end
-    SkinBase.SkinCheckBox(check)
-    local backdrop = SkinBase.GetBackdrop(check)
-    if backdrop then
-        backdrop:ClearAllPoints()
-        backdrop:SetPoint("TOPLEFT", check, "TOPLEFT", 4, -4)
-        backdrop:SetPoint("BOTTOMRIGHT", check, "BOTTOMRIGHT", -4, 4)
-    end
+    SkinBase.SkinCheckBox(check, { inset = 4 })
     if type(check.UpdateAvailable) == "function"
         and not SkinBase.GetFrameData(check, "qSocialAllAssistHooked") then
         hooksecurefunc(check, "UpdateAvailable", RefreshAllAssistLabel)
@@ -294,6 +309,7 @@ local function SkinLegacyFriendsContents(frame)
     end
     SkinRecruitAFriend(_G.RecruitAFriendFrame)
     SkinSocialList(_G.FriendsListFrame, 4)
+    if _G.FriendsFriendsFrame then SkinBase.SkinTrimScrollBar(_G.FriendsFriendsFrame.ScrollBar) end
     SkinButtons(_G.FriendsFrameAddFriendButton, _G.FriendsFrameSendMessageButton)
 
     local header = frame.FriendsTabHeader or _G.FriendsTabHeader
@@ -318,19 +334,18 @@ local function SkinLegacyFriendsContents(frame)
         end
         for _, i in ipairs({ 1, 3, 4 }) do
             local h = _G["WhoFrameColumnHeader" .. i]
-            if h then SkinBase.SkinButton(h) end
+            SkinBase.SkinColumnHeader(h)
         end
         SkinBase.StripTextures(_G.WhoFrameColumnHeader2)
         local dropdown = _G.WhoFrameDropdown
         if dropdown then
-            SkinBase.SkinDropdown(dropdown, { skinArrow = true })
-            SkinBase.ClampTextureHidden(dropdown.TabHighlight)
             local header = _G.WhoFrameColumnHeader2
             if header and dropdown.ClearAllPoints and dropdown.SetPoint then
                 dropdown:ClearAllPoints()
                 dropdown:SetPoint("TOPLEFT", header, "TOPLEFT", 0, 0)
                 dropdown:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
             end
+            SkinBase.SkinColumnHeader(dropdown, true)
         end
         local totals = _G.WhoFrameTotals or (whoFrame.WhoFrameListInset and whoFrame.WhoFrameListInset.WhoFrameTotals)
         if totals then SkinBase.SkinFontString(totals, { color = { 0.9, 0.9, 0.9, 1 } }) end
@@ -339,17 +354,9 @@ local function SkinLegacyFriendsContents(frame)
 
     local whoSearch = _G.WhoFrameEditBox
     SkinBase.SkinEditBox(whoSearch)
-    if whoSearch and whoSearch.searchIcon and whoSearch.searchIcon.SetAlpha then
-        whoSearch.searchIcon:SetAlpha(1)
-    end
-    SkinBase.SkinEditBox(_G.AddFriendNameEditBox)
     local status = _G.FriendsFrameStatusDropdown
     SkinBase.SkinDropdown(status, { skinArrow = true })
-    if status and status.Text then
-        status.Text:ClearAllPoints()
-        status.Text:SetPoint("LEFT", status, "LEFT", 6, 0)
-        status.Text:SetPoint("RIGHT", status, "RIGHT", -20, 0)
-    end
+    if status then SkinBase.InsetLabel(status.Text, status, 6, 20, "LEFT") end
 
     local quickJoin = _G.QuickJoinFrame
     if quickJoin then
@@ -434,23 +441,33 @@ local function SkinForeverSocialTabs(frame)
     end
 end
 
-local function SkinForeverAddFriend()
-    if not (ns.Client and ns.Client.isForever) then return end
+local function SkinAddFriend()
     if not IsSettingEnabled("skinFriends") then return false end
+    local invite = _G.BattleNetInviteFrame
+    if invite then
+        SkinBase.SkinDialog(invite, { actions = { "SendButton", "CancelButton" } })
+        SkinBase.SkinFrameText(invite)
+    end
     local frame = _G.AddFriendFrame
     if not frame then return end
-    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinForeverAddFriend) then
+    if SkinBase.DeferUntilShown and SkinBase.DeferUntilShown(frame, SkinAddFriend) then
         return
     end
-    SkinSideWindow(frame)
-    if frame.Border then SkinBase.StripTextures(frame.Border) end
     local info = frame.InfoFrame
     local entry = frame.EntryFrame
     local controls = entry and entry.EditBoxContainer
-    SkinBase.SkinButton(info and info.OkayButton)
-    SkinBase.SkinButton(controls and controls.AcceptButton)
-    SkinBase.SkinButton(controls and controls.CancelButton)
-    SkinBase.SkinEditBox(controls and controls.NameEditBox)
+    SkinBase.SkinDialog(frame, { actionOwner = controls, actions = { "AcceptButton", "CancelButton" } })
+    SkinButtons(info and info.OkayButton)
+    SkinBase.SkinFrameText(info, { recurse = true })
+    SkinBase.SkinFrameText(entry, { recurse = true })
+    SkinBase.SkinFontString(entry and entry.TitleContainer and entry.TitleContainer.Title, { color = WHITE_TEXT_COLOR })
+    local edit = controls and controls.NameEditBox or _G.AddFriendNameEditBox
+    SkinBase.SkinEditBox(edit)
+    SkinBase.RefreshWidget(edit)
+    if not SkinBase.IsSkinned(frame) then
+        frame:HookScript("OnShow", SkinAddFriend)
+        SkinBase.MarkSkinned(frame)
+    end
 end
 
 local function SkinSocialUI()
@@ -534,7 +551,7 @@ local function SkinSocial()
     SkinRecruitRecruitmentDialog()
     SkinFriends()
     SkinSocialUI()
-    SkinForeverAddFriend()
+    SkinAddFriend()
 end
 
 local function RefreshFriends()
@@ -542,7 +559,7 @@ local function RefreshFriends()
     RefreshBackdropColors(_G.SocialUIFrame)
     RefreshBackdropColors(_G.RecruitAFriendRewardsFrame)
     RefreshBackdropColors(_G.RecruitAFriendRecruitmentFrame)
-    RefreshBackdropColors(_G.AddFriendFrame)
+    SkinAddFriend()
 end
 _G.QUI_RefreshFriendsColors = RefreshFriends
 local friendsRefreshDef = {
@@ -672,9 +689,7 @@ local function SkinCommunityDialog(frame)
         end
     end
     for _, check in ipairs(frame.GuildNewsFilterButtons or {}) do
-        SkinBase.SkinCheckBox(check)
-        local backdrop = SkinBase.GetBackdrop(check)
-        if backdrop then SkinBase.SetInsetPixelPoints(backdrop, check, 6) end
+        SkinBase.SkinCheckBox(check, { insetPixels = 6 })
         SkinBase.SkinFontString(check.Text, { color = WHITE_TEXT_COLOR })
     end
 end
@@ -684,7 +699,7 @@ local function SkinCommunityTab(tab)
     SkinBase.TrackCheckedTab(tab)
     SkinBase.SkinButton(tab, { strip = true, font = false, belowChildren = true })
     if tab.Icon then
-        tab.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        SkinBase.CropIcon(tab.Icon)
         tab.Icon:SetAlpha(1)
         SkinBase.RoundIconTexture(tab, tab.Icon)
     end
@@ -732,23 +747,18 @@ end
 
 local function SkinCommunityJoinDialog(frame)
     if not frame then return end
-    SkinBase.StripTextures(frame.BG)
-    SkinBase.KillNineSlice(frame.BG and frame.BG.NineSlice, true)
-    local sr, sg, sb, sa = SkinBase.GetWindowColors()
-    local r, g, b = SkinBase.GetDepthColor("POPUP")
-    SkinBase.CreateBackdrop(frame, sr, sg, sb, sa, r, g, b, 1, 8)
-    SkinButtons(frame.Apply, frame.Cancel)
+    SkinBase.SkinDialog(frame, { depth = "POPUP", bgAlpha = 1, actions = { "Apply", "Cancel" } })
     for _, key in ipairs({ "DialogLabel", "ClubName", "ClubDescription", "ClubDescription2",
         "ErrorDescription", "RecruitingSpecDescriptions" }) do
         SkinBase.SkinFontString(frame[key], { fontOnly = true })
     end
     local message = frame.MessageFrame
     if message then
-        SkinBase.SkinEditBox(message, { font = false })
+        local scroll = message.MessageScroll
+        SkinBase.SkinEditBox(message, { font = false, input = scroll and scroll.EditBox })
         for _, key in ipairs({ "TopLeft", "TopRight", "Top", "BottomLeft", "BottomRight", "Bottom", "Left", "Right", "Middle" }) do
             SkinBase.ClampTextureHidden(message[key], true)
         end
-        local scroll = message.MessageScroll
         SkinBase.StripTextures(scroll)
         SkinBase.KillNineSlice(scroll and scroll.NineSlice, true)
         SkinBase.SkinTrimScrollBar(scroll and scroll.ScrollBar)
@@ -760,9 +770,8 @@ local function SkinCommunityJoinDialog(frame)
             SkinBase.ClampTextureHidden(row.Checkbox:GetNormalTexture(), true)
             local backdrop = SkinBase.GetBackdrop(row.Checkbox)
             if backdrop then
-                SkinBase.SetFrameData(backdrop, "chromeRadius", 3)
                 SkinBase.SetInsetPixelPoints(backdrop, row.Checkbox, 12)
-                SkinBase.ApplyPixelBackdrop(backdrop, 1, true, true)
+                SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
                 backdrop:Show()
             end
             SkinBase.SkinFontString(row.SpecName, { fontOnly = true })
@@ -796,7 +805,6 @@ local function SkinCommunityFinder(finder)
         end
         if options.SearchBox then options.SearchBox:SetHeight(24) end
         SkinBase.SkinEditBox(options.SearchBox)
-        if options.SearchBox and options.SearchBox.searchIcon then options.SearchBox.searchIcon:SetAlpha(1) end
         SkinButtons(options.Search)
         if options.Search and options.SearchBox then
             options.Search:ClearAllPoints()
@@ -805,9 +813,7 @@ local function SkinCommunityFinder(finder)
         end
         for _, key in ipairs({ "TankRoleFrame", "HealerRoleFrame", "DpsRoleFrame" }) do
             local check = options[key] and options[key].Checkbox
-            SkinBase.SkinCheckBox(check)
-            local backdrop = SkinBase.GetBackdrop(check)
-            if backdrop then SkinBase.SetInsetPixelPoints(backdrop, check, 6) end
+            SkinBase.SkinCheckBox(check, { insetPixels = 6 })
         end
     end
     for _, key in ipairs({ "GuildCards", "CommunityCards", "PendingGuildCards", "PendingCommunityCards" }) do
@@ -861,6 +867,18 @@ local function LayoutCommunityChat(frame)
     end
 end
 
+local function StyleCommunityColumns(display)
+    if not display or not display.columnHeaders then return end
+    for header in display.columnHeaders:EnumerateActive() do
+        SkinBase.SkinColumnHeader(header)
+    end
+    -- Existing frames have already copied the mixin when this addon loads.
+    if not SkinBase.GetFrameData(display, "qColumnsHooked") then
+        hooksecurefunc(display, "LayoutColumns", StyleCommunityColumns)
+        SkinBase.SetFrameData(display, "qColumnsHooked", true)
+    end
+end
+
 local function SkinCommunitiesContents(frame)
     if not frame or not IsSettingEnabled("skinCommunities") then return end
     StyleCommunitiesTitle(frame)
@@ -873,9 +891,10 @@ local function SkinCommunitiesContents(frame)
             SkinBase.SkinButton(button, { strip = true, font = false })
             if button and not SkinBase.GetFrameData(button, "qCommunitySizingGlyph") then
                 local text = button:CreateFontString(nil, "OVERLAY")
-                text:SetPoint("CENTER")
                 SkinBase.SkinFontString(text, { size = 14, color = { 0.9, 0.9, 0.9, 1 } })
-                text:SetText(key == "MaximizeButton" and "+" or "-")
+                local symbol = key == "MaximizeButton" and "+" or "-"
+                text:SetText(symbol)
+                SkinBase.CenterButtonGlyph(button, text, symbol)
                 SkinBase.SetFrameData(button, "qCommunitySizingGlyph", text)
             end
         end
@@ -904,12 +923,11 @@ local function SkinCommunitiesContents(frame)
                 SkinBase.KillNineSlice(pane.InsetFrame.NineSlice, true)
             end
             SkinBase.SkinTrimScrollBar(pane.ScrollBar)
-            SkinBase.SkinCheckBox(pane.ShowOfflineButton)
             local check = pane.ShowOfflineButton
-            local backdrop = check and SkinBase.GetBackdrop(check)
-            if backdrop then SkinBase.SetInsetPixelPoints(backdrop, check, 6) end
+            SkinBase.SkinCheckBox(check, { insetPixels = 6 })
             SkinBase.SkinFontString(check and check.Text, { color = WHITE_TEXT_COLOR })
             SkinBase.StripTextures(pane.ColumnDisplay)
+            StyleCommunityColumns(pane.ColumnDisplay)
         end
     end
     for _, key in ipairs({ "ChatTab", "RosterTab", "GuildBenefitsTab", "GuildInfoTab" }) do
@@ -926,6 +944,33 @@ local function SkinCommunitiesContents(frame)
     SkinCommunityDialog(_G.CommunitiesGuildLogFrame)
     SkinCommunityDialog(_G.CommunitiesGuildTextEditFrame)
     SkinCommunityDialog(_G.CommunitiesGuildNewsFiltersFrame)
+    local warning = frame.ClubFinderInvitationFrame and frame.ClubFinderInvitationFrame.WarningDialog
+    if warning then
+        SkinBase.SkinDialog(warning, { actions = { "Accept", "Cancel" } })
+        SkinBase.SkinFontString(warning.DialogLabel)
+    end
+    for _, key in ipairs({ "EditStreamDialog", "RecruitmentDialog" }) do
+        if frame[key] then
+            SkinBase.SkinDialog(frame[key], { actions = { "Accept", "Cancel", "Delete" } })
+            SkinBase.SkinFrameText(frame[key])
+        end
+    end
+    local tickets = _G.CommunitiesTicketManagerDialog
+    if tickets then
+        SkinBase.SkinDialog(tickets, { strip = true, actions = { "LinkToChat", "Copy", "GenerateLinkButton", "Close" } })
+        SkinBase.SkinFrameText(tickets)
+    end
+    SkinBase.SkinEditBox(frame.EditStreamDialog and frame.EditStreamDialog.NameEdit)
+    local minimum = frame.RecruitmentDialog and frame.RecruitmentDialog.MinIlvlOnly
+    SkinBase.SkinEditBox(minimum and minimum.EditBox)
+    local settings = _G.CommunitiesSettingsDialog
+    if settings then
+        SkinBase.SkinDialog(settings, { actions = { "Accept", "Cancel", "Delete", "ChangeAvatarButton" } })
+        SkinBase.SkinFrameText(settings)
+        SkinBase.SkinEditBox(settings.NameEdit)
+        SkinBase.SkinEditBox(settings.ShortNameEdit)
+        SkinBase.SkinEditBox(settings.MinIlvlOnly and settings.MinIlvlOnly.EditBox)
+    end
     SkinButtons(frame.InviteButton, frame.GuildLogButton)
     SkinBase.SkinEditBox(frame.ChatEditBox)
     LayoutCommunityChat(frame)
@@ -964,14 +1009,11 @@ local function SkinCommunities()
     if frame.GuildMemberDetailFrame then
         SkinBase.ApplyButtonFontObjectsDeep(frame.GuildMemberDetailFrame, 3)
     end
-    if not columnDisplayHooked and _G.ColumnDisplayMixin and _G.ColumnDisplayMixin.LayoutColumns then
-        hooksecurefunc(_G.ColumnDisplayMixin, "LayoutColumns", function(self)
-            if SkinBase.ApplyButtonFontObjectsDeep then
-                SkinBase.ApplyButtonFontObjectsDeep(self, 1)
-            end
-        end)
-        columnDisplayHooked = true
-    end
+    local manager = _G.CommunitiesTicketManagerDialog and _G.CommunitiesTicketManagerDialog.InviteManager
+    StyleCommunityColumns(manager and manager.ColumnDisplay)
+    if manager then SkinBase.SkinTrimScrollBar(manager.ScrollBar) end
+    local picker = _G.CommunitiesAvatarPickerDialog
+    if picker then SkinBase.SkinTrimScrollBar(picker.ScrollBar) end
     LockGuildNameAlertText(frame)
     SkinCommunitiesContents(frame)
     if type(frame.SetTitle) == "function" then hooksecurefunc(frame, "SetTitle", StyleCommunitiesTitle) end
@@ -1027,6 +1069,4 @@ for _, addon in ipairs({
     SkinBase.OnAddOnLoaded(addon, SkinSocial, 0)
 end
 SkinBase.OnAddOnLoaded("Blizzard_Communities",  SkinCommunities, 0)
-if ns.Client and ns.Client.isForever then
-    SkinBase.OnAddOnLoaded("Blizzard_AddFriend", SkinForeverAddFriend, 0)
-end
+SkinBase.OnAddOnLoaded("Blizzard_AddFriend", SkinAddFriend, 0)

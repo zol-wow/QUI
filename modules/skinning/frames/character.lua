@@ -4,13 +4,7 @@ local Helpers = ns.Helpers
 local SkinBase = ns.SkinBase
 local UIKit = ns.UIKit
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local GetCore = ns.Helpers.GetCore
 
@@ -107,14 +101,12 @@ end
 
 local function SkinEntryHeader(child, fontPath, sr, sg, sb)
     if child.Name then
-        CJKFont(child.Name, fontPath, 13, "")
-        child.Name:SetTextColor(GetTextAccent())
+        SkinBase.SkinSectionHeader(child.Name, { font = fontPath, size = 13, outline = "", color = { sr, sg, sb, 1 } })
     end
 
-    if child.Left then child.Left:SetAlpha(0) end
-    if child.Middle then child.Middle:SetAlpha(0) end
-    if child.HighlightLeft then child.HighlightLeft:SetAlpha(0) end
-    if child.HighlightMiddle then child.HighlightMiddle:SetAlpha(0) end
+    for _, key in ipairs({ "Left", "Middle", "Right", "HighlightLeft", "HighlightMiddle", "HighlightRight" }) do
+        SkinBase.ClampTextureHidden(child[key], true)
+    end
 
     if child.SetTitleColor and CreateColor then
         local titleColor = CreateColor(sr, sg, sb, 1)
@@ -123,20 +115,15 @@ local function SkinEntryHeader(child, fontPath, sr, sg, sb)
         if child.CheckHighlightTitle then child:CheckHighlightTitle() end
     end
 
-    local function UpdateCollapseIcon(texture, atlas)
-        if not atlas or atlas == "Options_ListExpand_Right" or atlas == "Options_ListExpand_Right_Expanded" then
-            if child.IsCollapsed and child:IsCollapsed() then
-                texture:SetAtlas("Soulbinds_Collection_CategoryHeader_Expand", true)
-            else
-                texture:SetAtlas("Soulbinds_Collection_CategoryHeader_Collapse", true)
-            end
-        end
+    local glyph = child:CreateFontString(nil, "OVERLAY")
+    SkinBase.SkinFontString(glyph, { size = 14 })
+    local function UpdateCollapseIcon()
+        local symbol = child.IsCollapsed and child:IsCollapsed() and "+" or "−"
+        glyph:SetText(symbol)
+        SkinBase.CenterButtonGlyph(child.Right, glyph, symbol)
     end
-
-    UpdateCollapseIcon(child.Right)
-    UpdateCollapseIcon(child.HighlightRight)
+    UpdateCollapseIcon()
     hooksecurefunc(child.Right, "SetAtlas", UpdateCollapseIcon)
-    hooksecurefunc(child.HighlightRight, "SetAtlas", UpdateCollapseIcon)
 end
 
 local function SkinToggleCollapseButton(button)
@@ -146,13 +133,14 @@ local function SkinToggleCollapseButton(button)
     local backdrop = SkinBase.GetBackdrop(button)
     if backdrop then SkinBase.ApplyChromeBackdrop(backdrop, { radius = 4 }) end
     local glyph = button:CreateFontString(nil, "OVERLAY")
-    glyph:SetPoint("CENTER", button, "CENTER", 0, 0)
     SkinBase.SkinFontString(glyph, { size = 14 })
     SkinBase.SetFrameData(button, "characterCollapseGlyph", glyph)
     local function UpdateToggleButton(owner)
         local header = owner.GetHeader and owner:GetHeader()
         if not header then return end
-        glyph:SetText(header:IsCollapsed() and "+" or "−")
+        local symbol = header:IsCollapsed() and "+" or "−"
+        glyph:SetText(symbol)
+        SkinBase.CenterButtonGlyph(button, glyph, symbol)
     end
     hooksecurefunc(button, "RefreshIcon", UpdateToggleButton)
     UpdateToggleButton(button)
@@ -211,6 +199,8 @@ local function SkinReputationEntry(child)
         SkinForeverCharacterDecorations(child, 2)
         return
     end
+    local ReputationBar = child.Content and child.Content.ReputationBar
+    if ReputationBar then SkinBase.StyleBarFill(ReputationBar) end
     if skinnedEntries[child] then return end
 
     local sr, sg, sb, sa = GetWindowColors()
@@ -220,19 +210,7 @@ local function SkinReputationEntry(child)
         SkinEntryHeader(child, fontPath, GetTextAccent())
     end
 
-    local ReputationBar = child.Content and child.Content.ReputationBar
     if ReputationBar then
-        if ReputationBar.SetStatusBarTexture then
-            ns.Helpers.ApplyBarStyle(ReputationBar, "Interface\\Buttons\\WHITE8x8")
-            UIKit.DisablePixelSnap(ReputationBar)
-        elseif ReputationBar.Fill then
-            Helpers.ApplyTextureStyle(ReputationBar, ReputationBar.Fill, "Interface\\Buttons\\WHITE8x8")
-            UIKit.DisablePixelSnap(ReputationBar.Fill)
-        end
-
-        local fill = ReputationBar.GetStatusBarTexture and ReputationBar:GetStatusBarTexture() or ReputationBar.Fill
-        SkinBase.RoundBarTexture(ReputationBar, fill)
-
         if ReputationBar.LeftTexture then
             ReputationBar.LeftTexture:SetTexture(nil)
             ReputationBar.LeftTexture:Hide()
@@ -283,18 +261,10 @@ local function SkinCurrencyEntry(child)
 
     local CurrencyIcon = child.Content and child.Content.CurrencyIcon
     if CurrencyIcon then
-        CurrencyIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        Helpers.ApplyIconStyle(CurrencyIcon:GetParent(), CurrencyIcon)
-
-        if not iconBorders[CurrencyIcon] then
-            local border = CreateFrame("Frame", nil, CurrencyIcon:GetParent(), "BackdropTemplate")
-            local drawLayer = CurrencyIcon.GetDrawLayer and CurrencyIcon:GetDrawLayer()
-            border:SetFrameLevel((drawLayer == "OVERLAY") and child:GetFrameLevel() + 2 or child:GetFrameLevel() + 1)
-            SetExpandedPixelPoints(border, CurrencyIcon, 1)
-            SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false, borderColor = { sr, sg, sb, 1 } })
-            SkinBase.RoundIconTexture(CurrencyIcon:GetParent(), CurrencyIcon)
-            iconBorders[CurrencyIcon] = border
-        end
+        -- Leave room for the shared stroke between tightly stacked currency rows.
+        iconBorders[CurrencyIcon] = SkinBase.SkinIcon(CurrencyIcon, {
+            size = 16, radius = 4, border = { sr, sg, sb, 1 },
+        })
     end
 
     if child.Content then
@@ -333,12 +303,7 @@ local function SkinReputationDetailFrame()
         for _, key in ipairs({ "AtWarCheckbox", "MakeInactiveCheckbox", "WatchFactionCheckbox" }) do
             local check = detail[key]
             if check then
-                SkinBase.SkinCheckBox(check)
-                local backdrop = SkinBase.GetBackdrop(check)
-                if backdrop then
-                    SkinBase.SetInsetPixelPoints(backdrop, check, 6)
-                    SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-                end
+                SkinBase.SkinCheckBox(check, { insetPixels = 6 })
                 SkinBase.SkinFontString(check.Label, { size = 11, fontOnly = true })
             end
         end
@@ -387,12 +352,7 @@ local function SkinTokenFramePopup()
         for _, key in ipairs({ "InactiveCheckbox", "BackpackCheckbox" }) do
             local check = popup[key]
             if check then
-                SkinBase.SkinCheckBox(check)
-                local backdrop = SkinBase.GetBackdrop(check)
-                if backdrop then
-                    SkinBase.SetInsetPixelPoints(backdrop, check, 6)
-                    SkinBase.ApplyChromeBackdrop(backdrop, { radius = 3, withBackground = true })
-                end
+                SkinBase.SkinCheckBox(check, { insetPixels = 6 })
                 SkinBase.SkinFontString(check.Text or check.Label, { size = 11, fontOnly = true })
             end
         end
@@ -407,7 +367,7 @@ local function StyleCurrencyLogRow(row)
     SkinBase.StripTextures(row.BackgroundHighlight)
     if row.CurrencyIcon then
         row.CurrencyIcon:SetAlpha(1)
-        row.CurrencyIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        SkinBase.CropIcon(row.CurrencyIcon)
         SkinBase.RoundIconTexture(row, row.CurrencyIcon)
     end
     if row.Arrow then row.Arrow:SetAlpha(1) end
@@ -548,7 +508,7 @@ local function SetupCharacterFrameSkinning()
             hooksecurefunc(_G.TokenEntryMixin, "Initialize", function(self)
                 if not IsSkinningEnabled() then return end
                 local icon = self.Content and self.Content.CurrencyIcon
-                if icon then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+                if icon then SkinBase.CropIcon(icon) end
             end)
             SkinBase.SetFrameData(TokenFrame, "qTokenIconHooked", true)
         end
@@ -716,14 +676,7 @@ local function SkinEquipmentSetEntry(entry)
     local sr, sg, sb = GetWindowColors()
 
     if entry.icon and not iconBorders[entry.icon] then
-        entry.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        Helpers.ApplyIconStyle(entry, entry.icon)
-        SkinBase.RoundIconTexture(entry, entry.icon)
-        local border = CreateFrame("Frame", nil, entry, "BackdropTemplate")
-        SkinBase.UsePhysicalPixelScale(border)
-        SetExpandedPixelPoints(border, entry.icon, 1)
-        SkinBase.ApplyChromeBackdrop(border, { radius = 3, withBackground = false, borderColor = { sr, sg, sb, 1 } })
-        iconBorders[entry.icon] = border
+        iconBorders[entry.icon] = SkinBase.SkinIcon(entry.icon, { parent = entry, radius = 3, border = { sr, sg, sb, 1 } })
     end
 
     HookRowHover(entry)
@@ -763,7 +716,7 @@ local function SkinEquipmentManager()
             local owner = GetChrome()
             if not IsSkinningEnabled() and not (owner and owner.GetOwnership().enhancement) then return end
             SkinEquipmentSetEntry(button)
-            if button.icon then button.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+            if button.icon then SkinBase.CropIcon(button.icon) end
         end)
         SkinBase.SetFrameData(pane, "qEquipInitHooked", true)
     end
@@ -821,8 +774,7 @@ local function SkinTitleEntry(button)
 
     if button.text then
         CJKFont(button.text, GetFontPath(), 12, "")
-        button.text:SetWordWrap(false)
-        button.text:SetMaxLines(1)
+        SkinBase.LayoutTitleRow(button)
     end
 
     HideTitleRowArt(button)

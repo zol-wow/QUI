@@ -205,10 +205,12 @@ local function StyleButton(button, prefix)
     SkinBase.SetFrameData(button, "systemPopupBorder", { sr, sg, sb, sa })
 
     SkinBase.ApplyButtonFontObjects(button, { size = FONT_SIZE })
+    SkinBase.HookButtonFeedback(button, true)
 
     if not SkinBase.GetFrameData(button, "systemPopupHooks") then
         SkinBase.SetFrameData(button, "systemPopupHooks", true)
         button:HookScript("OnEnter", function(self)
+            if self.IsEnabled and not self:IsEnabled() then return end
             local bd = SkinBase.GetBackdrop(self)
             local hoverBg = SkinBase.GetFrameData(self, "systemPopupHoverBg")
             local border = SkinBase.GetFrameData(self, "systemPopupBorder")
@@ -227,8 +229,11 @@ end
 local function StyleEditBox(editBox, prefix)
     if not editBox or IsForbidden(editBox) then return end
 
-    HideDecorativeTextures(editBox)
-    ApplyBackdrop(editBox, prefix, 0.02, 0.92, 4)
+    SkinBase.SkinEditBox(editBox, { font = false, getSettings = GetGeneralSettings,
+        prefix = prefix, bgBoost = 0.02, bgAlpha = 0.92 })
+    SkinBase.RefreshWidget(editBox)
+    local backdrop = SkinBase.GetBackdrop(editBox)
+    if backdrop then backdrop:SetFrameLevel(math.max(0, SafeFrameLevel(editBox) - 1)) end
 
     if editBox.GetFont then
         SkinBase.SkinFontString(editBox, { size = FONT_SIZE, color = { 0.92, 0.92, 0.92, 1 } })
@@ -260,29 +265,14 @@ local function StyleStaticItem(itemFrame)
     local normal = item.GetNormalTexture and item:GetNormalTexture()
     if normal ~= icon then SkinBase.ClampTextureHidden(normal, true) end
     ApplyBackdrop(item, "staticPopup", 0, nil, 4)
-    local border = SkinBase.SkinIcon(icon, { parent = item })
-    SkinBase.ApplyChromeBackdrop(border, { radius = 4, withBackground = false })
-    SkinBase.RoundIconTexture(item, icon)
+    local border = SkinBase.SkinIcon(icon, { parent = item, radius = 4 })
     local nativeBorder = item.IconBorder
-    SkinBase.HandleIconBorder(nativeBorder, border)
-    if nativeBorder and border then
-        local function reset()
-            if not StaticPopupsEnabled() or IsForbidden(itemFrame) or IsForbidden(item) then return end
+    SkinBase.HandleIconBorder(nativeBorder, border, {
+        defaultBorder = function()
             local r, g, b, a = GetColors("staticPopup")
-            SkinBase.SetBackdropColors(border, { r, g, b, a }, nil)
-        end
-        if not SkinBase.GetFrameData(nativeBorder, "systemPopupQualityHooked") then
-            hooksecurefunc(nativeBorder, "Hide", reset)
-            hooksecurefunc(nativeBorder, "SetShown", function(_, shown) if not shown then reset() end end)
-            SkinBase.SetFrameData(nativeBorder, "systemPopupQualityHooked", true)
-        end
-        if nativeBorder:IsShown() then
-            local r, g, b, a = nativeBorder:GetVertexColor()
-            SkinBase.SetBackdropColors(border, { r, g, b, a }, nil)
-        else
-            reset()
-        end
-    end
+            return { r, g, b, a }
+        end,
+    })
     if not SkinBase.GetFrameData(itemFrame, "systemPopupItemHooked") then
         for _, method in ipairs({ "DisplayInfo", "DisplayInfoFromStandardCallback" }) do
             if type(itemFrame[method]) == "function" then hooksecurefunc(itemFrame, method, StyleStaticItem) end
@@ -358,7 +348,8 @@ local function SkinStaticPopup(popup)
 
     if popup.ProgressBarFill then SkinBase.SetFrameData(popup.ProgressBarFill, "systemPopupOwned", true) end
     HideDecorativeTextures(popup)
-    ApplyBackdrop(popup, "staticPopup", 0, nil)
+    SkinBase.SkinDialog(popup, { settings = GetGeneralSettings(), prefix = "staticPopup",
+        belowChildren = true, noClose = true })
     StyleStaticProgress(popup)
     StyleStaticClose(popup)
     StyleStaticDropdown(popup)
@@ -430,6 +421,11 @@ end
 
 local function StyleMenuDecorations(frame, depth)
     if not frame or IsForbidden(frame) or depth < 0 then return end
+    if frame.ScrollBar then SkinBase.SkinTrimScrollBar(frame.ScrollBar) end
+    local slider = frame.Slider
+    if slider and slider.IsObjectType and slider:IsObjectType("Slider") and slider.NineSlice then
+        SkinBase.SkinSlider(slider)
+    end
     if frame.MinLevel and frame.MaxLevel then
         for _, key in ipairs({ "MinLevel", "MaxLevel" }) do
             local field = frame[key]
@@ -449,10 +445,7 @@ local function StyleMenuDecorations(frame, depth)
         for i = 1, frame:GetNumRegions() do
             local region = select(i, frame:GetRegions())
             if region and region.IsObjectType and region:IsObjectType("FontString") then
-                local r, g, b, a = region:GetTextColor()
-                if r > 0.9 and g > 0.65 and g < 0.95 and b < 0.2 then
-                    region:SetTextColor(0.9, 0.9, 0.9, a)
-                end
+                SkinBase.ApplyNormalTextColor(region, 0.9, 0.004)
             end
         end
     end

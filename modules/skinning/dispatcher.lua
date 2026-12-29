@@ -105,6 +105,9 @@ local BLIZZARD_ADDON_GATES = {
     Blizzard_WorldMap                     = "skinWorldMap",
     Blizzard_FlightMap                    = "skinFlightMap",
     Blizzard_Communities                  = "skinCommunities",
+    Blizzard_Calendar = function(profile)
+        return IsGeneralFlagOn(profile, "skinCalendar", IsGeneralFlagOn(profile, "skinFriends", false))
+    end,
     Blizzard_FriendsFrame                 = "skinFriends",
     Blizzard_SocialUI                     = "skinFriends",
     Blizzard_QuickJoin                    = "skinFriends",
@@ -173,6 +176,7 @@ local LOD_PANEL_ADDONS = {
     Blizzard_DelvesDifficultyPicker    = BLIZZARD_ADDON_GATES.Blizzard_DelvesDifficultyPicker,
     Blizzard_PlayerSpells              = BLIZZARD_ADDON_GATES.Blizzard_PlayerSpells,
     Blizzard_EncounterJournal          = BLIZZARD_ADDON_GATES.Blizzard_EncounterJournal,
+    Blizzard_Calendar                  = BLIZZARD_ADDON_GATES.Blizzard_Calendar,
     Blizzard_Collections               = BLIZZARD_ADDON_GATES.Blizzard_Collections,
     Blizzard_GuildBankUI               = BLIZZARD_ADDON_GATES.Blizzard_GuildBankUI,
     Blizzard_TrainerUI                 = BLIZZARD_ADDON_GATES.Blizzard_TrainerUI,

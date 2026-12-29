@@ -90,6 +90,10 @@ local function StyleAchievementSearch()
     if not frame or not IsSettingEnabled("skinAchievement") then return end
     local filters = frame.HeaderDetails and frame.HeaderDetails.Filters
     local search = filters and filters.SearchBox
+    if search and search.SearchProgressBar then
+        SkinBase.ClampTextureHidden(search.SearchProgressBar.bg, true)
+        SkinBase.SkinStatusBar(search.SearchProgressBar)
+    end
     local preview = search and search.SearchPreviewContainer
     if preview then
         StyleAchievementSearchSurface(preview)
@@ -244,8 +248,6 @@ local function StyleAchievementProgress(bar)
     if name then StyleAchievementHighlightFrame(_G[name .. "ButtonHighlight"], 4) end
     SkinBase.SkinStatusBar(bar)
     SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(bar), { radius = 6, withBackground = true })
-    local fill = bar:GetStatusBarTexture()
-    if fill then SkinBase.RoundBarTexture(bar, fill) end
     SkinBase.SkinFontString(name and _G[name .. "Title"], { size = 11, color = { 0.9, 0.9, 0.9, 1 } })
     SkinBase.SkinFontString(bar.Title, { size = 11, color = { 0.9, 0.9, 0.9, 1 } })
     SkinBase.SkinFontString(bar.Label, { size = 11, color = { 0.9, 0.9, 0.9, 1 } })
@@ -379,6 +381,11 @@ end
 
 local function RecolorObjectivesFrame(objectivesFrame)
     if not objectivesFrame then return end
+    if objectivesFrame.progressBars then
+        for _, bar in ipairs(objectivesFrame.progressBars) do
+            StyleAchievementProgress(bar)
+        end
+    end
     if objectivesFrame.criterias then
         for _, criteria in ipairs(objectivesFrame.criterias) do
             RelightDarkObjectiveText(criteria and criteria.Name)
@@ -544,16 +551,6 @@ end
 local function SkinAchievementBottomTabs()
     local tabs = SkinBase.CollectNumberedTabs("AchievementFrame", 3)
     SkinBase.SkinTabGroup(tabs, _G.AchievementFrame, { font = true, uniform = true, minWidth = 140, height = 28, dockBottom = true })
-    for _, tab in ipairs(tabs) do
-        local text = tab.Text or (tab.GetFontString and tab:GetFontString())
-        if text then
-            text:ClearAllPoints()
-            text:SetPoint("LEFT", tab, "LEFT", 10, 0)
-            text:SetPoint("RIGHT", tab, "RIGHT", -10, 0)
-            text:SetWidth(0)
-            text:SetJustifyH("CENTER")
-        end
-    end
 end
 
 local function SkinAchievement()

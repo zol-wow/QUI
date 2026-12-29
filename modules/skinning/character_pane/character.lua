@@ -7,13 +7,7 @@ local Helpers = ns.Helpers
 local QUICore = ns.Addon
 local UIKit = ns.UIKit
 
-local function CJKFont(fs, p, s, f)
-    if ns.Helpers and ns.Helpers.ApplyFontWithFallback then
-        ns.Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local function GeneralFontFace()
     return (ns.Helpers and ns.Helpers.GetGeneralFont and ns.Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
@@ -185,6 +179,13 @@ local function GetGlobalFont()
     return Helpers.GetGeneralFont()
 end
 
+local function GetSlotFonts(settings, inspect)
+    local font = GetGlobalFont()
+    local enchant = settings.enchantFont and ns.LSM and ns.LSM:Fetch("font", settings.enchantFont)
+    local size = inspect and (settings.inspectSlotTextSize or 12) or (settings.slotTextSize or 12)
+    return font, enchant or font, size
+end
+
 local sidebarTabBorders = Helpers.CreateStateTable()
 local sidebarTabHooked = Helpers.CreateStateTable()
 local sidebarTabBaseWidth = nil
@@ -224,7 +225,7 @@ local function SetSlotBorderPoints(borderFrame, slot)
     local skinBase = GetSkinBase()
     if skinBase and skinBase.UsePhysicalPixelScale then skinBase.UsePhysicalPixelScale(borderFrame) end
     if skinBase and skinBase.SetExpandedPixelPoints then
-        skinBase.SetExpandedPixelPoints(borderFrame, slot, 1)
+        skinBase.SetExpandedPixelPoints(borderFrame, slot, skinBase.ICON_BORDER_PX or 1)
         return
     end
 
@@ -242,7 +243,7 @@ local function ApplySlotPixelBackdrop(borderFrame, borderColor)
             withBackground = false,
             withInsets = false,
             borderColor = borderColor,
-            borderPixels = 1,
+            borderPixels = skinBase.ICON_BORDER_PX or 1,
         })
         return
     end
@@ -954,8 +955,6 @@ local function CreateSlotOverlay(slotFrame, slotInfo, unit)
     local settings = GetSettings()
     local scale = 1.0
 
-    local ITEM_LEVEL_FONT = math.floor(12 * scale)
-    local ENCHANT_FONT = math.floor(9 * scale)
     local ENCHANT_WIDTH_LEFT = math.floor(110 * scale)
     local ENCHANT_WIDTH_RIGHT = math.floor(75 * scale)
     local GEM_SIZE = math.floor(12 * scale)
@@ -967,21 +966,13 @@ local function CreateSlotOverlay(slotFrame, slotInfo, unit)
     overlay:SetClipsChildren(false)
     overlay.unit = overlayUnit
 
-    local slotFont = GetGlobalFont()
-    local slotTextSize
-    if IsInspectUnit(overlayUnit) then
-        slotTextSize = settings.inspectSlotTextSize or 12
-    else
-        slotTextSize = settings.slotTextSize or ENCHANT_FONT
-    end
+    local slotFont, enchantFont, slotTextSize = GetSlotFonts(settings, IsInspectUnit(overlayUnit))
     local TEXT_WIDTH = math.floor(140 * scale)
     local FONT_FLAGS = "OUTLINE"
 
     overlay.itemName = overlay:CreateFontString(nil, "OVERLAY")
     CJKFont(overlay.itemName, slotFont, slotTextSize, FONT_FLAGS)
     overlay.itemName:SetTextColor(1, 1, 1, 1)
-    overlay.itemName:SetWordWrap(false)
-    overlay.itemName:SetWidth(TEXT_WIDTH)
     if not IsInspectUnit(overlayUnit) then
         table.insert(trackedItemNameFonts, overlay.itemName)
     end
@@ -989,7 +980,6 @@ local function CreateSlotOverlay(slotFrame, slotInfo, unit)
     overlay.itemLevel = overlay:CreateFontString(nil, "OVERLAY")
     CJKFont(overlay.itemLevel, slotFont, slotTextSize, FONT_FLAGS)
     overlay.itemLevel:SetTextColor(1, 1, 1, 1)
-    overlay.itemLevel:SetWordWrap(false)
     if not IsInspectUnit(overlayUnit) then
         table.insert(trackedILvlFonts, overlay.itemLevel)
     end
@@ -1004,64 +994,35 @@ local function CreateSlotOverlay(slotFrame, slotInfo, unit)
         if classIsSecret then class = nil end
         local classColor = Helpers.GetClassColorTable(class)
         if classColor then
-            enchantColor = {classColor.r, classColor.g, classColor.b}
+            enchantColor = {ns.SkinBase.GetClassTextRGB(classColor)}
         else
             enchantColor = customEnchantColor or C.enchanted
         end
     else
         enchantColor = customEnchantColor or C.enchanted
     end
-    local enchantFont = slotFont
-    if settings.enchantFont and ns.LSM then
-        local enchantFontPath = ns.LSM:Fetch("font", settings.enchantFont)
-        if enchantFontPath then
-            enchantFont = enchantFontPath
-        end
-    end
     overlay.enchant = overlay:CreateFontString(nil, "OVERLAY")
     CJKFont(overlay.enchant, enchantFont, slotTextSize, FONT_FLAGS)
     overlay.enchant:SetTextColor(enchantColor[1], enchantColor[2], enchantColor[3], 1)
-    overlay.enchant:SetWordWrap(false)
-    overlay.enchant:SetWidth(TEXT_WIDTH)
     if not IsInspectUnit(overlayUnit) then
         table.insert(trackedEnchantFonts, overlay.enchant)
     end
 
-    if slotInfo.side == "left" then
-        overlay.itemName:SetPoint("TOPLEFT", overlay, "TOPRIGHT", 4, 2)
-        overlay.itemName:SetJustifyH("LEFT")
-        overlay.itemLevel:SetPoint("TOPLEFT", overlay.itemName, "BOTTOMLEFT", 0, -1)
-        overlay.itemLevel:SetJustifyH("LEFT")
-        overlay.enchant:SetPoint("TOPLEFT", overlay.itemLevel, "BOTTOMLEFT", 0, -1)
-        overlay.enchant:SetJustifyH("LEFT")
-    elseif slotInfo.side == "right" then
-        overlay.itemName:SetPoint("TOPRIGHT", overlay, "TOPLEFT", -4, 2)
-        overlay.itemName:SetJustifyH("RIGHT")
-        overlay.itemLevel:SetPoint("TOPRIGHT", overlay.itemName, "BOTTOMRIGHT", 0, -1)
-        overlay.itemLevel:SetJustifyH("RIGHT")
-        overlay.enchant:SetPoint("TOPRIGHT", overlay.itemLevel, "BOTTOMRIGHT", 0, -1)
-        overlay.enchant:SetJustifyH("RIGHT")
-    elseif slotInfo.id == INVSLOT_MAINHAND then
-        overlay.itemName:SetPoint("TOPRIGHT", overlay, "TOPLEFT", -4, 2)
-        overlay.itemName:SetJustifyH("RIGHT")
-        overlay.itemLevel:SetPoint("TOPRIGHT", overlay.itemName, "BOTTOMRIGHT", 0, -1)
-        overlay.itemLevel:SetJustifyH("RIGHT")
-        overlay.enchant:SetPoint("TOPRIGHT", overlay.itemLevel, "BOTTOMRIGHT", 0, -1)
-        overlay.enchant:SetJustifyH("RIGHT")
-    else
-        overlay.itemName:SetPoint("TOPLEFT", overlay, "TOPRIGHT", 4, 2)
-        overlay.itemName:SetJustifyH("LEFT")
-        overlay.itemLevel:SetPoint("TOPLEFT", overlay.itemName, "BOTTOMLEFT", 0, -1)
-        overlay.itemLevel:SetJustifyH("LEFT")
-        overlay.enchant:SetPoint("TOPLEFT", overlay.itemLevel, "BOTTOMLEFT", 0, -1)
-        overlay.enchant:SetJustifyH("LEFT")
+    local alignRight = slotInfo.side == "right" or (slotInfo.side ~= "left" and slotInfo.id == INVSLOT_MAINHAND)
+    local edge = alignRight and "RIGHT" or "LEFT"
+    for _, label in ipairs({ overlay.itemName, overlay.itemLevel, overlay.enchant }) do
+        UIKit.LayoutSingleLine(label, edge)
+        label:SetWidth(TEXT_WIDTH)
     end
+    overlay.itemName:SetPoint("TOP" .. edge, overlay, alignRight and "TOPLEFT" or "TOPRIGHT", alignRight and -4 or 4, 2)
+    overlay.itemLevel:SetPoint("TOP" .. edge, overlay.itemName, "BOTTOM" .. edge, 0, -1)
+    overlay.enchant:SetPoint("TOP" .. edge, overlay.itemLevel, "BOTTOM" .. edge, 0, -1)
 
     overlay.gems = {}
     for i = 1, 4 do
         local gem = overlay:CreateTexture(nil, "OVERLAY")
         gem:SetSize(GEM_SIZE, GEM_SIZE)
-        gem:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        UIKit.CropIcon(gem)
 
         if slotInfo.side == "left" then
             local yOffset = (i - 1) * (GEM_SIZE + GEM_SPACING)
@@ -1087,7 +1048,7 @@ local function CreateSlotOverlay(slotFrame, slotInfo, unit)
     overlay.durabilityBar:SetSize(3, slotFrame:GetHeight() - 4)
     overlay.durabilityBar:SetPoint("LEFT", overlay, "LEFT", 2, 0)
     overlay.durabilityBar:SetOrientation("VERTICAL")
-    ns.Helpers.ApplyBarStyle(overlay.durabilityBar, "Interface\\Buttons\\WHITE8X8")
+    GetSkinBase().StyleBarFill(overlay.durabilityBar)
     overlay.durabilityBar:SetMinMaxValues(0, 100)
     overlay.durabilityBar:SetStatusBarColor(0.2, 0.8, 0.2, 1)
     overlay.durabilityBar:Hide()
@@ -1207,7 +1168,7 @@ local function UpdateSlotOverlay(overlay, unit)
             if classIsSecret then class = nil end
             local classColor = Helpers.GetClassColorTable(class)
             if classColor then
-                enchantColor = {classColor.r, classColor.g, classColor.b}
+                enchantColor = {ns.SkinBase.GetClassTextRGB(classColor)}
             else
                 enchantColor = customEnchantColor or C.enchanted
             end
@@ -1444,7 +1405,7 @@ local function HideBlizzardDecorations()
 
         local iconTex = slot.icon or slot.Icon
         if iconTex and iconTex.SetTexCoord then
-            iconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            UIKit.CropIcon(iconTex)
             GetSkinBase().RoundIconTexture(slot, iconTex)
         end
 
@@ -1716,7 +1677,7 @@ local function ShowCenterILvlTooltip(self)
         overall, equipped, pvp = GetPlayerAverageItemLevels()
     end
 
-    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+    if not UIKit.BeginNativeTooltip(self, "ANCHOR_BOTTOMRIGHT") then return end
     GameTooltip:SetText(ns.L["Average Item Level"])
     GameTooltip:AddDoubleLine(ns.L["Equipped"], string.format("%.1f", equipped), 1, 1, 1, 1, 1, 1)
     GameTooltip:AddDoubleLine(ns.L["Overall"], string.format("%.1f", overall), 1, 1, 1, 1, 1, 1)
@@ -1742,13 +1703,13 @@ local function SetupTitleArea()
         local nameText = displayFrame:CreateFontString(nil, "OVERLAY")
         CJKFont(nameText, font, 12, "")
         nameText:SetPoint("TOPLEFT", displayFrame, "TOPLEFT", 0, 0)
-        nameText:SetJustifyH("LEFT")
+        ns.UIKit.LayoutSingleLine(nameText, "LEFT")
 
         local specOwner = ns.Client and ns.Client.isForever and displayFrame or CharacterFrame
         local specText = specOwner:CreateFontString(nil, "OVERLAY")
         CJKFont(specText, font, 12, "")
         specText:SetPoint("TOPRIGHT", CharacterFrame, "TOPRIGHT", -132, -10)
-        specText:SetJustifyH("RIGHT")
+        ns.UIKit.LayoutSingleLine(specText, "RIGHT")
 
         displayFrame.text = nameText
         displayFrame.specText = specText
@@ -1764,11 +1725,14 @@ local function SetupTitleArea()
         local centerText = centerFrame:CreateFontString(nil, "OVERLAY")
         CJKFont(centerText, font, 21, "OUTLINE")
         centerText:SetPoint("CENTER")
-        centerText:SetJustifyH("CENTER")
+        ns.UIKit.LayoutSingleLine(centerText, "CENTER")
+        local display = GetState(CharacterFrame).ilvlDisplay
+        display.text:SetPoint("TOPRIGHT", centerText, "TOPLEFT", -8, 0)
+        display.specText:SetPoint("TOPLEFT", centerText, "TOPRIGHT", 8, 0)
 
         centerFrame:EnableMouse(true)
         centerFrame:SetScript("OnEnter", ShowCenterILvlTooltip)
-        centerFrame:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        centerFrame:SetScript("OnLeave", UIKit.HideTooltipOption)
 
         centerFrame.text = centerText
         GetState(CharacterFrame).centerILvl = centerFrame
@@ -1875,7 +1839,7 @@ local function RefreshCharacterPanelFonts()
         local _, class = UnitClass("player")
         local classColor = Helpers.GetClassColorTable(class)
         if classColor then
-            headerColor = {classColor.r, classColor.g, classColor.b}
+            headerColor = {ns.SkinBase.GetClassTextRGB(classColor)}
         else
             headerColor = settings.headerColor or {0.376, 0.647, 0.980}
         end
@@ -1896,8 +1860,10 @@ local function RefreshCharacterPanelFonts()
         local cat = entry.cat
 
         if cat == "sectionHeader" then
-            CJKFont(fs, font, math.max(headerSize - 2, 10), "THINOUTLINE")
-            fs:SetTextColor(headerColor[1], headerColor[2], headerColor[3], 1)
+            UIKit.SkinSectionHeader(fs, {
+                font = font, size = math.max(headerSize - 2, 10), outline = "THINOUTLINE",
+                justify = "LEFT", color = headerColor,
+            })
             fs:SetShadowOffset(0, 0)
             fs:SetText(fs:GetText() or "")
         elseif cat == "statLabel" or cat == "barLabel" then
@@ -1913,12 +1879,8 @@ local function RefreshCharacterPanelFonts()
     end
 
     if trackedUnderlines then
-        local sb = GetSkinBase()
         for _, line in ipairs(trackedUnderlines) do
-            if line and line.SetColorTexture then
-                line:SetColorTexture(headerColor[1], headerColor[2], headerColor[3], 0.3)
-                if sb and sb.DisablePixelSnap then sb.DisablePixelSnap(line) end
-            end
+            UIKit.StyleDivider(line, false, headerColor[1], headerColor[2], headerColor[3], 0.3)
         end
     end
 
@@ -1930,7 +1892,7 @@ local function RefreshCharacterPanelFonts()
         local _, class = UnitClass("player")
         local classColor = Helpers.GetClassColorTable(class)
         if classColor then
-            enchantColor = {classColor.r, classColor.g, classColor.b}
+            enchantColor = {ns.SkinBase.GetClassTextRGB(classColor)}
         else
             enchantColor = settings.enchantTextColor or {0.376, 0.647, 0.980}
         end
@@ -1938,18 +1900,7 @@ local function RefreshCharacterPanelFonts()
         enchantColor = settings.enchantTextColor or {0.376, 0.647, 0.980}
     end
 
-    local enchantFont = font
-    if settings.enchantFont then
-        local LSM = ns.LSM
-        if LSM then
-            local fontPath = LSM:Fetch("font", settings.enchantFont)
-            if fontPath then
-                enchantFont = fontPath
-            end
-        end
-    end
-
-    local slotTextSize = settings.slotTextSize or 10
+    local _, enchantFont, slotTextSize = GetSlotFonts(settings, false)
     local FONT_FLAGS = "OUTLINE"
 
     local validItemNames = {}
@@ -2000,7 +1951,7 @@ local function ShowStatTooltip(self)
     if not self.tooltip then
         return
     end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if not UIKit.BeginNativeTooltip(self, "ANCHOR_RIGHT") then return end
     GameTooltip:SetText(self.tooltip)
     if self.tooltip2 then
         GameTooltip:AddLine(self.tooltip2, NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, true)
@@ -2016,8 +1967,8 @@ local function CreateStatRow(parent, yOffset)
     local font = GetGlobalFont()
     local statsSize = settings.statsTextSize or 11
     local statsColor = settings.statsTextColor or {0.953, 0.957, 0.965}
-    local rowHeight = 14
     local fontSize = math.max(statsSize - 1, 8)
+    local rowHeight = math.max(14, fontSize + 2)
     if ns.Client and ns.Client.isForever then
         rowHeight = math.max(rowHeight, fontSize + 4)
     end
@@ -2031,13 +1982,9 @@ local function CreateStatRow(parent, yOffset)
         row.label:SetPoint("LEFT", row, "LEFT", 0, 0)
         row.value = row:CreateFontString(nil, "OVERLAY")
         row.value:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-        if ns.Client and ns.Client.isForever then
-            row.label:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
-            row.label:SetJustifyH("LEFT")
-            row.value:SetJustifyH("RIGHT")
-            row.label:SetWordWrap(false)
-            row.value:SetWordWrap(false)
-        end
+        row.label:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
+        UIKit.LayoutSingleLine(row.label, "LEFT")
+        UIKit.LayoutSingleLine(row.value, "RIGHT")
         parent.statRowPool[parent.statRowUsed] = row
     end
 
@@ -2050,7 +1997,7 @@ local function CreateStatRow(parent, yOffset)
     if settings.showTooltips then
         row:EnableMouse(true)
         row:SetScript("OnEnter", ShowStatTooltip)
-        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:SetScript("OnLeave", UIKit.HideTooltipOption)
     else
         row:EnableMouse(false)
         row:SetScript("OnEnter", nil)
@@ -2078,7 +2025,7 @@ local function CreateSectionHeader(parent, text, yOffset)
     local font = GetGlobalFont()
     local headerSize = settings.headerTextSize or 12
     local fontSize = math.max(headerSize - 2, 10)
-    local headerHeight = 14
+    local headerHeight = math.max(14, fontSize)
     if ns.Client and ns.Client.isForever then
         headerHeight = math.max(headerHeight, fontSize + 4)
     end
@@ -2087,7 +2034,7 @@ local function CreateSectionHeader(parent, text, yOffset)
         local _, class = UnitClass("player")
         local classColor = Helpers.GetClassColorTable(class)
         if classColor then
-            headerColor = {classColor.r, classColor.g, classColor.b}
+            headerColor = {ns.SkinBase.GetClassTextRGB(classColor)}
         else
             headerColor = settings.headerColor or {0.376, 0.647, 0.980}
         end
@@ -2103,29 +2050,22 @@ local function CreateSectionHeader(parent, text, yOffset)
         local newLine = parent:CreateTexture(nil, "ARTWORK")
         newLine:SetPoint("TOPLEFT", newHeader, "BOTTOMLEFT", 0, -2)
         newLine:SetPoint("RIGHT", parent, "RIGHT", -5, 0)
-        if UIKit and UIKit.DisablePixelSnap then
-            UIKit.DisablePixelSnap(newLine)
-        end
-        if UIKit and UIKit.RegisterScaleRefresh then
-            UIKit.RegisterScaleRefresh(newLine, "characterPaneSectionUnderline", function(owner)
-                owner:SetHeight(GetPixelSize(owner))
-            end)
-        end
         entry = { header = newHeader, line = newLine }
         parent.sectionHeaderPool[parent.sectionHeaderUsed] = entry
     end
 
     local header, line = entry.header, entry.line
-    CJKFont(header, font, fontSize, "THINOUTLINE")
+    UIKit.SkinSectionHeader(header, {
+        font = font, size = fontSize, outline = "THINOUTLINE", justify = "LEFT", color = headerColor,
+    })
+    header:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -5, yOffset)
     header:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, yOffset)
-    header:SetTextColor(headerColor[1], headerColor[2], headerColor[3], 1)
     header:SetText(text)
     header:SetShadowOffset(0, 0)
     header:Show()
     TrackFontString(header, "sectionHeader")
 
-    line:SetHeight(GetPixelSize(line))
-    line:SetColorTexture(headerColor[1], headerColor[2], headerColor[3], 0.3)
+    UIKit.StyleDivider(line, false, headerColor[1], headerColor[2], headerColor[3], 0.3)
     line:Show()
     table.insert(trackedUnderlines, line)
 
@@ -2139,7 +2079,7 @@ local function CreateStatBar(parent, yOffset, color)
     local statsSize = settings.statsTextSize or 11
     local statsColor = settings.statsTextColor or {0.953, 0.957, 0.965}
     local barTextSize = math.max(statsSize - 2, 7)
-    local rowHeight = 16
+    local rowHeight = math.max(16, barTextSize + 5)
     local barHeight = 3
     local labelOffset = 2
     local barOffset = 1
@@ -2153,10 +2093,13 @@ local function CreateStatBar(parent, yOffset, color)
         row.label:SetPoint("LEFT", row, "LEFT", 0, labelOffset)
         row.value = row:CreateFontString(nil, "OVERLAY")
         row.value:SetPoint("RIGHT", row, "RIGHT", 0, labelOffset)
+        row.label:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
+        UIKit.LayoutSingleLine(row.label, "LEFT")
+        UIKit.LayoutSingleLine(row.value, "RIGHT")
         row.bar = CreateFrame("StatusBar", nil, row)
         row.bar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, barOffset)
         row.bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, barOffset)
-        ns.Helpers.ApplyBarStyle(row.bar, "Interface\\Buttons\\WHITE8X8")
+        GetSkinBase().StyleBarFill(row.bar)
         row.bar:SetMinMaxValues(0, 100)
         local barBg = row.bar:CreateTexture(nil, "BACKGROUND")
         barBg:SetAllPoints()
@@ -2171,7 +2114,7 @@ local function CreateStatBar(parent, yOffset, color)
     if settings.showTooltips then
         row:EnableMouse(true)
         row:SetScript("OnEnter", ShowStatTooltip)
-        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:SetScript("OnLeave", UIKit.HideTooltipOption)
     else
         row:EnableMouse(false)
         row:SetScript("OnEnter", nil)
@@ -2230,7 +2173,7 @@ local function ShowForeverMovementTooltip(row)
         GameTooltip:AddLine(text:GetText())
     end
 
-    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    if not UIKit.BeginNativeTooltip(row, "ANCHOR_RIGHT") then return end
     text:SetFormattedText(HIGHLIGHT_FONT_COLOR_CODE .. string.format(PAPERDOLLFRAME_TOOLTIP_FORMAT, _G.STAT_MOVEMENT_SPEED)
         .. " %s%%" .. FONT_COLOR_CODE_CLOSE, C_StringUtil.RoundToNearestString(stats.speed))
     GameTooltip:SetText(text:GetText())
@@ -2400,9 +2343,7 @@ local function UpdateStatsPanel(panel, unit)
         scrollChild.sectionHeaderUsed = 0
 
         local y = -5
-        local ROW_HEIGHT = ns.Client and ns.Client.isForever and math.max(14, (settings.statsTextSize or 11) + 3) or 14
         local SECTION_GAP = 8
-        local BAR_HEIGHT = 16
         local _, row, headerHeight
 
         if ns.Client and ns.Client.isForever then
@@ -2438,7 +2379,7 @@ local function UpdateStatsPanel(panel, unit)
                 row.tooltip = HIGHLIGHT_FONT_COLOR_CODE..format(PAPERDOLLFRAME_TOOLTIP_FORMAT, HEALTH).." "..BreakUpLargeNumbers(healthMaxRaw)..FONT_COLOR_CODE_CLOSE
             end
         end)
-        y = y - ROW_HEIGHT
+        y = y - row:GetHeight()
 
         local powerType, powerToken = UnitPowerType(unit)
         local powerName = _G[powerToken] or (powerToken and powerToken:gsub("_", " "):lower():gsub("(%a)([%w]*)", function(a, b) return a:upper()..b end)) or "Power"
@@ -2458,7 +2399,7 @@ local function UpdateStatsPanel(panel, unit)
                 row.tooltip = HIGHLIGHT_FONT_COLOR_CODE..format(PAPERDOLLFRAME_TOOLTIP_FORMAT, powerName).." "..BreakUpLargeNumbers(powerMaxRaw)..FONT_COLOR_CODE_CLOSE
             end
         end)
-        y = y - ROW_HEIGHT
+        y = y - row:GetHeight()
 
         y = y - 5
 
@@ -2603,7 +2544,7 @@ local function UpdateStatsPanel(panel, unit)
                     end
                 end)
 
-                y = y - ROW_HEIGHT
+                y = y - row:GetHeight()
             end
         end
 
@@ -2736,7 +2677,7 @@ local function UpdateStatsPanel(panel, unit)
             end
         end)
 
-        y = y - BAR_HEIGHT
+        y = y - row:GetHeight()
     end
 
     y = y - 5
@@ -2825,7 +2766,7 @@ local function UpdateStatsPanel(panel, unit)
                 end
             end)
 
-            y = y - ROW_HEIGHT
+            y = y - row:GetHeight()
         end
     end
 
@@ -2902,7 +2843,7 @@ local function UpdateStatsPanel(panel, unit)
                 end
             end)
 
-            y = y - ROW_HEIGHT
+            y = y - row:GetHeight()
         end
     end
 
@@ -3054,7 +2995,7 @@ local function UpdateStatsPanel(panel, unit)
                 end
             end)
 
-            y = y - ROW_HEIGHT
+            y = y - row:GetHeight()
         end
     end
 
@@ -3088,7 +3029,7 @@ local function UpdateStatsPanel(panel, unit)
                 local row = CreateStatRow(scrollChild, y)
                 row.label:SetText(ns.L["No sockets"])
                 row.value:SetText("")
-                y = y - ROW_HEIGHT
+                y = y - row:GetHeight()
             else
                 for _, key in ipairs(colorOrder) do
                     local row = CreateStatRow(scrollChild, y)
@@ -3098,14 +3039,14 @@ local function UpdateStatsPanel(panel, unit)
                         row.label:SetTextColor(gc[1], gc[2], gc[3], gc[4] or 1)
                     end
                     row.value:SetText(colorCounts[key])
-                    y = y - ROW_HEIGHT
+                    y = y - row:GetHeight()
                 end
                 if emptyCount > 0 then
                     local row = CreateStatRow(scrollChild, y)
                     row.label:SetText(ns.L["Empty Sockets"])
                     row.label:SetTextColor(1, 0.35, 0.35, 1)
                     row.value:SetText(emptyCount)
-                    y = y - ROW_HEIGHT
+                    y = y - row:GetHeight()
                 end
             end
         end
@@ -3199,7 +3140,7 @@ local function UpdateILvlDisplay()
     local classColor = Helpers.GetClassColorTable(classNameLocal)
     local r, g, b = 1, 1, 1
     if classColor then
-        r, g, b = classColor.r, classColor.g, classColor.b
+        r, g, b = ns.SkinBase.GetClassTextRGB(classColor)
     end
 
     displayFrame.text:SetText(name)
@@ -3296,23 +3237,7 @@ local function ShowCharacterSidebarPane(pane, equipment)
     local skin = GetSkinBase()
     if not equipment and pane.ScrollBox and skin and not (frameState[pane] or EMPTY).inlineRowHooked then
         skin.HookScrollBoxAcquired(pane.ScrollBox, function(row)
-            if row.text then
-                row.text:SetWordWrap(false)
-                row.text:SetMaxLines(1)
-                if not (frameState[row] or EMPTY).fullTitleHooked then
-                    row:HookScript("OnEnter", function(self)
-                        if self.text and self.text:IsTruncated() then
-                            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                            GameTooltip:SetText(self.text:GetText(), 1, 1, 1, 1, true)
-                            GameTooltip:Show()
-                        end
-                    end)
-                    row:HookScript("OnLeave", function(self)
-                        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-                    end)
-                    GetState(row).fullTitleHooked = true
-                end
-            end
+            UIKit.LayoutTitleRow(row)
         end)
         GetState(pane).inlineRowHooked = true
     end
@@ -3423,7 +3348,7 @@ local function HookCharacterFrame()
     CharacterFrame:HookScript("OnHide", function()
         layoutApplied = false
 
-        GameTooltip:Hide()
+        UIKit.HidePanelTooltip(CharacterFrame)
 
         RestoreCharacterPanePopouts()
     end)
@@ -4142,6 +4067,7 @@ QUI.CharacterShared = {
 
     GetSettings = GetSettings,
     GetGlobalFont = GetGlobalFont,
+    GetSlotFonts = GetSlotFonts,
 
     CreateSlotOverlay = CreateSlotOverlay,
     UpdateAllSlotOverlays = UpdateAllSlotOverlays,

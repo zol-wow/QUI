@@ -112,12 +112,12 @@ local function SetFontStringSize(fs, size)
     if not fs or not fs.GetFont or not fs.SetFont then return end
     if fs.IsForbidden and fs:IsForbidden() then return end
     local ok, path, curSize, flags = pcall(fs.GetFont, fs)
-    if not ok or not path then
-        path = Helpers.GetGeneralFont and Helpers.GetGeneralFont() or STANDARD_TEXT_FONT
-        flags = Helpers.GetGeneralFontOutline and Helpers.GetGeneralFontOutline() or ""
-    elseif type(curSize) == "number" and math.abs(curSize - size) < 0.5 then
-        return
-    end
+    local font = (Helpers.GetGeneralFont and Helpers.GetGeneralFont()) or (ok and path) or STANDARD_TEXT_FONT
+    local outline = (Helpers.GetGeneralFontOutline and Helpers.GetGeneralFontOutline()) or flags or ""
+    if not font then return end
+    if ok and path == font and flags == outline and type(curSize) == "number"
+        and math.abs(curSize - size) < 0.5 then return end
+    path, flags = font, outline
     if Helpers and Helpers.ApplyFontWithFallback then
         SafeCall("best-effort-style", Helpers.ApplyFontWithFallback, fs, path, size, flags or "")
     else
@@ -204,6 +204,7 @@ end
 local function ApplyFontSize(tooltip)
     -- The standalone widget/reward tooltip owns its native content layout.
     if not tooltip or tooltip == EmbeddedItemTooltip then return end
+    if tooltip.IsForbidden and tooltip:IsForbidden() then return end
     local base = GetEffectiveFontSize()
 
     if tooltip == GameTooltip then
@@ -211,7 +212,7 @@ local function ApplyFontSize(tooltip)
         return
     end
 
-    local header = base + 2
+    local header = tooltip == _G.GameNoHeaderTooltip and base or base + 2
     local name
     if tooltip.GetName then
         local ok, n = pcall(tooltip.GetName, tooltip)
@@ -251,6 +252,7 @@ end
 
 local styleFrames = Helpers.CreateStateTable()
 local hookedTooltips = Helpers.CreateStateTable()
+local panelTooltips = Helpers.CreateStateTable()
 local hookedNineSlices = Helpers.CreateStateTable()
 local suppressNSHook = false
 local StyleGameTooltip
@@ -370,6 +372,8 @@ local function GetStyleFrame(tooltip)
 end
 
 local function IsEmbedded(tooltip)
+    -- FriendsTooltip is parented to the social panel but floats outside it.
+    if tooltip == _G.FriendsTooltip and not tooltip.IsEmbedded then return false end
     local ok, parent = pcall(tooltip.GetParent, tooltip)
     if not ok or not parent then return false end
     local visible = parent.IsShown and parent:IsShown()
@@ -427,6 +431,25 @@ local function StyleShoppingCompareHeader(header, sr, sg, sb, sa, bgr, bgg, bgb,
     end
 end
 
+local function UpdateTooltipColors(tooltip, frame)
+    local sr, sg, sb, sa, bgr, bgg, bgb, bga = GetEffectiveColors()
+    local thickness = math.max(GetEffectiveBorderThickness(), 1)
+
+    if SkinBase.ApplyChromeBackdrop then
+        SkinBase.ApplyChromeBackdrop(frame, {
+            radius = 6, background = true, borderPixels = thickness, trackPosition = true,
+            borderColor = { sr, sg, sb, sa }, bgColor = { bgr, bgg, bgb, bga },
+        })
+    else
+        if frame.bg then frame.bg:SetVertexColor(bgr, bgg, bgb, bga) end
+        UIKit.UpdateBorderLines(frame, thickness, sr, sg, sb, sa, sa <= 0)
+    end
+
+    if tooltip.CompareHeader then
+        StyleShoppingCompareHeader(tooltip.CompareHeader, sr, sg, sb, sa, bgr, bgg, bgb, bga)
+    end
+end
+
 local function ApplyTooltipChrome(tooltip)
     if not tooltip then return end
     if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
@@ -457,23 +480,8 @@ local function ApplyTooltipChrome(tooltip)
         frame:SetFrameStrata(strata)
     end
 
-    local sr, sg, sb, sa, bgr, bgg, bgb, bga = GetEffectiveColors()
-    local thickness = math.max(GetEffectiveBorderThickness(), 1)
-
-    if SkinBase.ApplyChromeBackdrop then
-        SkinBase.ApplyChromeBackdrop(frame, {
-            radius = 6, background = true, borderPixels = thickness, trackPosition = true,
-            borderColor = { sr, sg, sb, sa }, bgColor = { bgr, bgg, bgb, bga },
-        })
-    else
-        if frame.bg then frame.bg:SetVertexColor(bgr, bgg, bgb, bga) end
-        UIKit.UpdateBorderLines(frame, thickness, sr, sg, sb, sa, sa <= 0)
-    end
+    UpdateTooltipColors(tooltip, frame)
     frame:Show()
-
-    if tooltip.CompareHeader then
-        StyleShoppingCompareHeader(tooltip.CompareHeader, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-    end
 end
 
 local function StyleTooltip(tooltip)
@@ -619,20 +627,27 @@ local gameTooltipFamily = {
     "SmallTextTooltip",
     "ReputationParagonTooltip",
     "FriendsTooltip", "SettingsTooltip",
-    "GameSmallHeaderTooltip", "QuickKeybindTooltip",
+    "GameSmallHeaderTooltip", "GameNoHeaderTooltip", "QuickKeybindTooltip",
+    "LootHistoryExtraTooltip", "RuneforgeFrameResultTooltip", "PerksProgramTooltip",
 }
 
 local specializedTooltips = {
     "QueueStatusFrame", "ConquestTooltip",
+    "EncounterJournalTooltip", "LFGBrowseSearchEntryTooltip", "ContributionBuffTooltip",
     "FloatingGarrisonFollowerTooltip", "FloatingGarrisonFollowerAbilityTooltip",
     "FloatingGarrisonMissionTooltip", "GarrisonFollowerTooltip",
     "GarrisonFollowerAbilityTooltip", "GarrisonMissionTooltip",
+    "GarrisonBonusAreaTooltip", "GarrisonShipyardMapMissionTooltip",
+    "GarrisonShipyardFollowerTooltip", "FloatingGarrisonShipyardFollowerTooltip",
+    "GarrisonFollowerAbilityWithoutCountersTooltip", "GarrisonFollowerMissionAbilityWithoutCountersTooltip",
+    "GarrisonMissionMechanicTooltip", "GarrisonMissionMechanicFollowerCounterTooltip",
     "BattlePetTooltip", "FloatingBattlePetTooltip",
     "PetBattlePrimaryUnitTooltip", "PetBattlePrimaryAbilityTooltip",
     "FloatingPetBattleAbilityTooltip", "IMECandidatesFrame",
 }
 
 local dotPathTooltips = {
+    {"BNToastFrame", "TooltipFrame"},
     {"QuestScrollFrame", "StoryTooltip"},
     {"QuestScrollFrame", "CampaignTooltip"},
 }
@@ -721,6 +736,7 @@ end
 
 HookTooltipOnShow = function(tooltip)
     if not tooltip or hookedTooltips[tooltip] then return end
+    if tooltip.IsForbidden and tooltip:IsForbidden() then return end
     if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
 
     if tooltip == EmbeddedItemTooltip then
@@ -737,7 +753,8 @@ HookTooltipOnShow = function(tooltip)
         return
     end
 
-    hooksecurefunc(tooltip, "Show", function(self)
+    local function onShow(self)
+        if self.IsForbidden and self:IsForbidden() then return end
         TooltipDebugCount("skin.tooltipShow")
         if not IsEnabled() then
             FallbackToNineSlice(self)
@@ -749,38 +766,42 @@ HookTooltipOnShow = function(tooltip)
             return
         end
 
-        local _ns = self.NineSlice
-        local _sf = styleFrames[self]
-        if _sf and _sf:IsShown() and (not _ns or not _ns:IsShown()) then
-            return
-        end
-
-        StyleTooltip(self)
+        if not IsChromeStable(self) then StyleTooltip(self) end
         QueueFontUpdate(self)
-    end)
+    end
+    -- Named panel tooltips also open via SetShown and parent visibility.
+    if panelTooltips[tooltip] and tooltip.HookScript then
+        tooltip:HookScript("OnShow", onShow)
+    else
+        hooksecurefunc(tooltip, "Show", onShow)
+    end
 
     hookedTooltips[tooltip] = true
     HookNineSlice(tooltip)
 end
 
-local function HookAllTooltips()
+local function HookAllTooltips(discover)
     for _, name in ipairs(tooltipsToSkin) do
         local tooltip = _G[name]
-        if tooltip then HookTooltipOnShow(tooltip) end
+        if tooltip then discover(tooltip) end
     end
 end
 
 local function DiscoverAndSkin(tooltip)
-    if not tooltip then return end
-    if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
+    if not tooltip or panelTooltips[tooltip] then return end
     if tooltip.IsForbidden and tooltip:IsForbidden() then return end
+    if IsInternalEmbeddedItemTooltipFrame(tooltip) then return end
+    if tooltip ~= GameTooltip and IsProtectedTooltip(tooltip) then return end
+    panelTooltips[tooltip] = true
     HookTooltipOnShow(tooltip)
     if IsEnabled() and not InCombatLockdown() then
         StyleTooltip(tooltip)
+        if tooltip.IsShown and tooltip:IsShown() then QueueFontUpdate(tooltip) end
     end
 end
 
 local function DiscoverExtraTooltips()
+    HookAllTooltips(DiscoverAndSkin)
     for _, path in ipairs(dotPathTooltips) do
         DiscoverAndSkin(ResolveDotPath(path))
     end
@@ -1037,9 +1058,15 @@ end
 local function RefreshAllColors()
     if InCombatLockdown() then return end
     for tooltip in pairs(styleFrames) do
-        if not (tooltip.IsForbidden and tooltip:IsForbidden())
-            and tooltip.IsShown and tooltip:IsShown() then
-            StyleTooltip(tooltip)
+        if not (tooltip.IsForbidden and tooltip:IsForbidden()) then
+            if not IsEnabled() then
+                FallbackToNineSlice(tooltip)
+            elseif tooltip.IsShown and tooltip:IsShown() then
+                StyleTooltip(tooltip)
+            else
+                -- Update existing chrome without changing the native visibility state.
+                ns.SafeCall("best-effort-style", UpdateTooltipColors, tooltip, styleFrames[tooltip])
+            end
         end
     end
     ApplyAuraTooltipStyle()
@@ -1048,9 +1075,8 @@ end
 
 local function RefreshAllFonts()
     if InCombatLockdown() then return end
-    for _, name in ipairs(tooltipsToSkin) do
-        local tooltip = _G[name]
-        if tooltip and not IsInternalEmbeddedItemTooltipFrame(tooltip) then
+    for tooltip in pairs(panelTooltips) do
+        if not (tooltip.IsForbidden and tooltip:IsForbidden()) and not IsInternalEmbeddedItemTooltipFrame(tooltip) then
             if tooltip == GameTooltip and HasActiveWidgetContainer and HasActiveWidgetContainer(tooltip) then
                 FallbackToNineSlice(tooltip)
             else
@@ -1135,9 +1161,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
 
     if event == "PLAYER_REGEN_ENABLED" then
         if IsEnabled() then
-            for _, name in ipairs(tooltipsToSkin) do
-                local tooltip = _G[name]
-                if tooltip and not (tooltip.IsForbidden and tooltip:IsForbidden())
+            for tooltip in pairs(panelTooltips) do
+                if not styleFrames[tooltip] and not (tooltip.IsForbidden and tooltip:IsForbidden())
                     and tooltip.IsShown and tooltip:IsShown() then
                     StyleTooltip(tooltip)
                 end
@@ -1162,20 +1187,15 @@ local function InitializeTooltipSkinning()
 
     RebuildTooltipList()
 
-    HookAllTooltips()
+    DiscoverExtraTooltips()
     HookHelpTips()
     if IsEnabled() then
         RefreshAllFonts()
-        for _, name in ipairs(tooltipsToSkin) do
-            local tooltip = _G[name]
-            if tooltip then StyleTooltip(tooltip) end
-        end
     end
 
     SetupBackdropStyleHooks()
     SetupHealthBarHook()
     SetupPostProcessor()
-    DiscoverExtraTooltips()
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
     if ns.SkinDispatcher and ns.SkinDispatcher.RegisterGlobalAddonListener then
         ns.SkinDispatcher:RegisterGlobalAddonListener("tooltipsExtraDiscovery", function()

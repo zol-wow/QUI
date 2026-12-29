@@ -65,13 +65,7 @@ end
 
 local GetFontPath = Helpers.GetGeneralFont
 
-local function CJKFont(fs, path, size, flags)
-    if Helpers and Helpers.ApplyFontWithFallback then
-        Helpers.ApplyFontWithFallback(fs, path, size, flags)
-    else
-        fs:SetFont(path, size, flags)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local function IsWidgetPoolTracker(module)
     return module ~= nil
@@ -166,13 +160,11 @@ local function StyleTrackerProgressBar(pb, preserveColor)
             end
         end
 
-        ns.Helpers.ApplyBarStyle(bar, CUSTOM_BAR_FILL_TEXTURE)
-
         local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
         SkinBase.CreateBackdrop(bar, sr, sg, sb, sa, bgr, bgg, bgb, bga, 6)
-        SkinBase.RoundBarTexture(bar, fill)
     end
 
+    SkinBase.StyleBarFill(bar, CUSTOM_BAR_FILL_TEXTURE)
     local backdrop = SkinBase.GetBackdrop(bar)
     if backdrop then backdrop:SetFrameLevel(math.max(0, bar:GetFrameLevel() - 1)) end
     local label = bar.Label or pb.Label
@@ -388,17 +380,13 @@ local function SkinTrackerHeader(header)
     end
 
     for _, key in ipairs({ "Background", "Shine", "Glow" }) do
-        local texture = header[key]
-        if texture then
-            texture:SetTexture(nil)
-            texture:SetAlpha(0)
-        end
+        SkinBase.SuppressArtwork(header[key])
     end
 
     if header.Text then
         header.Text:ClearAllPoints()
         header.Text:SetPoint("LEFT", header, "LEFT", -7, 0)
-        header.Text:SetJustifyH("LEFT")
+        SkinBase.LayoutSingleLine(header.Text, "LEFT")
     end
 
     local divider = SkinBase.GetFrameData(header, "qTrackerDivider")
@@ -409,8 +397,7 @@ local function SkinTrackerHeader(header)
         SkinBase.SetFrameData(header, "qTrackerDivider", divider)
     end
     local r, g, b = SkinBase.GetSkinColors()
-    divider:SetHeight(SkinBase.GetPixelSize(header, 1))
-    divider:SetColorTexture(r, g, b, 0.65)
+    SkinBase.StyleDivider(divider, false, r, g, b, 0.65)
 
     local button = header.MinimizeButton
     if button then
@@ -725,7 +712,6 @@ local function StyleScenarioStatusWidget(widget)
     for _, key in ipairs(SCENARIO_STATUS_LABEL_ART_KEYS) do
         if widget[key] then widget[key]:SetAlpha(0) end
     end
-    Helpers.ApplyBarStyle(bar, CUSTOM_BAR_FILL_TEXTURE)
     local wrapper = SkinBase.GetFrameData(widget, "qScenarioStatusProgressBar")
     if not wrapper then
         wrapper = { Bar = bar }
@@ -799,7 +785,6 @@ local function StyleScenarioHeaderWidget(widget)
         SafeSetTextColor(widget.Timer.Text, settings.objectiveTrackerTextColor)
     end
     if widget.TimerBar and settings.objectiveTrackerCustomBars then
-        Helpers.ApplyBarStyle(widget.TimerBar, CUSTOM_BAR_FILL_TEXTURE)
         local progressBar = SkinBase.GetFrameData(widget, "qScenarioHeaderProgressBar")
         if not progressBar then
             progressBar = { Bar = widget.TimerBar }

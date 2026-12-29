@@ -22,13 +22,7 @@ local SkinBase = ns.SkinBase
 local UIKit = ns.UIKit
 local GetCore = Helpers.GetCore
 
-local function CJKFont(fs, p, s, f)
-    if Helpers and Helpers.ApplyFontWithFallback then
-        Helpers.ApplyFontWithFallback(fs, p, s, f)
-    else
-        fs:SetFont(p, s, f)
-    end
-end
+local CJKFont = ns.Helpers.ApplyFontWithFallback
 
 local function GeneralFontFace()
     return (Helpers.GetGeneralFont and Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
@@ -186,7 +180,7 @@ local function SkinStatCategory(category)
     if category.Background then category.Background:SetAlpha(0) end
     if category.Title then
         local r, g, b = GetTextAccent()
-        SkinBase.SkinFontString(category.Title, { size = 12, color = { r, g, b, 1 } })
+        SkinBase.SkinSectionHeader(category.Title, { size = 12, color = { r, g, b, 1 } })
     end
 end
 
@@ -835,10 +829,13 @@ local function EnsureSlotBorder(slot)
     if not border then
         border = CreateFrame("Frame", nil, slot, "BackdropTemplate")
         border:SetFrameLevel(slot:GetFrameLevel() + 10)
-        SkinBase.SetExpandedPixelPoints(border, slot, 1)
+        SkinBase.SetExpandedPixelPoints(border, slot, SkinBase.ICON_BORDER_PX)
         slotBorders[slot] = border
     end
-    SkinBase.ApplyPixelBackdrop(border, 1, false, false, { sr, sg, sb, 1 })
+    SkinBase.ApplyChromeBackdrop(border, {
+        radius = 3, withBackground = false, borderPixels = SkinBase.ICON_BORDER_PX,
+        borderColor = { sr, sg, sb, 1 },
+    })
     border:Show()
     return border
 end
@@ -869,7 +866,7 @@ ApplyHalfSkinnedChrome = function()
             SkinBase.StripTextures(slot.BorderFrame)
             local icon = slot.icon or slot.Icon
             if icon and icon.SetTexCoord then
-                icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                SkinBase.CropIcon(icon)
                 SkinBase.RoundIconTexture(slot, icon)
             end
         end
@@ -899,7 +896,7 @@ local function SkinEquipmentFlyoutButton(button)
     if button.IconBorder then SkinBase.ClampTextureHidden(button.IconBorder) end
     local icon = button.icon or button.Icon
     if icon and icon.SetTexCoord then
-        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        SkinBase.CropIcon(icon)
         SkinBase.RoundIconTexture(button, icon)
     end
 end
@@ -918,14 +915,12 @@ local function RefreshEquipmentFlyoutChrome()
     if not flyout or not SkinBase.GetFrameData(flyout, "qCharChromeFlyout") then return end
     local sr, sg, sb, sa, bgr, bgg, bgb, bga = GetWindowColors()
     if flyout.buttonFrame then
-        SkinBase.CreateBackdrop(flyout.buttonFrame, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-        SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(flyout.buttonFrame), { radius = 5, withBackground = true })
+        SkinBase.CreateBackdrop(flyout.buttonFrame, sr, sg, sb, sa, bgr, bgg, bgb, bga, 5)
         SkinBase.SetPixelInsetPoints(SkinBase.GetBackdrop(flyout.buttonFrame), flyout.buttonFrame, 0, 0, -3, 0)
         HideFlyoutBackgrounds(flyout.buttonFrame)
     end
     if flyout.NavigationFrame then
-        SkinBase.CreateBackdrop(flyout.NavigationFrame, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-        SkinBase.ApplyChromeBackdrop(SkinBase.GetBackdrop(flyout.NavigationFrame), { radius = 5, withBackground = true })
+        SkinBase.CreateBackdrop(flyout.NavigationFrame, sr, sg, sb, sa, bgr, bgg, bgb, bga, 5)
     end
     if type(flyout.buttons) == "table" then
         for _, button in ipairs(flyout.buttons) do

@@ -998,10 +998,22 @@ local function EnsureScrollBarAccentHook()
     if not (gui and gui.OnAccentChanged) then return end
     scrollBarAccentHooked = true
     gui:OnAccentChanged(function()
-        for bar in pairs(scrollBarRegistry) do
-            bar:Retint()
+        for bar, retint in pairs(scrollBarRegistry) do
+            retint(bar)
         end
     end)
+end
+
+local function ThumbColor(color, alpha, hovered, dragging, disabled)
+    local a = alpha or color[4] or 0.6
+    if disabled then
+        a = a * 0.45
+    elseif dragging then
+        a = math.min(1, a * 1.65)
+    elseif hovered then
+        a = math.min(1, a * 1.3)
+    end
+    return color[1], color[2], color[3], a
 end
 
 -- Thin scrollbar: 4 px track (scrollTrack), proportional thumb (scrollThumb,
@@ -1076,7 +1088,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
         local C = QUI and QUI.GUI and QUI.GUI.Colors
         local th = (C and C.scrollThumb) or DEFAULT_SCROLL_THUMB
         local tr = (C and C.scrollTrack) or DEFAULT_SCROLL_TRACK
-        ApplyColorTexture(thumbTex, th[1], th[2], th[3], th[4] or DEFAULT_SCROLL_THUMB[4])
+        ApplyColorTexture(thumbTex, ThumbColor(th, nil, self.hovered, dragging))
         ApplyColorTexture(trackBg, tr[1], tr[2], tr[3], tr[4] or DEFAULT_SCROLL_TRACK[4])
     end
 
@@ -1134,6 +1146,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
     local function StopDrag()
         if not dragging then return end
         dragging = false
+        bar:Retint()
         hit:SetScript("OnUpdate", nil)
         RefreshScrollChildRoundedSurfaces(scrollFrame)
     end
@@ -1152,6 +1165,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
 
     local function StartDrag(fromScroll)
         dragging = true
+        bar:Retint()
         dragStartY = CursorY()
         dragStartScroll = fromScroll
         hit:SetScript("OnUpdate", DragTick)
@@ -1184,7 +1198,13 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
     hit:SetScript("OnMouseUp", function(_, button)
         if button == "LeftButton" then StopDrag() end
     end)
-    hit:SetScript("OnHide", StopDrag)
+    hit:SetScript("OnEnter", function() bar.hovered = true; bar:Retint() end)
+    hit:SetScript("OnLeave", function() bar.hovered = false; bar:Retint() end)
+    hit:SetScript("OnHide", function()
+        bar.hovered = false
+        StopDrag()
+        bar:Retint()
+    end)
 
     local function Refresh() bar:Update() end
     scrollFrame:HookScript("OnVerticalScroll", Refresh)
@@ -1193,7 +1213,7 @@ function UIKit.CreateScrollBar(scrollFrame, opts)
     scrollFrame:HookScript("OnShow", Refresh)
 
     bar:Retint()
-    scrollBarRegistry[bar] = true
+    scrollBarRegistry[bar] = bar.Retint
     EnsureScrollBarAccentHook()
     bar:Update()
     return bar
@@ -1914,7 +1934,7 @@ function UIKit.CreateIcon(parent, size, borderSizePixels, r, g, b, a)
 
     local iconTexture = iconFrame:CreateTexture(nil, "ARTWORK")
     UIKit.SetInsetPointsPx(iconTexture, iconFrame, borderSizePixels or 1)
-    iconTexture:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    UIKit.CropIcon(iconTexture)
     local core = GetCore()
     if core and core.ApplyPixelSnapping then
         core:ApplyPixelSnapping(iconTexture)
@@ -1992,6 +2012,33 @@ local function ResolveTooltipService(frame, opts)
     return nil
 end
 
+-- Native item and stat tooltips populate their own lines after claiming ownership.
+function UIKit.BeginNativeTooltip(frame, anchor)
+    if not frame or not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return false end
+    if anchor == "DEFAULT" then
+        GameTooltip:ClearAllPoints()
+        GameTooltip_SetDefaultAnchor(GameTooltip, frame)
+    else
+        GameTooltip:SetOwner(frame, anchor or "ANCHOR_RIGHT")
+    end
+    return true
+end
+
+function UIKit.HidePanelTooltip(panel)
+    if not panel or not GameTooltip or not GameTooltip.GetOwner then return end
+    if GameTooltip.IsForbidden and GameTooltip:IsForbidden() then return end
+    local owner = GameTooltip:GetOwner()
+    local current = owner
+    while current do
+        if current.IsForbidden and current:IsForbidden() then return end
+        if current == panel then
+            UIKit.HideTooltipOption(owner)
+            return
+        end
+        current = current.GetParent and current:GetParent()
+    end
+end
+
 function UIKit.ShowTooltipOption(frame, tooltip, opts)
     opts = opts or {}
     if tooltip == nil or not frame then return false end
@@ -2004,8 +2051,7 @@ function UIKit.ShowTooltipOption(frame, tooltip, opts)
         end
         return svc:Show(frame, body, { title = title, anchor = opts.tooltipAnchor })
     end
-    if not GameTooltip then return false end
-    GameTooltip:SetOwner(frame, opts.tooltipAnchor or "ANCHOR_RIGHT")
+    if not UIKit.BeginNativeTooltip(frame, opts.tooltipAnchor) then return false end
     if legacyFn then
         tooltip(frame)
     elseif type(tooltip) == "function" then
@@ -2033,7 +2079,8 @@ function UIKit.HideTooltipOption(frame)
         svc:Hide(false, frame)
         return
     end
-    if GameTooltip and (not GameTooltip.IsOwned or GameTooltip:IsOwned(frame)) then
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden())
+        and (not GameTooltip.IsOwned or GameTooltip:IsOwned(frame)) then
         GameTooltip:Hide()
     end
 end
@@ -2790,6 +2837,27 @@ function SkinBase.GetWindowColors(moduleSettings, prefix)
     return SkinBase.GetSkinColors(moduleSettings, prefix)
 end
 
+-- Preserve class and accent hues on dark skin surfaces. Use a lower floor
+-- than options headings so adjacent classes remain distinguishable.
+function SkinBase.ReadableTextRGB(r, g, b)
+    local gui = _G.QUI and _G.QUI.GUI
+    if gui and gui.DeriveAccentText then return gui:DeriveAccentText(r, g, b, 0.23) end
+    return r, g, b
+end
+
+-- Class colours repeat for each equipment slot. Invalidate on in-place
+-- CUSTOM_CLASS_COLORS changes without writing into the native colour table.
+local classTextColors = setmetatable({}, { __mode = "k" })
+function SkinBase.GetClassTextRGB(color)
+    local cached = classTextColors[color]
+    if not cached or cached.r ~= color.r or cached.g ~= color.g or cached.b ~= color.b then
+        cached = { r = color.r, g = color.g, b = color.b }
+        cached[1], cached[2], cached[3] = SkinBase.ReadableTextRGB(color.r, color.g, color.b)
+        classTextColors[color] = cached
+    end
+    return cached[1], cached[2], cached[3]
+end
+
 -- The skin BORDER colour as a TEXT colour, luminance-floored. A custom black
 -- border or "hide skin borders" (alpha 0) turned every border-coloured label
 -- black / invisible. Returns border RGB at alpha 1 only when the border is
@@ -2803,6 +2871,7 @@ function SkinBase.GetSkinTextAccent(moduleSettings, prefix)
     a = tonumber(a) or 1
     local luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
     if a >= TEXT_ACCENT_MIN_ALPHA and luminance >= TEXT_ACCENT_MIN_LUMINANCE then
+        r, g, b = SkinBase.ReadableTextRGB(r, g, b)
         return r, g, b, 1
     end
     return 1, 1, 1, 1
@@ -3368,6 +3437,7 @@ function SkinBase.SkinCloseButton(closeButton, opts)
     opts = opts or {}
 
     HideButtonTextures(closeButton)
+    SkinBase.HookButtonFeedback(closeButton)
     SkinBase.SetFrameData(closeButton, "closeOptions", opts)
 
     local label = SkinBase.GetFrameData(closeButton, "closeLabel")
@@ -3380,6 +3450,9 @@ function SkinBase.SkinCloseButton(closeButton, opts)
     CJKFont(label, opts.font or Helpers.GetGeneralFont() or STANDARD_TEXT_FONT, opts.fontSize or 12,
         opts.fontFlags or Helpers.GetGeneralFontOutline() or "OUTLINE")
     label:SetText(opts.label or "X")
+    if opts.label == "+" or opts.label == "-" then
+        SkinBase.CenterButtonGlyph(closeButton, label, opts.label)
+    end
     local textColor = ResolveChromeColor(opts.textColor, { 1, 1, 1, 0.8 }, 0.8)
     label:SetTextColor(textColor[1], textColor[2], textColor[3], textColor[4])
 
@@ -3390,7 +3463,10 @@ function SkinBase.SkinCloseButton(closeButton, opts)
         local ar, ag, ab = UIKit.GetAccentColor()
         local accent = ResolveChromeColor(current.accentColor, { ar, ag, ab, 1 }, 1)
         local closeLabel = SkinBase.GetFrameData(self, "closeLabel")
-        if closeLabel then closeLabel:SetTextColor(accent[1], accent[2], accent[3], accent[4]) end
+        if closeLabel then
+            local r, g, b = SkinBase.ReadableTextRGB(accent[1], accent[2], accent[3])
+            closeLabel:SetTextColor(r, g, b, accent[4])
+        end
     end)
     closeButton:HookScript("OnLeave", function(self)
         local current = SkinBase.GetFrameData(self, "closeOptions") or {}
@@ -3420,12 +3496,30 @@ function SkinBase.ClampTextureHidden(tex, preserveLayout)
     end
 end
 
+-- Use only for dedicated art regions. Native animations can override alpha
+-- without calling SetAlpha. Keep visibility, anchors and animation callbacks
+-- intact, but discard any replacement artwork applied on reuse.
+local function ClearDecorativeTexture(texture, source)
+    if IsSecretProbe(source) or source ~= nil then texture:SetTexture(nil) end
+end
+
+function SkinBase.SuppressArtwork(texture)
+    if not texture or (texture.IsForbidden and texture:IsForbidden()) then return end
+    if texture.SetAlpha then SkinBase.ClampTextureHidden(texture, true) end
+    if not texture.SetTexture or SkinBase.GetFrameData(texture, "qArtSuppressed") then return end
+    SkinBase.SetFrameData(texture, "qArtSuppressed", true)
+    texture:SetTexture(nil)
+    hooksecurefunc(texture, "SetTexture", ClearDecorativeTexture)
+    if texture.SetAtlas then hooksecurefunc(texture, "SetAtlas", ClearDecorativeTexture) end
+end
+
 function SkinBase.ClampAllTextures(frame, preserveIcon, preservedRegion)
     if not frame or not frame.GetNumRegions then return end
+    local feedback = SkinBase.GetFrameData(frame, "buttonFeedback")
     local regions = { frame:GetRegions() }
     for i = 1, #regions do
         local region = regions[i]
-        if region and region ~= preservedRegion and region.IsObjectType and region:IsObjectType("Texture")
+        if region and region ~= preservedRegion and region ~= feedback and region.IsObjectType and region:IsObjectType("Texture")
             and not (preserveIcon and (region == frame.Icon or region == frame.Mask)) then
             SkinBase.ClampTextureHidden(region, region == frame.SelectedTexture and SkinBase.GetFrameData(frame, "qTabArtClamped"))
         end
@@ -3537,13 +3631,26 @@ function SkinBase.ApplyButtonStateColors(button, color, disabledColor)
     local fs = ButtonLabel(button)
     if not fs or not fs.SetTextColor then return end
     local c
-    if button.IsEnabled and not button:IsEnabled() then
+    if button.isDisabled or (button.IsEnabled and not button:IsEnabled()) then
         c = disabledColor or DisabledTextColor()
     else
         c = color or NORMAL_TEXT_COLOR
     end
     if type(c) ~= "table" then c = NORMAL_TEXT_COLOR end
     fs:SetTextColor(c[1] or 1, c[2] or 1, c[3] or 1, c[4] or 1)
+end
+
+local function ValidSkinFontSize(size)
+    return not IsSecretProbe(size) and type(size) == "number" and size > 0 and size < math.huge
+end
+
+local function ResolveSkinFontSize(fs, size)
+    if ValidSkinFontSize(size) then return size end
+    if fs and fs.GetFont then
+        local _, current = fs:GetFont()
+        if ValidSkinFontSize(current) then return current end
+    end
+    return 12
 end
 
 -- GATED font face + font objects. Installs QUI font objects for the normal /
@@ -3555,13 +3662,13 @@ end
 function SkinBase.ApplyButtonFontObjects(button, opts)
     if not button then return end
     opts = opts or {}
+    if button.IsForbidden and button:IsForbidden() then return end
     local fs = ButtonLabel(button)
+    if fs and fs.IsForbidden and fs:IsForbidden() then return end
+    -- Preserve explicit overrides across hover, disable, selection and theme refresh.
+    if ValidSkinFontSize(opts.size) then SkinBase.SetFrameData(button, "skinFontSize", opts.size) end
     if IsGlobalFontGateOn() then
-        local size = opts.size
-        if not size and fs and fs.GetFont then
-            local _, s = fs:GetFont()
-            if type(s) == "number" and s > 0 then size = s end
-        end
+        local size = ResolveSkinFontSize(fs, SkinBase.GetFrameData(button, "skinFontSize"))
         local normalObj = GetButtonFontObject(size, opts.color)
         if normalObj then
             if button.SetNormalFontObject then button:SetNormalFontObject(normalObj) end
@@ -3575,7 +3682,7 @@ function SkinBase.ApplyButtonFontObjects(button, opts)
             end
         end
         if fs then
-            SkinBase.SkinFontString(fs, { fontOnly = true })
+            SkinBase.SkinFontString(fs, { fontOnly = true, size = size })
         end
     end
     if opts.color or opts.disabledColor then
@@ -3668,7 +3775,7 @@ function SkinBase.SkinTabButton(tab, opts)
     if opts.font ~= false then
         SkinBase.SetFrameData(tab, "skinTabFont", true)
         if opts.resizeToText then SkinBase.SetFrameData(tab, "skinTabResizeToText", true) end
-        ReapplyTabFont(tab)
+        ReapplyTabFont(tab, { size = opts.fontSize })
     end
 
     SkinBase.SetFrameData(tab, "skinColor", { sr, sg, sb, sa })
@@ -3791,6 +3898,13 @@ function SkinBase.RefreshTabSelected(tab, owner)
         textColor = TabTextColor("tabNormal")
     end
     ReapplyTabFont(tab, { color = textColor, disabledColor = textColor, highlightColor = TabTextColor("tabHover") })
+    -- TabSystem offsets its caption for raised artwork. Keep a common baseline
+    -- on flat tabs and preserve the intrinsic width used by UpdateTabWidth.
+    if tab.GetTextYOffset and tab.Text and not tab.tabIcon and not tab.squareMode
+        and SkinBase.GetFrameData(tab, "skinTabFont") and SkinBase.LayoutSingleLine(tab.Text, "CENTER") then
+        tab.Text:ClearAllPoints()
+        tab.Text:SetPoint("CENTER", tab, "CENTER", 0, 0)
+    end
 
     local bd = SkinBase.GetBackdrop(tab)
     local sc = SkinBase.GetFrameData(tab, "skinColor")
@@ -3892,12 +4006,16 @@ function SkinBase.SkinTab(tab, owner, opts)
     SkinBase.SkinTabButton(tab, opts)
     if opts.radius then
         local backdrop = SkinBase.GetBackdrop(tab)
-        if backdrop then SkinBase.SetFrameData(backdrop, "chromeRadius", opts.radius) end
+        if backdrop and SkinBase.GetFrameData(backdrop, "chromeRadius") ~= opts.radius then
+            SkinBase.SetFrameData(backdrop, "chromeRadius", opts.radius)
+            RefreshPixelBackdrop(backdrop)
+        end
     end
     if tab.SetTabSelected and not SkinBase.GetFrameData(tab, "qTabStateHooked") then
         hooksecurefunc(tab, "SetTabSelected", ReassertTabSkin)
         SkinBase.SetFrameData(tab, "qTabStateHooked", true)
     end
+    SkinBase.HookButtonFeedback(tab, true)
     if opts.hover ~= false then SkinBase.HookHover(tab, RefreshTabHover, "qTabHover") end
     SkinBase.RefreshTabSelected(tab, owner)
 end
@@ -3924,7 +4042,13 @@ function SkinBase.SkinTabGroup(tabs, owner, opts)
             local width = opts.minWidth or 90
             for _, tab in ipairs(tabs) do
                 local label = tab.Text or (tab.GetFontString and tab:GetFontString())
-                if label then width = math.max(width, label:GetStringWidth() + 28) end
+                if label then
+                    local measure = label.GetUnboundedStringWidth or label.GetStringWidth
+                    local natural = measure(label)
+                    if not IsSecretProbe(natural) and type(natural) == "number" then
+                        width = math.max(width, natural + 28)
+                    end
+                end
             end
             for i, tab in ipairs(tabs) do
                 tab:SetSize(width, opts.height or 28)
@@ -3935,7 +4059,7 @@ function SkinBase.SkinTabGroup(tabs, owner, opts)
                 local backdrop = SkinBase.GetBackdrop(tab)
                 if backdrop then backdrop:ClearAllPoints(); backdrop:SetAllPoints(tab) end
                 local label = tab.Text or (tab.GetFontString and tab:GetFontString())
-                if label then label:ClearAllPoints(); label:SetPoint("CENTER", tab, "CENTER", 0, 0) end
+                SkinBase.InsetLabel(label, tab, 10, 10, "CENTER")
             end
         end
         local previous
@@ -4390,8 +4514,91 @@ local function CategoryHover(button, hovered)
     if hovered then HoverEnter(button) else SkinBase.RefreshCategorySelected(button) end
 end
 
+-- Only replace ordinary Blizzard gold. Recheck the live colour on every
+-- font reset so pooled controls can switch to errors or quality colours.
+-- Compositor menus call the colour-only path and never access SetFont.
+function SkinBase.ApplyNormalTextColor(label, shade, tolerance)
+    if not label or (label.IsForbidden and label:IsForbidden()) then return end
+    if not label.GetTextColor or not label.SetTextColor then return end
+    local r, g, b, a = label:GetTextColor()
+    if IsSecretProbe(r) or IsSecretProbe(g) or IsSecretProbe(b) or IsSecretProbe(a) then return end
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return end
+    local normal = NORMAL_FONT_COLOR
+    local nr, ng, nb = 1, 0.82, 0
+    if normal and normal.GetRGB then
+        nr, ng, nb = normal:GetRGB()
+    elseif normal and normal.r then
+        nr, ng, nb = normal.r, normal.g, normal.b
+    end
+    tolerance = tolerance or 0
+    if math.abs(r - nr) <= tolerance and math.abs(g - ng) <= tolerance and math.abs(b - nb) <= tolerance then
+        label:SetTextColor(shade, shade, shade, a or 1)
+    end
+end
+
+-- Only for captions whose colour belongs to the skin. Keep the shade and
+-- enabled predicate current when Blizzard reuses a row.
+function SkinBase.LockNeutralLabel(label, shade, enabled)
+    if not label or not label.SetTextColor or (label.IsForbidden and label:IsForbidden()) then return end
+    if enabled and not enabled() then return end
+    local state = SkinBase.GetFrameData(label, "neutralLabel")
+    if not state then
+        state = {}
+        SkinBase.SetFrameData(label, "neutralLabel", state)
+        hooksecurefunc(label, "SetTextColor", function(self, r, g, b, a)
+            if self.IsForbidden and self:IsForbidden() then return end
+            if state.enabled and not state.enabled() then return end
+            if IsSecretProbe(r) or IsSecretProbe(g) or IsSecretProbe(b) or IsSecretProbe(a) then return end
+            local v = state.shade
+            if r ~= v or g ~= v or b ~= v or (a and a ~= 1) then self:SetTextColor(v, v, v, 1) end
+        end)
+    end
+    state.shade, state.enabled = shade or 0.9, enabled
+    local v = state.shade
+    SkinBase.SkinFontString(label, { color = { v, v, v, 1 } })
+end
+
+function SkinBase.SkinNormalLabel(label, shade, tolerance)
+    if not label or (label.IsForbidden and label:IsForbidden()) then return end
+    local opts = { normalShade = shade or 0.9, tolerance = tolerance }
+    SkinBase.SkinFontString(label, opts)
+    SkinBase.LockFontObject(label, opts)
+end
+
+-- Opt in only for compact labels. Descriptions and native flow layouts can wrap.
+function SkinBase.LayoutSingleLine(label, justify)
+    if not label or (label.IsForbidden and label:IsForbidden()) then return end
+    if label.SetWordWrap then label:SetWordWrap(false) end
+    if label.SetMaxLines then label:SetMaxLines(1) end
+    if justify and label.SetJustifyH then label:SetJustifyH(justify) end
+    if label.SetJustifyV then label:SetJustifyV("MIDDLE") end
+    return true
+end
+
+function SkinBase.InsetLabel(label, owner, left, right, justify)
+    if not owner or not SkinBase.LayoutSingleLine(label, justify) then return end
+    label:ClearAllPoints()
+    if label.SetWidth then label:SetWidth(0) end
+    label:SetPoint("LEFT", owner, "LEFT", left, 0)
+    label:SetPoint("RIGHT", owner, "RIGHT", -right, 0)
+end
+
+-- ScrollBox recycles rows, so resolve the current label on every hover.
+function SkinBase.LayoutTitleRow(row)
+    if not SkinBase.LayoutSingleLine(row.text) or SkinBase.GetFrameData(row, "qTitleHover") then return end
+    row:HookScript("OnEnter", function(self)
+        local label = self.text
+        if label and label:IsTruncated() then
+            SkinBase.ShowTooltipOption(self, label:GetText(), { nativeTooltip = true })
+        end
+    end)
+    row:HookScript("OnLeave", SkinBase.HideTooltipOption)
+    SkinBase.SetFrameData(row, "qTitleHover", true)
+end
+
 function SkinBase.SkinFontString(fontString, opts)
     if not fontString or not fontString.SetFont then return end
+    if fontString.IsForbidden and fontString:IsForbidden() then return end
     opts = opts or {}
 
     local font = opts.font or (Helpers.GetGeneralFont and Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
@@ -4400,16 +4607,13 @@ function SkinBase.SkinFontString(fontString, opts)
         outline = (Helpers.GetGeneralFontOutline and Helpers.GetGeneralFontOutline()) or ""
     end
 
-    local size = opts.size
-    if not size and fontString.GetFont then
-        local _, curSize = fontString:GetFont()
-        if type(curSize) == "number" and curSize > 0 then
-            size = curSize
-        end
-    end
-    size = size or 12
+    local size = ResolveSkinFontSize(fontString, opts.size)
 
     CJKFont(fontString, font, size, outline)
+    if opts.normalShade then
+        SkinBase.ApplyNormalTextColor(fontString, opts.normalShade, opts.tolerance)
+        return
+    end
     if opts.fontOnly then return end
 
     if fontString.SetTextColor then
@@ -4420,6 +4624,68 @@ function SkinBase.SkinFontString(fontString, opts)
             fontString:SetTextColor(1, 1, 1, 1)
         end
     end
+end
+
+-- Section labels keep the parent's anchors, collapse state and font overrides.
+function SkinBase.SkinSectionHeader(label, opts)
+    if not label or (label.IsForbidden and label:IsForbidden()) then return end
+    SkinBase.SkinFontString(label, opts)
+    SkinBase.LayoutSingleLine(label, opts and opts.justify)
+end
+
+local function RefreshDividerThickness(line)
+    if line.IsForbidden and line:IsForbidden() then return end
+    local pixel = SkinBase.GetPixelSize(line, 1) * (SkinBase.GetFrameData(line, "dividerPixels") or 1)
+    if SkinBase.GetFrameData(line, "verticalDivider") then
+        line:SetWidth(pixel)
+    else
+        line:SetHeight(pixel)
+    end
+end
+
+-- Only the cross-axis is pixel sized. The caller owns length and anchoring.
+function SkinBase.StyleDivider(line, vertical, r, g, b, a, refresh)
+    if not line or (line.IsForbidden and line:IsForbidden()) then return end
+    if r == nil then r, g, b, a = SkinBase.GetWindowColors() end
+    SkinBase.SetFrameData(line, "verticalDivider", vertical == true)
+    UIKit.DisablePixelSnap(line)
+    line:SetColorTexture(r, g, b, a or 1)
+    line:SetAlpha(1)
+    RefreshDividerThickness(line)
+    UIKit.RegisterScaleRefresh(line, "dividerThickness", refresh or RefreshDividerThickness)
+end
+
+-- Dedicated divider frames only. Keep native visibility and layout ownership.
+function SkinBase.SkinDividerFrame(frame, vertical, opts)
+    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return end
+    local line = SkinBase.GetFrameData(frame, "sectionDivider")
+    if not line then
+        for _, region in ipairs({ frame:GetRegions() }) do
+            if region:IsObjectType("Texture") then SkinBase.ClampTextureHidden(region, true) end
+        end
+        line = frame:CreateTexture(nil, "OVERLAY")
+        SkinBase.SetFrameData(frame, "sectionDivider", line)
+        if vertical then
+            line:SetPoint("TOP", frame, "TOP", 0, 0)
+            line:SetPoint("BOTTOM", frame, "BOTTOM", 0, 0)
+        else
+            local bottomInset, inset = opts and opts.bottomInset, opts and opts.inset
+            local left = bottomInset and "BOTTOMLEFT" or "LEFT"
+            local right = bottomInset and "BOTTOMRIGHT" or "RIGHT"
+            line:SetPoint(left, frame, left, inset or 0, bottomInset or 0)
+            line:SetPoint(right, frame, right, -(inset or 0), bottomInset or 0)
+        end
+    end
+    local r, g, b, a
+    -- A single pixel can disappear at fractional ScrollBox offsets.
+    local scrollRow = opts and opts.scrollRow
+    if scrollRow then
+        r, g, b = UIKit.GetAccentColor()
+        a = 0.75
+    end
+    SkinBase.SetFrameData(line, "dividerPixels", scrollRow and 2 or 1)
+    SkinBase.StyleDivider(line, vertical, r, g, b, a, opts and opts.refresh)
+    return line
 end
 
 local function SafeWalkSkip(frame)
@@ -4440,7 +4706,10 @@ end
 function SkinBase.SkinFrameText(frame, opts)
     if not frame then return end
     opts = opts or {}
-    local fontOpts = opts.chrome and { color = opts.color } or { fontOnly = true }
+    local fontOpts = {
+        fontOnly = not opts.chrome, color = opts.color,
+        font = opts.font, size = opts.size, outline = opts.outline,
+    }
 
     if SafeWalkSkip(frame) then return end
 
@@ -4464,6 +4733,7 @@ function SkinBase.SkinFrameText(frame, opts)
                         maxDepth = depth - 1,
                         chrome = opts.chrome,
                         color = opts.color,
+                        font = opts.font, size = opts.size, outline = opts.outline,
                     })
                 end
             end
@@ -4653,6 +4923,76 @@ function SkinBase.SetButtonSelected(button, selected)
     SkinBase.RefreshButtonVisualState(button)
 end
 
+-- Keep feedback separate from the selection artwork and hover border. Never
+-- move the label or change the native button's enabled state or hit region.
+local function ButtonFeedback(button, pressed)
+    local disabled = button.isDisabled or (button.IsEnabled and not button:IsEnabled())
+    local fill = SkinBase.GetFrameData(button, "buttonFeedback")
+    local dim = disabled and not SkinBase.GetFrameData(button, "buttonStateLabel")
+    if not dim and (disabled or not pressed) then
+        if fill then fill:Hide() end
+        return
+    end
+    if not fill then
+        fill = button:CreateTexture(nil, "OVERLAY", nil, 6)
+        -- Compact controls can have a larger native hit region than their skin.
+        local surface = SkinBase.GetBackdrop(button) or button
+        fill:SetPoint("TOPLEFT", surface, "TOPLEFT", 1, -1)
+        fill:SetPoint("BOTTOMRIGHT", surface, "BOTTOMRIGHT", -1, 1)
+        SkinBase.RoundBarTexture(button, fill)
+        SkinBase.SetFrameData(button, "buttonFeedback", fill)
+    end
+    if dim then
+        fill:SetColorTexture(0, 0, 0, 0.45)
+    else
+        local sc = SkinBase.GetFrameData(button, "skinColor")
+        local r, g, b = TabAccentColor(sc or { 1, 1, 1 })
+        fill:SetColorTexture(r, g, b, 0.22)
+    end
+    fill:SetAlpha(1)
+    fill:Show()
+end
+
+local function ReleaseButton(button)
+    ButtonFeedback(button, false)
+end
+
+local function PressButton(button)
+    ButtonFeedback(button, true)
+end
+
+local function UpdateButtonAvailability(button)
+    ReleaseButton(button)
+    local caret = SkinBase.GetFrameData(button, "dropdownCaret")
+    if caret then caret:SetAlpha(button:IsEnabled() and 1 or 0.45) end
+    if SkinBase.GetFrameData(button, "qTabArtClamped") then
+        RefreshTabHover(button)
+    elseif SkinBase.GetFrameData(button, "skinKind") == "category" then
+        SkinBase.RefreshCategorySelected(button)
+    end
+end
+
+function SkinBase.HookButtonFeedback(button, hasStateLabel)
+    if not button or not button.HookScript or not button.CreateTexture then return end
+    if SkinBase.GetFrameData(button, "buttonFeedbackHooked") then return end
+    SkinBase.SetFrameData(button, "buttonFeedbackHooked", true)
+    SkinBase.SetFrameData(button, "buttonStateLabel", hasStateLabel)
+    button:HookScript("OnMouseDown", PressButton)
+    button:HookScript("OnMouseUp", ReleaseButton)
+    button:HookScript("OnLeave", ReleaseButton)
+    button:HookScript("OnHide", ReleaseButton)
+    if type(button.SetButtonState) == "function" then
+        hooksecurefunc(button, "SetButtonState", function(self, state)
+            ButtonFeedback(self, state == "PUSHED")
+        end)
+    end
+    if button.IsEnabled and (not button.HasScript or button:HasScript("OnDisable")) then
+        button:HookScript("OnDisable", UpdateButtonAvailability)
+        button:HookScript("OnEnable", UpdateButtonAvailability)
+    end
+    ReleaseButton(button)
+end
+
 function SkinBase.RefreshButtonVisualState(button)
     if not button then return end
     SuppressButtonArt(button)
@@ -4719,24 +5059,129 @@ function SkinBase.SkinButton(button, opts)
         SkinBase.SetFrameData(button, "skinFontColor", fontColor)
         SkinBase.SetFrameData(button, "skinSelectedTextColor", opts.selectedTextColor)
         SkinBase.SetFrameData(button, "skinFontDisabledColor", disabledColor)
-        SkinBase.ApplyButtonFontObjects(button, { color = fontColor, disabledColor = disabledColor })
+        SkinBase.ApplyButtonFontObjects(button, { size = opts.fontSize, color = fontColor, disabledColor = disabledColor })
     end
+    SkinBase.HookButtonFeedback(button, opts.font ~= false and ButtonLabel(button) ~= nil)
     if opts.hover ~= false then AttachHover(button) end
     HookButtonVisualState(button)
     SkinBase.RefreshButtonVisualState(button)
     SkinBase.MarkStyled(button)
 end
 
+-- ColumnDisplay overlaps adjacent buttons by two units. Keep the original
+-- width and hit region for sorting, including the Who dropdown.
+function SkinBase.SkinColumnHeader(header, dropdown)
+    if not header or (header.IsForbidden and header:IsForbidden()) then return end
+    if dropdown then
+        SkinBase.SkinDropdown(header, { skinArrow = true })
+        SkinBase.ClampTextureHidden(header.TabHighlight)
+    else
+        for _, key in ipairs({ "Left", "Middle", "Right" }) do
+            SkinBase.ClampTextureHidden(header[key], true)
+        end
+        SkinBase.ClampTextureHidden(header.GetHighlightTexture and header:GetHighlightTexture(), true)
+        SkinBase.SkinButton(header, { radius = 3 })
+        SkinBase.RefreshButtonVisualState(header)
+    end
+    local surface = SkinBase.GetBackdrop(header)
+    if not surface then return end
+    surface:ClearAllPoints()
+    surface:SetPoint("TOPLEFT", header, "TOPLEFT", 2, 0)
+    surface:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", -2, 0)
+end
+
+function SkinBase.CenterButtonGlyph(button, glyph, symbol)
+    glyph:ClearAllPoints()
+    -- Compensate for the plus sign's left bearing in the UI font.
+    glyph:SetPoint("CENTER", SkinBase.GetBackdrop(button) or button, "CENTER", symbol == "+" and 1 or 0, 0)
+end
+
+-- ListHeaderVisualTemplate exposes state on a child button. Trainer rows
+-- instead switch the atlas on an icon each time the tree node changes.
+function SkinBase.SkinHeaderToggle(header, collapsedAtlas)
+    local button = header and (collapsedAtlas and header or header.CollapseButton)
+    if not button or (button.IsForbidden and button:IsForbidden()) then return end
+    local icon = collapsedAtlas and button.CollapseIcon or button.Icon
+    if not icon or (not collapsedAtlas and not button.UpdateCollapsedState) then return end
+    local glyph = SkinBase.GetFrameData(button, "headerToggleGlyph")
+    if glyph then return glyph end
+    glyph = button:CreateFontString(nil, "OVERLAY")
+    SkinBase.SkinFontString(glyph, { size = 14 })
+    SkinBase.SetFrameData(button, "headerToggleGlyph", glyph)
+    SkinBase.ClampTextureHidden(icon, true)
+    if collapsedAtlas then SkinBase.ClampTextureHidden(button.CollapseIconAlphaAdd, true) end
+    local function Update()
+        local highlight = button.GetHighlightTexture and button:GetHighlightTexture()
+        SkinBase.ClampTextureHidden(highlight, true)
+        local collapsed = button.collapsed
+        if collapsedAtlas then collapsed = icon:GetAtlas() == collapsedAtlas end
+        local symbol = collapsed and "+" or "−"
+        glyph:SetText(symbol)
+        SkinBase.CenterButtonGlyph(collapsedAtlas and icon or button, glyph, symbol)
+    end
+    if collapsedAtlas then
+        hooksecurefunc(icon, "SetAtlas", Update)
+    else
+        hooksecurefunc(button, "UpdateCollapsedState", Update)
+    end
+    Update()
+    return glyph
+end
+
+local function RefreshEditBox(box, initial)
+    local opts = SkinBase.GetFrameData(box, "editOptions")
+    local input = opts.input or box
+    if input.IsForbidden and input:IsForbidden() then return end
+    local settings = opts.getSettings and opts.getSettings()
+    local r, g, b, a, br, bg, bb, ba = SkinBase.GetWindowColors(settings, opts.prefix)
+    if opts.depth then br, bg, bb, ba = SkinBase.GetDepthColor(opts.depth, settings, opts.prefix) end
+    local boost = opts.bgBoost or 0
+    local border = { r, g, b, a * (opts.borderAlpha or 1) }
+    SkinBase.SetFrameData(box, "skinColor", border)
+    local focused = input.HasFocus and input:HasFocus()
+    if input.IsEnabled and not input:IsEnabled() then
+        border[4] = border[4] * 0.45
+    elseif focused or SkinBase.GetFrameData(input, "editHover") then
+        local ar, ag, ab, aa = SkinBase.GetSkinColors(settings, opts.prefix)
+        border = { ar, ag, ab, aa * (focused and 1 or 0.65) }
+    end
+    br, bg, bb, ba = math.min(br + boost, 1), math.min(bg + boost, 1), math.min(bb + boost, 1), opts.bgAlpha or ba
+    if initial then
+        SkinBase.CreateBackdrop(box, border[1], border[2], border[3], border[4], br, bg, bb, ba, opts.radius or 4)
+    else
+        SkinBase.SetBackdropColors(SkinBase.GetBackdrop(box), border, { br, bg, bb, ba })
+    end
+end
+
 function SkinBase.SkinEditBox(editBox, opts)
-    if not editBox or SkinBase.IsStyled(editBox) then return end
+    if not editBox or (editBox.IsForbidden and editBox:IsForbidden()) or SkinBase.IsStyled(editBox) then return end
     opts = opts or {}
-    local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
-    if opts.borderAlpha then sa = sa * opts.borderAlpha end
-    if opts.bgAlpha then bga = opts.bgAlpha end
-    SkinBase.StripTextures(editBox)
-    SkinBase.CreateBackdrop(editBox, sr, sg, sb, sa, bgr, bgg, bgb, bga, opts.radius or 4)
-    SkinBase.SetFrameData(editBox, "skinColor", { sr, sg, sb, sa })
+    -- Blizzard owns the magnifier, instructions, clear button and text handlers.
+    local input = opts.input or editBox
+    if input.IsForbidden and input:IsForbidden() then return end
+    local icon = editBox.searchIcon or editBox.SearchIcon
+    SkinBase.StripTexturesExcept(editBox, icon and { [icon] = true })
+    if editBox.NineSlice then SkinBase.KillNineSlice(editBox.NineSlice, true) end
+    SkinBase.SetFrameData(editBox, "editOptions", opts)
     SkinBase.SetFrameData(editBox, "skinKind", "editbox")
+    -- Multiline fields paint the fixed viewport, not the scrolling text child.
+    if input.HookScript and input.IsObjectType and input:IsObjectType("EditBox") then
+        local function refresh() RefreshEditBox(editBox) end
+        SkinBase.HookHover(input, refresh, "editHover")
+        input:HookScript("OnEditFocusGained", refresh)
+        input:HookScript("OnEditFocusLost", refresh)
+        if input.HasScript and input:HasScript("OnEnable") then
+            input:HookScript("OnEnable", refresh)
+            input:HookScript("OnDisable", refresh)
+        end
+    end
+    RefreshEditBox(editBox, true)
+    if opts.insetY then
+        local backdrop = SkinBase.GetBackdrop(editBox)
+        backdrop:ClearAllPoints()
+        backdrop:SetPoint("TOPLEFT", editBox, "TOPLEFT", 0, -opts.insetY)
+        backdrop:SetPoint("BOTTOMRIGHT", editBox, "BOTTOMRIGHT", 0, opts.insetY)
+    end
     if opts.font ~= false then
         SkinBase.SetFrameData(editBox, "skinFont", true)
         SkinBase.SetFrameData(editBox, "skinFontColor", opts.fontColor)
@@ -4782,28 +5227,63 @@ function SkinBase.SkinScrollRow(row, opts)
     SkinBase.MarkStyled(row)
 end
 
-function SkinBase.SkinIcon(icon, opts)
-    if not icon or not icon.SetTexCoord then return end
-    opts = opts or {}
-    if opts.crop ~= false then
-        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+-- Atlas UVs address a region of a sprite sheet. Only inset standalone art.
+function SkinBase.CropIcon(icon)
+    if not icon or not icon.SetTexCoord or (icon.IsForbidden and icon:IsForbidden()) then return end
+    if icon.GetAtlas then
+        local atlas = icon:GetAtlas()
+        if IsSecretProbe(atlas) or atlas then return end
     end
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+end
+
+-- Only replace a mask explicitly identified by the template's skin.
+function SkinBase.RemoveIconMask(icon, mask)
+    if not mask or not icon or not icon.RemoveMaskTexture then return end
+    if SkinBase.GetFrameData(icon, "removedIconMask") == mask then return end
+    icon:RemoveMaskTexture(mask)
+    SkinBase.SetFrameData(icon, "removedIconMask", mask)
+end
+
+-- Reserve the entire stroke outside the artwork, including at fractional UI scales.
+SkinBase.ICON_BORDER_PX = 2
+
+function SkinBase.SkinIcon(icon, opts)
+    if not icon or not icon.SetTexCoord or (icon.IsForbidden and icon:IsForbidden()) then return end
+    opts = opts or {}
+    if opts.size then icon:SetSize(opts.size, opts.size) end
+    if opts.nativeMask then SkinBase.RemoveIconMask(icon, opts.nativeMask) end
+    if opts.crop ~= false then SkinBase.CropIcon(icon) end
 
     local host = opts.parent or (icon.GetParent and icon:GetParent())
+    -- Attach masks first so the appearance overlay inherits them.
+    if opts.radius then SkinBase.RoundIconTexture(host, icon) end
     if host and Helpers.ApplyIconStyle then Helpers.ApplyIconStyle(host, icon, opts.skinName) end
 
     local existing = SkinBase.GetFrameData(icon, "iconBorder")
+    local oldRadius = existing and SkinBase.GetFrameData(existing, "chromeRadius")
+    local radius = opts.radius or oldRadius
+    local pixels = opts.pixels or (radius and SkinBase.ICON_BORDER_PX) or SkinBase.CHROME.BORDER_PX
     if existing then
+        local data = pixelBackdropData[existing]
+        if data and data.borderPixels ~= pixels then
+            SkinBase.SetExpandedPixelPoints(existing, icon, pixels)
+            SkinBase.SetFrameData(existing, "chromeRadius", radius)
+            SkinBase.ApplyPixelBackdrop(existing, pixels, false, false, opts.border or data.borderColor)
+            return existing
+        elseif radius ~= oldRadius then
+            SkinBase.SetFrameData(existing, "chromeRadius", radius)
+            RefreshPixelBackdrop(existing)
+        end
         if opts.border then SkinBase.SetBackdropColors(existing, opts.border, nil) end
         return existing
     end
 
     if not host then return end
-    local pixels = opts.pixels or SkinBase.CHROME.BORDER_PX or 1
     local border = CreateFrame("Frame", nil, host, "BackdropTemplate")
     SkinBase.SetExpandedPixelPoints(border, icon, pixels)
     if border.SetFrameLevel and host.GetFrameLevel then
-        border:SetFrameLevel(host:GetFrameLevel())
+        border:SetFrameLevel(host:GetFrameLevel() + 1)
     end
     if border.EnableMouse then border:EnableMouse(false) end
 
@@ -4812,13 +5292,14 @@ function SkinBase.SkinIcon(icon, opts)
         local sr, sg, sb, sa = SkinBase.GetWindowColors()
         bc = { sr, sg, sb, sa }
     end
+    if opts.radius then SkinBase.SetFrameData(border, "chromeRadius", opts.radius) end
     SkinBase.ApplyPixelBackdrop(border, pixels, false, false, bc)
     SkinBase.SetFrameData(icon, "iconBorder", border)
     return border
 end
 
 function SkinBase.RoundIconTexture(owner, texture)
-    if not owner or not texture or not texture.AddMaskTexture then return end
+    if not owner or not owner.CreateMaskTexture or not texture or not texture.AddMaskTexture then return end
     local mask = SkinBase.GetFrameData(texture, "roundedIconMask")
     if not mask then
         mask = owner:CreateMaskTexture()
@@ -4830,7 +5311,7 @@ function SkinBase.RoundIconTexture(owner, texture)
 end
 
 function SkinBase.RoundBarTexture(owner, texture)
-    if not owner or not texture or not texture.AddMaskTexture then return end
+    if not owner or not owner.CreateMaskTexture or not texture or not texture.AddMaskTexture then return end
     local mask = SkinBase.GetFrameData(owner, "roundedBarMask")
     if not mask then
         mask = owner:CreateMaskTexture()
@@ -4849,20 +5330,38 @@ function SkinBase.RoundBarTexture(owner, texture)
     end
 end
 
-function SkinBase.SkinStatusBar(bar, opts)
-    if not bar or SkinBase.IsStyled(bar) then return end
-    opts = opts or {}
-
-    if bar.SetStatusBarTexture then
+-- Restyle the current fill on every setup. Blizzard can swap the texture
+-- when recycling a row. Never change progress, timers or native bar colors here.
+function SkinBase.StyleBarFill(bar, path, fill)
+    if not bar or (bar.IsForbidden and bar:IsForbidden()) then return end
+    if not fill and bar.SetStatusBarTexture then
         if Helpers.ApplyBarStyle then
-            Helpers.ApplyBarStyle(bar, opts.texture or DEFAULT_BACKDROP_TEXTURE)
+            Helpers.ApplyBarStyle(bar, path or DEFAULT_BACKDROP_TEXTURE)
         else
-            bar:SetStatusBarTexture(opts.texture or DEFAULT_BACKDROP_TEXTURE)
+            bar:SetStatusBarTexture(path or DEFAULT_BACKDROP_TEXTURE)
         end
-        UIKit.DisablePixelSnap(bar)
-        SkinBase.RoundBarTexture(bar, bar.GetStatusBarTexture and bar:GetStatusBarTexture())
+        fill = bar.GetStatusBarTexture and bar:GetStatusBarTexture()
+    else
+        -- Mask-driven rank and reputation bars expose a texture instead.
+        fill = fill or bar.Fill or (bar.GetStatusBarTexture and bar:GetStatusBarTexture())
+        if fill and fill.SetTexture then
+            if Helpers.ApplyTextureStyle then
+                Helpers.ApplyTextureStyle(bar, fill, path or DEFAULT_BACKDROP_TEXTURE)
+            else
+                fill:SetTexture(path or DEFAULT_BACKDROP_TEXTURE)
+            end
+        end
     end
-    if bar.SetStatusBarColor then
+    UIKit.DisablePixelSnap(fill or bar)
+    SkinBase.RoundBarTexture(bar, fill)
+    return fill
+end
+
+function SkinBase.SkinStatusBar(bar, opts)
+    if not bar or (bar.IsForbidden and bar:IsForbidden()) then return end
+    opts = opts or {}
+    local fill = SkinBase.StyleBarFill(bar, opts.texture, opts.fill)
+    if bar.SetStatusBarColor and not opts.preserveColor then
         local r, g, b, a
         if opts.color then
             r, g, b, a = opts.color[1], opts.color[2], opts.color[3], opts.color[4]
@@ -4871,11 +5370,13 @@ function SkinBase.SkinStatusBar(bar, opts)
         end
         bar:SetStatusBarColor(r or 0.5, g or 0.5, b or 0.5, a or 1)
     end
-    if opts.backdrop ~= false then
+    if opts.backdrop ~= false and not SkinBase.GetFrameData(bar, "statusBarBackdrop") then
         local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
         SkinBase.CreateBackdrop(bar, sr, sg, sb, sa, bgr, bgg, bgb, bga, opts.radius or 6)
+        SkinBase.SetFrameData(bar, "statusBarBackdrop", true)
     end
     SkinBase.MarkStyled(bar)
+    return fill
 end
 
 function SkinBase.SkinNextPrevButton(button, direction, opts)
@@ -4889,24 +5390,27 @@ function SkinBase.SkinNextPrevButton(button, direction, opts)
         SkinBase.SetInsetPixelPoints(bd, button, opts.inset or 4)
     end
 
-    if button.CreateFontString then
-        local glyph = button:CreateFontString(nil, "OVERLAY")
+    local size = opts.size or 14
+    local glyph
+    if opts.jump then
+        glyph = button:CreateFontString(nil, "OVERLAY")
         local font = (Helpers.GetGeneralFont and Helpers.GetGeneralFont()) or STANDARD_TEXT_FONT
-        glyph:SetFont(font, opts.size or 14, "OUTLINE")
-        local isPrev = direction == "left" or direction == "prev"
-        glyph:SetText(("|A:%s:%d:%d|a"):format(
-            isPrev and "common-icon-backarrow" or "common-icon-forwardarrow", opts.size or 14, opts.size or 14))
-        glyph:SetPoint("CENTER")
+        glyph:SetFont(font, size, "OUTLINE")
+        glyph:SetText(opts.jump)
         glyph:SetTextColor(1, 1, 1, 1)
-        SkinBase.SetFrameData(button, "nextPrevGlyph", glyph)
+    else
+        -- Inline atlas markup inherits the font baseline and shifts the icon.
+        glyph = button:CreateTexture(nil, "OVERLAY")
+        local isPrev = direction == "left" or direction == "prev"
+        glyph:SetAtlas(isPrev and "common-icon-backarrow" or "common-icon-forwardarrow")
+        glyph:SetSize(size, size)
     end
+    SkinBase.CenterButtonGlyph(button, glyph)
+    SkinBase.SetFrameData(button, "nextPrevGlyph", glyph)
     SkinBase.SetFrameData(button, "nextPrevStyled", true)
 end
 
-function SkinBase.SkinCheckBox(check, opts)
-    if not check or SkinBase.IsStyled(check) then return end
-    opts = opts or {}
-
+function SkinBase.RefreshCheckMark(check)
     local normal = check.GetNormalTexture and check:GetNormalTexture()
     if normal then
         if normal.SetTexture then normal:SetTexture(nil) end
@@ -4917,10 +5421,12 @@ function SkinBase.SkinCheckBox(check, opts)
     local hl = check.GetHighlightTexture and check:GetHighlightTexture()
     if hl and hl.SetAlpha then hl:SetAlpha(0) end
 
-    local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
-    SkinBase.CreateBackdrop(check, sr, sg, sb, sa, bgr, bgg, bgb, bga)
-
-    local ar, ag, ab = UIKit.GetAccentColor()
+    local ar, ag, ab
+    if SkinBase.GetFrameData(check, "useSkinCheckColor") then
+        ar, ag, ab = SkinBase.GetSkinColors()
+    else
+        ar, ag, ab = UIKit.GetAccentColor()
+    end
     local checked = check.GetCheckedTexture and check:GetCheckedTexture()
     if checked then
         if checked.SetVertexColor and ar then checked:SetVertexColor(ar, ag, ab, 1) end
@@ -4933,88 +5439,218 @@ function SkinBase.SkinCheckBox(check, opts)
         end
         if disabledChecked.SetDrawLayer then disabledChecked:SetDrawLayer("OVERLAY", 7) end
     end
+end
 
+function SkinBase.SkinCheckBox(check, opts)
+    if not check or (check.IsForbidden and check:IsForbidden()) then return end
+    if SkinBase.IsStyled(check) then
+        if SkinBase.GetFrameData(check, "skinKind") == "checkbox" then SkinBase.RefreshWidget(check) end
+        return
+    end
+    opts = opts or {}
+    local sr, sg, sb, sa, r, g, b, a = SkinBase.GetWindowColors()
+    SkinBase.CreateBackdrop(check, sr, sg, sb, sa, r, g, b, a, 3)
+    local bd = SkinBase.GetBackdrop(check)
+    -- Some templates size the hit area in UI units, others need pixel insets.
+    if bd and opts.insetPixels then
+        SkinBase.SetInsetPixelPoints(bd, check, opts.insetPixels)
+    elseif bd and opts.inset then
+        bd:ClearAllPoints()
+        bd:SetPoint("TOPLEFT", check, "TOPLEFT", opts.inset, -opts.inset)
+        bd:SetPoint("BOTTOMRIGHT", check, "BOTTOMRIGHT", -opts.inset, opts.inset)
+    end
+    if bd and opts.belowChildren then bd:SetFrameLevel(math.max(0, check:GetFrameLevel() - 1)) end
+    SkinBase.SetFrameData(check, "skinKind", "checkbox")
+    SkinBase.SetFrameData(check, "useSkinCheckColor", opts.useSkinColor)
+    SkinBase.SetFrameData(check, "windowColor", { sr, sg, sb, sa })
+    local ar, ag, ab, aa = SkinBase.GetSkinColors()
+    SkinBase.SetFrameData(check, "skinColor", { ar, ag, ab, aa })
+    SkinBase.RefreshCheckMark(check)
+    SkinBase.HookButtonFeedback(check)
+    if check.HookScript then AttachHover(check) end
     SkinBase.MarkStyled(check)
 end
 
 function SkinBase.HandleIconBorder(nativeBorder, quiBorder, opts)
     if not nativeBorder or not quiBorder then return end
-    if SkinBase.GetFrameData(nativeBorder, "iconBorderHandled") then return end
-    SkinBase.SetFrameData(nativeBorder, "iconBorderHandled", true)
-    opts = opts or {}
-    local default = opts.defaultBorder
-
-    if nativeBorder.SetVertexColor then
-        hooksecurefunc(nativeBorder, "SetVertexColor", function(_, r, g, b, a)
-            SkinBase.SetBackdropColors(quiBorder, { r, g, b, a or 1 }, nil)
+    local sync = SkinBase.GetFrameData(nativeBorder, "iconBorderHandled")
+    if sync then
+        sync()
+        return
+    end
+    local default = opts and opts.defaultBorder
+    local function revert()
+        local color = default
+        if type(color) == "function" then color = color() end
+        if not color then
+            local r, g, b, a = SkinBase.GetWindowColors()
+            color = { r, g, b, a }
+        end
+        SkinBase.SetBackdropColors(quiBorder, color)
+    end
+    local function mirror(_, r, g, b, a)
+        if nativeBorder.IsShown and not nativeBorder:IsShown() then return revert() end
+        if r == nil and nativeBorder.GetVertexColor then
+            local ok
+            ok, r, g, b, a = pcall(nativeBorder.GetVertexColor, nativeBorder)
+            if not ok then return end
+        end
+        if r then SkinBase.SetBackdropColors(quiBorder, { r, g, b, a or 1 }) end
+    end
+    -- Reused item buttons can show a previously tinted ring without recoloring it.
+    SkinBase.SetFrameData(nativeBorder, "iconBorderHandled", mirror)
+    if nativeBorder.SetVertexColor then hooksecurefunc(nativeBorder, "SetVertexColor", mirror) end
+    if nativeBorder.Hide then hooksecurefunc(nativeBorder, "Hide", revert) end
+    if nativeBorder.Show then hooksecurefunc(nativeBorder, "Show", mirror) end
+    if nativeBorder.SetShown then
+        hooksecurefunc(nativeBorder, "SetShown", function(_, shown)
+            if shown then mirror() else revert() end
         end)
     end
-    if default then
-        local function revert() SkinBase.SetBackdropColors(quiBorder, default, nil) end
-        if nativeBorder.Hide then hooksecurefunc(nativeBorder, "Hide", revert) end
-        if nativeBorder.SetShown then
-            hooksecurefunc(nativeBorder, "SetShown", function(_, shown)
-                if shown == false then revert() end
-            end)
-        end
-    end
-
-    if nativeBorder.GetVertexColor then
-        local ok, r, g, b, a = pcall(nativeBorder.GetVertexColor, nativeBorder)
-        if ok and r then SkinBase.SetBackdropColors(quiBorder, { r, g, b, a or 1 }, nil) end
-    end
-
+    mirror()
     if nativeBorder.SetAlpha then nativeBorder:SetAlpha(0) end
 end
 
+-- Keep native drag handlers, thumb extents and scroll percentages under Blizzard's control.
+local function RetintNativeThumb(owner)
+    local state = SkinBase.GetFrameData(owner, "scrollThumb")
+    if not state or (owner.IsForbidden and owner:IsForbidden()) then return end
+    local colors = QUI and QUI.GUI and QUI.GUI.Colors
+    local color = state.color or (colors and colors[state.role]) or DEFAULT_SCROLL_THUMB
+    local disabled = owner.IsEnabled and not owner:IsEnabled()
+    if state.role == "sliderThumb" and state.dragging and not disabled and colors and colors.accent then
+        color = colors.accent
+    end
+    local r, g, b, a = ThumbColor(color, state.alpha, state.hovered, state.dragging, disabled)
+    -- Fully opaque slider handles need a visible hover cue even at maximum alpha.
+    if state.role == "sliderThumb" and state.hovered and not state.dragging and not disabled and colors and colors.accent then
+        local accent = colors.accent
+        r, g, b = r + (accent[1] - r) * 0.4, g + (accent[2] - g) * 0.4, b + (accent[3] - b) * 0.4
+    end
+    if state.surface then
+        local fill = { r, g, b, a }
+        SkinBase.SetBackdropColors(state.surface, fill, fill)
+    else
+        state.texture:SetColorTexture(r, g, b, a)
+    end
+    if state.track then
+        local track = colors and colors.sliderTrack or DEFAULT_SCROLL_TRACK
+        state.track:SetColorTexture(track[1], track[2], track[3], track[4] or 1)
+    end
+end
+
+local function BindNativeThumb(owner, role, texture, surface, opts, track)
+    local state = SkinBase.GetFrameData(owner, "scrollThumb")
+    if not state then
+        state = {}
+        SkinBase.SetFrameData(owner, "scrollThumb", state)
+        scrollBarRegistry[owner] = RetintNativeThumb
+        if owner.HookScript then
+            SkinBase.HookHover(owner, function(self, hovered)
+                state.hovered = hovered
+                RetintNativeThumb(self)
+            end, "scrollThumbHover")
+            owner:HookScript("OnMouseDown", function(self, button)
+                if button ~= "LeftButton" or (self.IsEnabled and not self:IsEnabled()) then return end
+                state.dragging = true
+                RetintNativeThumb(self)
+            end)
+            local function release(self)
+                state.dragging = false
+                RetintNativeThumb(self)
+            end
+            owner:HookScript("OnMouseUp", release)
+            owner:HookScript("OnHide", release)
+            if owner.HasScript and owner:HasScript("OnDisable") then
+                owner:HookScript("OnDisable", release)
+                owner:HookScript("OnEnable", release)
+            end
+        end
+    end
+    state.role, state.texture, state.surface, state.track = role, texture, surface, track
+    state.color, state.alpha = opts.color, opts.alpha
+    EnsureScrollBarAccentHook()
+    RetintNativeThumb(owner)
+end
+
 function SkinBase.SkinTrimScrollBar(scrollBar, opts)
-    if not scrollBar then return end
+    if not scrollBar or (scrollBar.IsForbidden and scrollBar:IsForbidden()) then return end
     opts = opts or {}
-
     local track = scrollBar.Track
-    local nativeThumb = track and track.Thumb
-    if track then
-        track:SetAlpha(nativeThumb and 1 or 0)
-        if nativeThumb then
-            for _, key in ipairs({ "Begin", "Middle", "End" }) do
-                SkinBase.ClampTextureHidden(track[key], true)
-                SkinBase.ClampTextureHidden(nativeThumb[key], true)
-            end
-            local role = QUI and QUI.GUI and QUI.GUI.Colors and QUI.GUI.Colors.scrollThumb
-            local color = opts.color or role or { 1, 1, 1, 0.6 }
-            SkinBase.CreateBackdrop(nativeThumb, nil, nil, nil, nil, nil, nil, nil, nil, 4)
-            local bd = SkinBase.GetBackdrop(nativeThumb)
-            local thumbColor = { color[1], color[2], color[3], opts.alpha or color[4] or 0.6 }
-            SkinBase.SetBackdropColors(bd, thumbColor, thumbColor)
-        end
-    end
+    local thumb = (track and track.Thumb) or scrollBar.ThumbTexture
+        or (scrollBar.GetThumbTexture and scrollBar:GetThumbTexture()) or scrollBar.Thumb
+    local nested = track and track.Thumb
+    if track then track:SetAlpha(nested and 1 or 0) end
     if scrollBar.Background then scrollBar.Background:SetAlpha(0) end
+    if scrollBar.BG and scrollBar.BG.SetAlpha then scrollBar.BG:SetAlpha(0) end
 
-    local thumb = scrollBar.ThumbTexture or (scrollBar.GetThumbTexture and scrollBar:GetThumbTexture()) or scrollBar.Thumb
-    if thumb then
-        -- Thumb colour is the shared scrollThumb role (accent @ .6), never the
-        -- skin bar/border colour (invisible with dark or hidden borders).
-        local r, g, b, a
-        if opts.color then
-            r, g, b, a = opts.color[1], opts.color[2], opts.color[3], opts.color[4]
-        else
-            local gui = QUI and QUI.GUI
-            local role = gui and gui.Colors and gui.Colors.scrollThumb
-            if role then
-                r, g, b, a = role[1], role[2], role[3], role[4]
+    if thumb and thumb.SetColorTexture and (not thumb.GetFrameLevel or (thumb.IsObjectType and thumb:IsObjectType("Texture"))) then
+        UIKit.DisablePixelSnap(thumb)
+        if not opts.keepSize then
+            local width = (opts.width or 8) * SkinBase.GetPixelSize(scrollBar, 1)
+            if scrollBar.isHorizontal or (scrollBar.GetOrientation and scrollBar:GetOrientation() == "HORIZONTAL") then
+                thumb:SetHeight(width)
             else
-                r, g, b, a = 1, 1, 1, 0.27
+                thumb:SetWidth(width)
             end
         end
-        thumb:SetColorTexture(r or 1, g or 1, b or 1, opts.alpha or a or 0.6)
-        UIKit.DisablePixelSnap(thumb)
-        thumb:SetWidth((opts.width or 8) * SkinBase.GetPixelSize(scrollBar, 1))
+        BindNativeThumb(scrollBar, "scrollThumb", thumb, nil, opts)
+    elseif thumb and thumb.GetFrameLevel then
+        for _, key in ipairs({ "Begin", "Middle", "End" }) do
+            if nested then SkinBase.ClampTextureHidden(track[key], true) end
+            SkinBase.ClampTextureHidden(thumb[key], true)
+        end
+        if not SkinBase.GetBackdrop(thumb) then
+            SkinBase.CreateBackdrop(thumb, nil, nil, nil, nil, nil, nil, nil, nil, 4)
+        end
+        BindNativeThumb(thumb, "scrollThumb", nil, SkinBase.GetBackdrop(thumb), opts)
     end
 
-    local upBtn = scrollBar.ScrollUpButton or scrollBar.Back
-    local downBtn = scrollBar.ScrollDownButton or scrollBar.Forward
-    if upBtn then upBtn:SetAlpha(0); upBtn:SetSize(1, 1) end
-    if downBtn then downBtn:SetAlpha(0); downBtn:SetSize(1, 1) end
+    local function trim(stepper)
+        if not stepper then return end
+        stepper:SetAlpha(0)
+        if opts.hideSteppers then stepper:Hide() else stepper:SetSize(1, 1) end
+    end
+    trim(scrollBar.ScrollUpButton or scrollBar.Back or opts.upButton)
+    trim(scrollBar.ScrollDownButton or scrollBar.Forward or opts.downButton)
+end
+
+-- Value sliders retain the original thumb as their positioning and hit-test anchor.
+function SkinBase.SkinSlider(slider, customThumb, customTrack)
+    if not slider or (slider.IsForbidden and slider:IsForbidden()) then return end
+    -- QUI form controls position their own thumb and fill from the current value.
+    if customThumb then
+        BindNativeThumb(slider, "sliderThumb", customThumb, nil, {}, customTrack)
+        return
+    end
+    local native = slider.GetThumbTexture and slider:GetThumbTexture()
+    if not native then return end
+    local state = SkinBase.GetFrameData(slider, "scrollThumb")
+    local thumb = state and state.texture
+    local track = state and state.track
+    if not track then
+        track = slider:CreateTexture(nil, "BACKGROUND")
+        if slider.GetOrientation and slider:GetOrientation() == "VERTICAL" then
+            track:SetPoint("TOP", slider, "TOP")
+            track:SetPoint("BOTTOM", slider, "BOTTOM")
+            track:SetWidth(4)
+        else
+            track:SetPoint("LEFT", slider, "LEFT")
+            track:SetPoint("RIGHT", slider, "RIGHT")
+            track:SetHeight(4)
+        end
+        thumb = slider:CreateTexture(nil, "OVERLAY")
+        thumb:SetSize(14, 14)
+        local mask = slider:CreateMaskTexture()
+        mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mask:SetAllPoints(thumb)
+        thumb:AddMaskTexture(mask)
+    end
+    native:SetAlpha(0)
+    if slider.NineSlice then slider.NineSlice:SetAlpha(0) end
+    thumb:ClearAllPoints()
+    thumb:SetPoint("CENTER", native, "CENTER")
+    BindNativeThumb(slider, "sliderThumb", thumb, nil, {}, track)
 end
 
 -- Category selection resolver. SelectedTexture visibility alone missed
@@ -5084,6 +5720,9 @@ function SkinBase.RefreshCategorySelected(button)
         bd:SetBackdropColor(r, g, b, 0.7)
         SetFontStringColor(label, SkinBase.GetFrameData(button, "categoryTextColor") or { 1, 1, 1, 1 })
     end
+    if button.isDisabled or (button.IsEnabled and not button:IsEnabled()) then
+        SetFontStringColor(label, SkinBase.GetFrameData(button, "categoryDisabledTextColor") or DisabledTextColor())
+    end
 end
 
 function SkinBase.SkinCategoryButton(button, opts)
@@ -5102,6 +5741,7 @@ function SkinBase.SkinCategoryButton(button, opts)
     SkinBase.SetFrameData(button, "skinKind", "category")
     SkinBase.SetFrameData(button, "categorySelectedTextColor", opts.selectedTextColor)
     SkinBase.SetFrameData(button, "categoryTextColor", opts.textColor)
+    SkinBase.SetFrameData(button, "categoryDisabledTextColor", opts.disabledTextColor)
     SkinBase.SetFrameData(button, "categoryIsSelected", opts.isSelected)
     SkinBase.SetFrameData(button, "categoryOwner", opts.owner)
     SkinBase.SetFrameData(button, "categoryVariant", opts.variant)
@@ -5109,19 +5749,21 @@ function SkinBase.SkinCategoryButton(button, opts)
         SkinBase.ApplyButtonFontObjects(button, { disabledColor = opts.disabledTextColor or DisabledTextColor() })
     end
     SkinBase.RefreshCategorySelected(button)
+    SkinBase.HookButtonFeedback(button, true)
     SkinBase.HookHover(button, CategoryHover)
     SkinBase.MarkStyled(button)
 end
 
 function SkinBase.SkinDropdown(dropdown, opts)
-    if not dropdown or SkinBase.IsStyled(dropdown) then return end
+    if not dropdown or SkinBase.IsStyled(dropdown) or (dropdown.IsForbidden and dropdown:IsForbidden()) then return end
     opts = opts or {}
+    local skinArrow = opts.skinArrow ~= false and not opts.keepArrow and not opts.noStrip
     local ar, ag, ab, aa = SkinBase.GetSkinColors()
     local sr, sg, sb, sa, bgr, bgg, bgb = SkinBase.GetWindowColors()
     local boost = opts.bgBoost or BG_BOOST_BUTTON
 
     if opts.noStrip then
-    elseif opts.skinArrow then
+    elseif skinArrow then
         SkinBase.StripTextures(dropdown)
         SuppressButtonArt(dropdown)
         SkinBase.ClampTextureHidden(dropdown.Arrow)
@@ -5152,8 +5794,8 @@ function SkinBase.SkinDropdown(dropdown, opts)
     SkinBase.SetFrameData(dropdown, "bgColor", { bgr, bgg, bgb })
     SkinBase.SetFrameData(dropdown, "skinKind", "dropdown")
     SkinBase.SetFrameData(dropdown, "bgBoost", boost)
-    if opts.skinArrow and not SkinBase.GetFrameData(dropdown, "dropdownCaret") then
-        local arrow = dropdown.Arrow
+    if skinArrow and not SkinBase.GetFrameData(dropdown, "dropdownCaret") then
+        local arrow = opts.centerArrow and dropdown or dropdown.Arrow
         local caret = UIKit.CreateChevronCaret(dropdown, {
             point = arrow and "CENTER" or "RIGHT",
             relativeTo = arrow or dropdown,
@@ -5161,12 +5803,15 @@ function SkinBase.SkinDropdown(dropdown, opts)
             xPixels = arrow and 0 or -8,
             sizePixels = 10,
             lineWidthPixels = 6,
+            lineHeightPixels = 2,
             expanded = true,
             a = 0.8,
         })
         SkinBase.SetFrameData(dropdown, "dropdownCaret", caret)
+        if dropdown.IsEnabled and not dropdown:IsEnabled() then caret:SetAlpha(0.45) end
     end
     SkinBase.LockDropdownText(dropdown, 2)
+    SkinBase.HookButtonFeedback(dropdown)
     if opts.hover ~= false then AttachHover(dropdown) end
     SkinBase.MarkStyled(dropdown)
 end
@@ -5199,7 +5844,12 @@ function SkinBase.RefreshWidget(frame)
     local ar, ag, ab, aa = SkinBase.GetSkinColors()
     local sr, sg, sb, sa, bgr, bgg, bgb, bga = SkinBase.GetWindowColors()
 
-    if kind == "button" or kind == "dropdown" then
+    if kind == "checkbox" then
+        SkinBase.RefreshCheckMark(frame)
+        SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa }, { bgr, bgg, bgb, bga })
+        SkinBase.SetFrameData(frame, "windowColor", { sr, sg, sb, sa })
+        SkinBase.SetFrameData(frame, "skinColor", { ar, ag, ab, aa })
+    elseif kind == "button" or kind == "dropdown" then
         local boost = SkinBase.GetFrameData(frame, "bgBoost") or BG_BOOST_BUTTON
         SkinBase.SetBackdropColors(bd,
             { sr, sg, sb, sa },
@@ -5212,8 +5862,7 @@ function SkinBase.RefreshWidget(frame)
             ApplyButtonVariantBorder(frame)
         end
     elseif kind == "editbox" then
-        SkinBase.SetBackdropColors(bd, { sr, sg, sb, sa }, { bgr, bgg, bgb, bga })
-        SkinBase.SetFrameData(frame, "skinColor", { sr, sg, sb, sa })
+        RefreshEditBox(frame)
     elseif kind == "row" then
         local boost = SkinBase.GetFrameData(frame, "bgBoost") or BG_BOOST_ROW
         local bgAlpha = SkinBase.GetFrameData(frame, "bgAlpha") or 0.6
@@ -5235,8 +5884,7 @@ function SkinBase.RefreshWidget(frame)
         if kind == "editbox" then
             SkinBase.SkinFontString(frame, { color = color })
         else
-            local disabledColor = SkinBase.GetFrameData(frame, "skinFontDisabledColor") or DisabledTextColor()
-            SkinBase.ApplyButtonFontObjects(frame, { color = color, disabledColor = disabledColor })
+            SkinBase.RefreshButtonVisualState(frame)
         end
     end
 end
@@ -5275,6 +5923,71 @@ function SkinBase.SkinWindow(frame, opts)
     if opts.scrollBars then
         for _, bar in ipairs(opts.scrollBars) do
             SkinBase.SkinTrimScrollBar(bar)
+        end
+    end
+end
+
+-- Dialog borders can be a texture or a complete DialogBorderTemplate.
+-- Only touch named actions. Role selectors, item displays and icons own their art.
+function SkinBase.SkinDialog(frame, opts)
+    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return end
+    opts = opts or {}
+    local function hideBorder(border)
+        if not border then return end
+        if border.GetRegions and border.Hide then
+            SkinBase.StripTextures(border)
+            SkinBase.KillNineSlice(border, true)
+        else
+            SkinBase.ClampTextureHidden(border, true)
+        end
+    end
+    hideBorder(frame.Border)
+    hideBorder(frame.NineSlice)
+    hideBorder(frame.BG)
+    if opts.strip then SkinBase.StripTextures(frame) end
+    local sr, sg, sb, sa, r, g, b, a = SkinBase.GetWindowColors(opts.settings, opts.prefix)
+    if opts.depth then r, g, b, a = SkinBase.GetDepthColor(opts.depth, opts.settings, opts.prefix) end
+    SkinBase.CreateBackdrop(frame, sr, sg, sb, sa, r, g, b, opts.bgAlpha or a, 8)
+    local backdrop = SkinBase.GetBackdrop(frame)
+    -- ResizeLayoutFrame must measure only Blizzard's content when switching pages.
+    backdrop.ignoreInLayout = true
+    if opts.belowChildren then
+        local level = frame:GetFrameLevel()
+        if type(level) == "number" then backdrop:SetFrameLevel(math.max(0, level - 1)) end
+    end
+    if not opts.noClose then SkinBase.SkinCloseButton(frame.CloseButton or frame.ClosePanelButton) end
+    if opts.actions then
+        local owner = opts.actionOwner or frame
+        for _, key in ipairs(opts.actions) do
+            local button = owner[key]
+            if button and not (button.IsForbidden and button:IsForbidden()) then
+                SkinBase.SkinButton(button, { font = true, belowChildren = opts.belowChildren })
+                SkinBase.RefreshWidget(button)
+            end
+        end
+    end
+end
+
+-- Professions and customer orders use the same three quality input spinners.
+function SkinBase.SkinQualityDialog(dialog, styleSlot)
+    if not dialog or (dialog.IsForbidden and dialog:IsForbidden()) then return end
+    SkinBase.SkinDialog(dialog, { strip = true, actions = { "AcceptButton", "CancelButton" } })
+    local title = dialog.TitleText or (dialog.TitleContainer and dialog.TitleContainer.TitleText)
+    SkinBase.SkinFontString(title, { fontOnly = true })
+    SkinBase.LockFontObject(title, { fontOnly = true })
+    for index = 1, 3 do
+        local container = dialog["Container" .. index]
+        if styleSlot and container then styleSlot(container) end
+        local input = container and container.EditBox
+        if input and not (input.IsForbidden and input:IsForbidden()) then
+            SkinBase.SkinEditBox(input, { font = false })
+            SkinBase.SkinFontString(input, { fontOnly = true })
+            SkinBase.LockFontObject(input, { fontOnly = true })
+            SkinBase.RefreshWidget(input)
+            SkinBase.SkinNextPrevButton(input.DecrementButton, "prev")
+            SkinBase.SkinNextPrevButton(input.IncrementButton, "next")
+            SkinBase.RefreshWidget(input.DecrementButton)
+            SkinBase.RefreshWidget(input.IncrementButton)
         end
     end
 end

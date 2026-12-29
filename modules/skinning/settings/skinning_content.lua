@@ -529,6 +529,7 @@ local function BuildSkinningTab(tabContent)
     if general.skinMail == nil then general.skinMail = false end
     if general.skinGuildBank == nil then general.skinGuildBank = false end
     if general.skinFriends == nil then general.skinFriends = false end
+    if general.skinCalendar == nil then general.skinCalendar = general.skinFriends end
     if general.skinFlightMap == nil then general.skinFlightMap = false end
     if general.skinMacro == nil then general.skinMacro = false end
     if general.skinMirrorTimers == nil then general.skinMirrorTimers = false end
@@ -559,6 +560,7 @@ local function BuildSkinningTab(tabContent)
         {key="skinAchievement",       label=ns.L["Achievement Frame (Req. Reload)"],       dbT=general,         desc=ns.L["Skin the Achievements window. Bespoke achievement-themed artwork is stripped — categories list parchment and watermark dragon are hidden. Requires a reload."]},
         {key="skinAuctionHouse",      label=ns.L["Auction House (Req. Reload)"],           dbT=general,         desc=ns.L["Skin the Auction House window and its tabs. Requires a reload."]},
         {key="showAuctionHouseGold",  label=ns.L["Show Gold on Auction House"],            dbT=general,         desc=ns.L["Keep your gold/money display visible on the skinned Auction House. Requires a reload."]},
+        {key="skinCalendar",          label=ns.L["Calendar (Req. Reload)"],                dbT=general,         desc=ns.L["Skin the Calendar and its event dialogs. Requires a reload."]},
         {key="skinBank",              label=ns.L["Bank (Req. Reload)"],                    dbT=general,         desc=ns.L["Skin the player Bank window. Requires a reload."]},
         {key="skinCollections",       label=ns.L["Collections Journal (Req. Reload)"],     dbT=general,         desc=ns.L["Skin the Collections window and its available tabs. Requires a reload."]},
         {key="skinCommunities",       label=ns.L["Communities (Req. Reload)"],             dbT=general,         desc=ns.L["Skin the Guilds and Communities window. Requires a reload."]},
