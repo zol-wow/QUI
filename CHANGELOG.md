@@ -4,6 +4,34 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.5.8-beta4 - 2026-12-29
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Added
+
+- **Calendar skin.** Open **Appearance → Skinning → Skin Blizzard Frames**
+  and choose **Calendar (Req. Reload)**. It starts with your Friends skin
+  setting. You can now change it independently. Reload the UI to apply it
+  to the month view, event dialogs, guest lists, and invitations.
+
+### Changed
+
+- Buttons, text fields, sliders, and dialogs now show more consistent feedback
+  when you press a control, focus a field, or encounter a disabled option.
+- Improved text contrast and alignment across skinned panels, including
+  character and Inspect windows. Group loot buttons now sit closer together.
+
+### Fixed
+
+- Selected tabs follow Blizzard's active tab, and pressing a tab still shows
+  feedback after switching away and back.
+- List rows clear their hover highlight when hidden or reused. Group Finder
+  and PvP buttons keep the highlight during color changes.
+- Reputation and currency headers keep their expand and collapse symbols in
+  sync as you scroll or reopen a section.
+
 ## v5.5.8-beta3 - 2026-12-28
 
 > **Beta release.** One download supports Retail 12.1.7 and experimental WoW
