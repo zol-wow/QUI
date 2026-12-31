@@ -12,6 +12,7 @@ local CDMSpellData = {}
 CDMSpellData.mapGen = 0
 
 CDMSpellData._cdmCooldownLearnedPreferred = {}
+local readableCooldowns = {}
 
 CDMSpellData._cdmAuraLearnedFamily = {}
 CDMSpellData._cdmAuraLearnedCatalogReady = false
@@ -421,23 +422,14 @@ function CDMSpellData.BuildOwnedSet(db)
     return ownedSet
 end
 
-local WoW_IsSpellKnown = IsSpellKnown
-local WoW_IsPlayerSpell = IsPlayerSpell
 local function IsSpellKnownByPlayer(spellID)
-    if not spellID then return false end
-    if WoW_IsSpellKnown and WoW_IsSpellKnown(spellID) then return true end
-    if WoW_IsPlayerSpell and WoW_IsPlayerSpell(spellID) then return true end
-    local overrideID = Sources and Sources.QueryOverrideSpell and Sources.QueryOverrideSpell(spellID)
-    if overrideID and overrideID ~= spellID then
-        if WoW_IsSpellKnown and WoW_IsSpellKnown(overrideID) then return true end
-        if WoW_IsPlayerSpell and WoW_IsPlayerSpell(overrideID) then return true end
-    end
-    local baseID = Sources and Sources.QueryBaseSpell and Sources.QueryBaseSpell(spellID)
-    if baseID and baseID ~= spellID then
-        if WoW_IsSpellKnown and WoW_IsSpellKnown(baseID) then return true end
-        if WoW_IsPlayerSpell and WoW_IsPlayerSpell(baseID) then return true end
-    end
-    return false
+    local known = Sources and Sources.QueryIsSpellKnownOrPlayerSpell
+    if not spellID or not known then return false end
+    if known(spellID, true) then return true end
+    local overrideID = Sources.QueryOverrideSpell and Sources.QueryOverrideSpell(spellID)
+    if overrideID and overrideID ~= spellID and known(overrideID, true) then return true end
+    local baseID = Sources.QueryBaseSpell and Sources.QueryBaseSpell(spellID)
+    return baseID ~= nil and baseID ~= spellID and known(baseID, true)
 end
 
 local _cdIDToCorrectSID = {}
@@ -837,17 +829,15 @@ local function IsEntryDormantForContainerInternal(containerKey, entry)
         end
         return CDMSpellData:_IsTrackedDisplayWrongSide(containerKey, normalized.id)
     end
-    if not IsSpellKnownByPlayer(normalized.id) then return true end
     if normalized.source == BLIZZARD_CDM_ENTRY_SOURCE then
-        if not CDMSpellData:_CooldownLearnedCatalogReady() then return false end
-        return not CDMSpellData:_IsCooldownLearnedPreferred(normalized.id)
+        if CDMSpellData:_IsCooldownLearnedPreferred(normalized.id) then return false end
+        if readableCooldowns[normalized.id] or CDMSpellData:_CooldownLearnedCatalogReady() then return true end
     end
-    return false
+    return not IsSpellKnownByPlayer(normalized.id)
 end
 
 function CDMSpellData:_CooldownLearnedCatalogReady()
-    local set = self._cdmCooldownLearnedPreferred
-    return type(set) == "table" and next(set) ~= nil
+    return self._cdmCooldownLearnedCatalogReady == true
 end
 
 function CDMSpellData:_IsCooldownLearnedPreferred(spellID)
@@ -1097,8 +1087,11 @@ local function DoRebuildSpellToCooldownID()
         CDMSpellData._cdmCooldownLearnedPreferred = learnedSet
     end
     wipe(learnedSet)
+    wipe(readableCooldowns)
+    CDMSpellData._cdmCooldownLearnedCatalogReady = false
     if catalog and catalog.RebuildCooldownLearnedPreferredIDs then
-        catalog.RebuildCooldownLearnedPreferredIDs(learnedSet)
+        local ready = catalog.RebuildCooldownLearnedPreferredIDs(learnedSet, readableCooldowns)
+        CDMSpellData._cdmCooldownLearnedCatalogReady = ready ~= false and next(learnedSet) ~= nil
     end
 
     local learnedAuraSet = CDMSpellData._cdmAuraLearnedFamily
@@ -1181,11 +1174,34 @@ RebuildSpellToCooldownID = function()
     end
 end
 
+local function GetAllContainerKeys()
+    if ns.CDMContainers and ns.CDMContainers.GetAllContainerKeys then
+        return ns.CDMContainers.GetAllContainerKeys()
+    end
+    return GetBuiltinContainerKeys()
+end
+
+local GetMutableEntryList
+local lastRefreshSignature
 local function LearnedCatalogSignature()
     local ids = {}
     local cooldowns = CDMSpellData._cdmCooldownLearnedPreferred
     if type(cooldowns) == "table" then
         for id in pairs(cooldowns) do ids[#ids + 1] = "c:" .. tostring(id) end
+    end
+    local ready = CDMSpellData:_CooldownLearnedCatalogReady()
+    ids[#ids + 1] = ready and "cr:1" or "cr:0"
+    for _, key in ipairs(GetAllContainerKeys()) do
+        local db = GetContainerDB(key)
+        local entries = GetMutableEntryList(db, key, false)
+        for _, raw in ipairs(entries or {}) do
+            local entry = NormalizeOwnedEntry(raw)
+            if entry and entry.type == "spell" and entry.enabled ~= false
+                and (entry.source ~= BLIZZARD_CDM_ENTRY_SOURCE or (not ready and not readableCooldowns[entry.id]))
+                and not IsAuraEntry(entry, key) and IsSpellKnownByPlayer(entry.id) then
+                ids[#ids + 1] = "s:" .. tostring(entry.id)
+            end
+        end
     end
     local auras = CDMSpellData._cdmAuraLearnedFamily
     if type(auras) == "table" then
@@ -1205,17 +1221,18 @@ local function RunReconcileSequence(guardUnchanged)
     if ns.CDMNativeCallTrace then ns.CDMNativeCallTrace:Checkpoint("reconcile entry") end
     local restored = CDMSpellData:CheckAllDormantSpells()
     if ns.CDMNativeCallTrace then ns.CDMNativeCallTrace:Checkpoint("dormant spells checked") end
-    local before = guardUnchanged and LearnedCatalogSignature() or nil
     CDMSpellData:ReconcileAllContainers()
     if ns.CDMNativeCallTrace then ns.CDMNativeCallTrace:Checkpoint("catalog reconciled") end
-    if guardUnchanged and not restored and before == LearnedCatalogSignature() then
+    local signature = LearnedCatalogSignature()
+    if guardUnchanged and not restored and lastRefreshSignature == signature then
         return
     end
     if FireChangeCallback then
-        FireChangeCallback()
+        FireChangeCallback(signature)
     end
 end
 
+local coldLoadPending = false
 function CDMSpellData:RunColdLoadReconcile()
     local function runAttempt(attempt)
         if not IsCDMRuntimeEnabled() then
@@ -1223,6 +1240,7 @@ function CDMSpellData:RunColdLoadReconcile()
             return
         end
         if InCombatLockdown() then
+            coldLoadPending = true
             ns._cdmColdLoadActive = false
             return
         end
@@ -1265,7 +1283,8 @@ local function CombatGuard()
     return InCombatLockdown()
 end
 
-FireChangeCallback = function()
+FireChangeCallback = function(signature)
+    lastRefreshSignature = signature or LearnedCatalogSignature()
     if ns.CDMAlerts and ns.CDMAlerts.RequestNativeSoundRefresh then
         ns.CDMAlerts.RequestNativeSoundRefresh()
     end
@@ -1443,7 +1462,7 @@ local function MoveLegacySpecEntriesToPerSpecStorage(containerKey, db)
     return nil
 end
 
-local function GetMutableEntryList(db, containerKey, createIfMissing, specKey)
+GetMutableEntryList = function(db, containerKey, createIfMissing, specKey)
     if not db then return nil end
     if db.specSpecific then
         if specKey == false then
@@ -1536,10 +1555,7 @@ function CDMSpellData:CheckDormantSpells(containerKey)
 end
 
 function CDMSpellData:CheckAllDormantSpells()
-    local containerKeys = GetBuiltinContainerKeys()
-    if ns.CDMContainers and ns.CDMContainers.GetAllContainerKeys then
-        containerKeys = ns.CDMContainers.GetAllContainerKeys()
-    end
+    local containerKeys = GetAllContainerKeys()
     local restoredAny = false
     for _, key in ipairs(containerKeys) do
         if self:CheckDormantSpells(key) then
@@ -1709,7 +1725,8 @@ function CDMSpellData:MoveEntryBetweenContainers(fromKey, toKey, index)
 end
 
 function CDMSpellData:IsSpellKnown(spellID)
-    return IsSpellKnownByPlayer(spellID)
+    if not IsUsableSpellIDKey(spellID) then return false end
+    return self:_IsCooldownLearnedPreferred(spellID) or IsSpellKnownByPlayer(spellID)
 end
 
 function CDMSpellData:IsEntryDormantForContainer(containerKey, entry)
@@ -2285,7 +2302,9 @@ function CDMSpellData:Initialize()
                 if token ~= _spellsChangedToken then
                     return
                 end
-                if not InCombatLockdown() then
+                if InCombatLockdown() then
+                    _cooldownViewerRebuildPending = true
+                else
                     RunReconcileSequence(true)
                 end
             end)
@@ -2317,7 +2336,9 @@ function CDMSpellData:Initialize()
             C_Timer.After(0.5, function()
                 if not IsCDMRuntimeEnabled() then return end
                 if token ~= _cdmViewerReconcileToken then return end
-                if not InCombatLockdown() then
+                if InCombatLockdown() then
+                    _cooldownViewerRebuildPending = true
+                else
                     local _, snapshotReady = SnapshotUnsetBuiltinContainers()
                     if not snapshotReady then
                         CDMSpellData:RunColdLoadReconcile()
@@ -2330,13 +2351,17 @@ function CDMSpellData:Initialize()
                 end
             end)
         elseif event == "PLAYER_REGEN_ENABLED" then
-            if _cooldownViewerRebuildPending then
+            if coldLoadPending or _cooldownViewerRebuildPending then
                 _cooldownViewerRebuildPending = false
                 local needsRefresh = _cooldownViewerRebuildNeedsRefresh
                 _cooldownViewerRebuildNeedsRefresh = false
-                RebuildSpellToCooldownID()
+                if coldLoadPending then
+                    coldLoadPending = false
+                    CDMSpellData:RunColdLoadReconcile()
+                else
+                    RunReconcileSequence(not needsRefresh)
+                end
                 if needsRefresh then
-                    FireChangeCallback()
                     RefreshNativeReanchorHooks(false)
                 end
             end
@@ -2346,8 +2371,10 @@ function CDMSpellData:Initialize()
                 _inZoneTransition = false
                 if _spellsChangedDuringZoneTransition then
                     _spellsChangedDuringZoneTransition = false
-                    if IsCDMRuntimeEnabled() and not InCombatLockdown()
-                        and not ns._cdmColdLoadActive then
+                    if not IsCDMRuntimeEnabled() then return end
+                    if InCombatLockdown() then
+                        _cooldownViewerRebuildPending = true
+                    elseif not ns._cdmColdLoadActive then
                         RunReconcileSequence()
                     end
                 end
