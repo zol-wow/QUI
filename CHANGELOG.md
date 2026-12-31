@@ -4,6 +4,20 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.5.8-beta5 - 2026-12-31
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Fixed
+
+- **Cooldown Manager.** Learned abilities such as Throw Glaive could disappear
+  from the Essential bar after `/reload` while the spellbook was still loading.
+  QUI now checks Blizzard's learned cooldowns and refreshes the bar when
+  delayed spell information arrives.
+- If combat interrupts a cooldown refresh during a reload or zone change,
+  QUI finishes the refresh when combat ends.
+
 ## v5.5.8-beta4 - 2026-12-29
 
 > **Beta release.** One download supports Retail 12.1.7 and experimental WoW
