@@ -124,13 +124,10 @@ function CDMSources.QueryOverrideSpell(spellID)
     return _C_GetOverrideSpell(spellID)
 end
 
-local _IsSpellKnown = IsSpellKnown
-local _IsPlayerSpell = IsPlayerSpell
-function CDMSources.QueryIsSpellKnownOrPlayerSpell(spellID)
-    if not spellID then return false end
-    if _IsSpellKnown and _IsSpellKnown(spellID) then return true end
-    if _IsPlayerSpell and _IsPlayerSpell(spellID) then return true end
-    return false
+local _C_IsSpellKnownOrInSpellBook = C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook
+function CDMSources.QueryIsSpellKnownOrPlayerSpell(spellID, includeOverrides)
+    if not HasOpaqueValue(spellID) or not _C_IsSpellKnownOrInSpellBook then return false end
+    return _C_IsSpellKnownOrInSpellBook(spellID, Enum.SpellBookSpellBank.Player, includeOverrides == true)
 end
 
 function CDMSources.QuerySpellBookClassAffinity(spellID)

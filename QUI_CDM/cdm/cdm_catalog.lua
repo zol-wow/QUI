@@ -611,17 +611,26 @@ function CDMCatalog.RebuildBlizzardCatalogMaps(spellToCDID, inCooldowns, inAuras
     return true
 end
 
-function CDMCatalog.RebuildCooldownLearnedPreferredIDs(outSet)
+function CDMCatalog.RebuildCooldownLearnedPreferredIDs(outSet, readable)
     if type(outSet) ~= "table" then return false end
     if not HasCooldownViewerAPI() then return false end
 
+    local ready = true
     for _, cat in ipairs(COOLDOWN_CATEGORIES) do
         local ids = CDMCatalog.GetCategorySet(cat, false)
-        if ids then
+        if not ids then
+            ready = false
+        else
             for _, cdID in ipairs(ids) do
                 local info = CDMCatalog.GetCooldownInfo(cdID)
-                if info then
-                    local sid = SelectPersistentSpellID(info)
+                if not info then
+                    ready = false
+                else
+                    if readable then
+                        if CDMCatalog.IsUsableID(info.spellID) then readable[info.spellID] = true end
+                        if CDMCatalog.IsUsableID(info.overrideSpellID) then readable[info.overrideSpellID] = true end
+                    end
+                    local sid = info.isKnown ~= false and SelectPersistentSpellID(info)
                     if CDMCatalog.IsUsableID(sid) then
                         outSet[sid] = true
                     end
@@ -629,7 +638,7 @@ function CDMCatalog.RebuildCooldownLearnedPreferredIDs(outSet)
             end
         end
     end
-    return true
+    return ready
 end
 
 function CDMCatalog.RebuildAuraLearnedFamilyIDs(outSet)
