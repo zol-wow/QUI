@@ -1546,6 +1546,14 @@ function UIKit.CreateRoundedSurface(frame, opts)
             if firstChanged then texture:SetPoint(first, frame, first, x1, y1) end
             if secondChanged then texture:SetPoint(second, frame, second, x2, y2) end
         end
+        local function CanMeasure()
+            if frame.CanBeAccessedInContext then
+                local allowed = frame:CanBeAccessedInContext()
+                return not isSecret(allowed) and allowed
+            end
+            local forbidden = frame.IsForbidden and frame:IsForbidden()
+            return not isSecret(forbidden) and not forbidden
+        end
         local function GetPosition()
             if frame.IsAnchoringRestricted then
                 local restricted = frame:IsAnchoringRestricted()
@@ -1557,6 +1565,11 @@ function UIKit.CreateRoundedSurface(frame, opts)
             return left, bottom
         end
         function surface:Refresh()
+            if not CanMeasure() then
+                self._refreshPending = true
+                return
+            end
+            self._refreshPending = nil
             local owner = self.frame
             local px = GetPixelSize(owner)
             local stroke = math.min(8, math.max(1, Round(self.borderPixels)))
@@ -1634,6 +1647,8 @@ function UIKit.CreateRoundedSurface(frame, opts)
             self._positionHookInstalled = true
             frame:HookScript("OnUpdate", function()
                 if not surface._trackingPosition or not surface.shown then return end
+                if not CanMeasure() then return end
+                if surface._refreshPending then return surface:Refresh() end
                 local left, bottom = GetPosition()
                 if left ~= surface.left or bottom ~= surface.bottom then surface:Refresh() end
             end)
