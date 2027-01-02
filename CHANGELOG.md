@@ -4,6 +4,17 @@ All notable changes to QUI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## v5.5.8-beta6 - 2027-01-02
+
+> **Beta release.** One download supports Retail 12.1.7 and experimental WoW
+> Forever 1.60.1 (interfaces 120107 and 16001).
+
+### Fixed
+
+- **Tooltips.** Fixed Lua errors that could appear when hovering over Blizzard
+  widgets with rounded tooltips. QUI now skips size and position checks while
+  Blizzard restricts access and applies missed size changes when access returns.
+
 ## v5.5.8-beta5 - 2026-12-31
 
 > **Beta release.** One download supports Retail 12.1.7 and experimental WoW
